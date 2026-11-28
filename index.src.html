@@ -20120,6 +20120,145 @@ function pdrOzetHedefFarki(ogr, ogrDen, dersler, notMetni) {
     return `🎯 Hedef okul farkı — ${kaynak}: ${v(net)} net ≈ ${puanNow} puan\n${satir.join("\n")}\n(Net-puan dönüşümü yaklaşıktır; tabanlar 2026 yılının.)`;
   } catch (e) { return ""; }
 }
+// ───────── 📝 Bölümlü görüşme notu (hızlı not) ─────────
+// Bölümler kayıtta tek metne birleşir (pdrNotBirlesik) → Kalkan, AI özet,
+// istatistik ve eski kayıtlar aynı "raw/summary" yolundan çalışmaya devam eder.
+const PDR_BOLUM_SETI = {
+  "Öğrenci": [
+    { id: "neden", baslik: "Görüşme nedeni", tip: "cip", secenek: ["Kendisi geldi", "Öğretmen yönlendirdi", "Veli istedi", "İdare yönlendirdi", "Rehber öğretmen çağırdı", "Takip görüşmesi"], cumle: l => `Görüşme nedeni: ${l}.` },
+    { id: "olay", baslik: "Olay", tip: "olay" },
+    { id: "anlatim", baslik: "Öğrencinin anlatımı", tip: "metin", ipucu: "Öğrencinin anlattıkları…", cumle: t => `Öğrencinin anlatımı: ${t}` },
+    { id: "soz", baslik: "Kendi sözleriyle", tip: "satir", ipucu: "Önemli bir cümlesi (tırnaksız yaz)", cumle: t => `Öğrencinin kendi sözleri: "${t}"` },
+    { id: "duygu", baslik: "Duygu", tip: "cip", secenek: ["kaygılı", "üzgün", "öfkeli", "utanmış", "korkmuş", "kırgın", "yalnız", "çaresiz", "suçlu", "gergin", "sakin", "rahatlamış", "umutlu"], cumle: l => `Öğrenci kendini ${l} hissettiğini ifade etti.` },
+    { id: "gozlem", baslik: "Danışman gözlemi", tip: "cip+metin", secenek: ["göz teması kurdu", "iletişime açıktı", "çekingendi", "gergindi", "ağladı", "savunmacıydı", "iş birliğine açıktı", "konuşmakta zorlandı"], ipucu: "Gözlem ve değerlendirmen…", cumle: l => `Görüşme sırasında öğrenci ${l}.`, cumle2: t => `Danışman değerlendirmesi: ${t}` },
+    { id: "calisma", baslik: "Yapılan çalışma", tip: "cip", secenek: ["etkin dinleme", "duygu yansıtma", "psikoeğitim", "nefes / gevşeme çalışması", "düşünce kaydı", "problem çözme", "çalışma kâğıdı", "hedef belirleme", "rol oynama", "bilgilendirme"], cumle: l => `Görüşmede yapılanlar: ${l}.` },
+    { id: "plan", baslik: "Plan ve takip", tip: "plan", secenek: ["veli görüşmesi", "öğretmen görüşmesi", "idare bilgilendirme", "RAM yönlendirme", "sağlık kuruluşu yönlendirme", "takip gerekmiyor"] },
+  ],
+  "Veli": [
+    { id: "neden", baslik: "Görüşme nedeni", tip: "cip", secenek: ["Veli kendisi geldi", "Rehber öğretmen çağırdı", "Öğretmen önerdi", "Bilgilendirme", "Takip görüşmesi"], cumle: l => `Görüşme nedeni: ${l}.` },
+    { id: "anlatim", baslik: "Velinin anlattıkları", tip: "metin", ipucu: "Velinin aktardıkları…", cumle: t => `Velinin anlattıkları: ${t}` },
+    { id: "ev", baslik: "Ev gözlemi", tip: "metin", ipucu: "Evde gözlenen davranışlar, düzen, ilişkiler…", cumle: t => `Evdeki durum: ${t}` },
+    { id: "beklenti", baslik: "Velinin beklentisi", tip: "satir", ipucu: "Veli ne istiyor / ne bekliyor?", cumle: t => `Velinin beklentisi: ${t}` },
+    { id: "tutum", baslik: "Velinin tutumu", tip: "cip+metin", secenek: ["iş birliğine açık", "kaygılı", "destekleyici", "savunmacı", "sorunu kabullenmekte zorlanıyor", "yorgun / çaresiz"], ipucu: "Gözlem ve değerlendirmen…", cumle: l => `Velinin tutumu: ${l}.`, cumle2: t => `Danışman değerlendirmesi: ${t}` },
+    { id: "calisma", baslik: "Verilen bilgi ve öneri", tip: "cip", secenek: ["psikoeğitim", "ev düzeni önerisi", "iletişim önerisi", "ders çalışma desteği", "ekran süresi önerisi", "yönlendirme bilgisi"], cumle: l => `Veliye verilenler: ${l}.` },
+    { id: "plan", baslik: "Plan ve takip", tip: "plan", secenek: ["öğrenci görüşmesi", "öğretmen görüşmesi", "idare bilgilendirme", "RAM yönlendirme", "sağlık kuruluşu yönlendirme", "takip gerekmiyor"] },
+  ],
+  "Öğretmen": [
+    { id: "neden", baslik: "Görüşme nedeni", tip: "cip", secenek: ["Öğretmen yönlendirdi", "Bilgi almak için", "Takip görüşmesi", "Ortak plan"], cumle: l => `Görüşme nedeni: ${l}.` },
+    { id: "alan", baslik: "Gözlenen alan", tip: "cip", secenek: ["dikkat", "akademik", "akran ilişkileri", "davranış", "devamsızlık", "duygusal"], cumle: l => `Öğretmenin gözlediği alanlar: ${l}.` },
+    { id: "anlatim", baslik: "Öğretmenin gözlemi", tip: "metin", ipucu: "Sınıf içi davranış, ders başarısı…", cumle: t => `Öğretmenin gözlemi: ${t}` },
+    { id: "calisma", baslik: "Öğretmene öneriler", tip: "cip", secenek: ["oturma düzeni", "olumlu pekiştirme", "ödev uyarlaması", "bireysel görüşme", "veliyle iletişim", "sınıf içi görev verme"], cumle: l => `Öğretmene önerilenler: ${l}.` },
+    { id: "plan", baslik: "Plan ve takip", tip: "plan", secenek: ["öğrenci görüşmesi", "veli görüşmesi", "idare bilgilendirme", "RAM yönlendirme", "takip gerekmiyor"] },
+  ],
+};
+const PDR_ODEV_DURUM = ["yapıldı", "kısmen yapıldı", "yapılmadı"];
+function pdrBolumSeti(tur) { return PDR_BOLUM_SETI[tur] || PDR_BOLUM_SETI["Öğrenci"]; }
+function pdrBolumListe(l) { const a = (l || []).filter(Boolean); return a.length < 2 ? (a[0] || "") : a.slice(0, -1).join(", ") + " ve " + a[a.length - 1]; }
+// Görüşme türü değişince önceki türün seçenekleri gizli kalıp nota girmesin diye yalnız bu bölümün seçenekleri sayılır
+function pdrBolumSecili(s, l) { return (l || []).filter(x => (s.secenek || []).includes(x)); }
+function pdrBolumDolu(s, b) {
+  const v0 = (b || {})[s.id];
+  const v = s.tip === "cip" || s.tip === "cip+metin" ? pdrBolumSecili(s, v0) : s.tip === "plan" && v0 ? { ...v0, yon: pdrBolumSecili(s, v0.yon) } : v0;
+  if (s.tip === "cip") return !!(v && v.length);
+  if (s.tip === "cip+metin") return !!((v && v.length) || String((b || {})[s.id + "_not"] || "").trim());
+  if (s.tip === "olay") return !!(v && Object.values(v).some(x => String(x || "").trim()));
+  if (s.tip === "plan") return !!(v && ((v.yon && v.yon.length) || String(v.odev || "").trim() || String(v.sonraki || "").trim()));
+  return !!String(v || "").trim();
+}
+// Bölümleri olgusal cümlelere çevirir; boş bölümler yazılmaz.
+function pdrBolumMetni(b, tur) {
+  if (!b) return "";
+  const s = [];
+  const nokta = (t) => /[.!?…"]$/.test(t) ? t : t + ".";
+  if (b.oncekiOdev && (tur || "Öğrenci") === "Öğrenci") s.push(b.oncekiOdevMetin ? `Önceki görüşmede verilen ödev (${b.oncekiOdevMetin}): ${b.oncekiOdev}.` : `Önceki görüşmede verilen ödev: ${b.oncekiOdev}.`);
+  for (const x of pdrBolumSeti(tur)) {
+    if (!pdrBolumDolu(x, b)) continue;
+    const v0 = b[x.id];
+    const v = x.tip === "cip" || x.tip === "cip+metin" ? pdrBolumSecili(x, v0) : x.tip === "plan" ? { ...v0, yon: pdrBolumSecili(x, v0.yon) } : v0;
+    if (x.tip === "cip") s.push(x.cumle(pdrBolumListe(v)));
+    else if (x.tip === "cip+metin") { if (v && v.length) s.push(x.cumle(pdrBolumListe(v))); const n = String(b[x.id + "_not"] || "").trim(); if (n) s.push(nokta(x.cumle2(n))); }
+    else if (x.tip === "olay") { const e = [["Ne oldu", v.ne], ["Ne zaman", v.zaman], ["Nerede", v.yer], ["Kimlerle", v.kim]].filter(([, y]) => String(y || "").trim()).map(([k, y]) => `${k}: ${String(y).trim()}`); s.push("Olay — " + e.join("; ") + "."); }
+    else if (x.tip === "plan") { if (String(v.odev || "").trim()) s.push(nokta(`Verilen ödev / görev: ${v.odev.trim()}`)); if (v.yon && v.yon.length) s.push(`Planlanan: ${pdrBolumListe(v.yon)}.`); if (String(v.sonraki || "").trim()) s.push(nokta(`Sonraki görüşme: ${v.sonraki.trim()}`)); }
+    else s.push(nokta(x.cumle(String(v).trim())));
+  }
+  return s.join("\n");
+}
+function pdrNotBirlesik(form) {
+  const bm = pdrBolumMetni(form && form.bolum, form && form.meetingType);
+  const r = String((form && form.raw) || "").trim();
+  return bm && r ? bm + "\nEk not: " + r : (bm || r);
+}
+// Öğrencinin bu görüşmeden önceki son kaydı (kayıtlar yeniden eskiye; yine de tarihe göre sıralanır)
+function pdrSonGorusme(records, form) {
+  if (!form || !form.studentName) return null;
+  const l = (records || []).filter(r => pdrAyniOgrenci(r.studentName, r.className, form.studentName, form.className, r.numara, form.numara));
+  if (!l.length) return null;
+  return l.reduce((a, r) => ((pdrTarihMs(r.date) || 0) > (pdrTarihMs(a.date) || 0) ? r : a), l[0]);
+}
+const PDR_TASLAK_ANAHTAR = "pdr_gorusme_taslak";
+function pdrTaslakOku() { try { const t = JSON.parse(localStorage.getItem(PDR_TASLAK_ANAHTAR) || "null"); return t && t.form ? t : null; } catch (e) { return null; } }
+function pdrTaslakYaz(form) { try { if (pdrNotBirlesik(form)) localStorage.setItem(PDR_TASLAK_ANAHTAR, JSON.stringify({ ts: Date.now(), form })); else localStorage.removeItem(PDR_TASLAK_ANAHTAR); } catch (e) {} }
+function pdrTaslakTemizle() { try { localStorage.removeItem(PDR_TASLAK_ANAHTAR); } catch (e) {} }
+
+function BolumluNot({ form, setForm, records }) {
+  const set = pdrBolumSeti(form.meetingType);
+  const b = form.bolum || {};
+  const [acik, setAcik] = useState(() => ({ neden: true }));
+  const [kapali, setKapali] = useState(false);
+  const yaz = (fn) => setForm(f => { const nb = { ...(f.bolum || {}) }; fn(nb); return { ...f, bolum: nb }; });
+  const cipTik = (id, s) => yaz(nb => { const l = nb[id] || []; nb[id] = l.includes(s) ? l.filter(x => x !== s) : [...l, s]; });
+  const son = form.meetingType === "Öğrenci" ? pdrSonGorusme(records, form) : null;
+  const sonOdev = son && son.bolum && son.bolum.plan && String(son.bolum.plan.odev || "").trim();
+  const sonSonraki = son && son.bolum && son.bolum.plan && String(son.bolum.plan.sonraki || "").trim();
+  const doluSay = set.filter(s => pdrBolumDolu(s, b)).length;
+  const kutu = { width: "100%", boxSizing: "border-box", padding: "7px 9px", border: `1px solid ${BORDER}`, borderRadius: 8, fontSize: 12.5, fontFamily: "inherit" };
+  const cip = (sec) => ({ padding: "4px 10px", borderRadius: 14, fontSize: 11.5, fontWeight: 700, cursor: "pointer", border: `1.5px solid ${sec ? ACCENT : BORDER}`, background: sec ? ACCENT : "#fff", color: sec ? "#fff" : TEXT });
+  const cipler = (id, l) => <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>{l.map(s => { const sec = (b[id] || []).includes(s); return <button key={s} data-testid={"bn-cip-" + id} data-deger={s} onClick={() => cipTik(id, s)} style={cip(sec)}>{s}</button>; })}</div>;
+  const govde = (s) => {
+    if (s.tip === "cip") return cipler(s.id, s.secenek);
+    if (s.tip === "cip+metin") return <>{cipler(s.id, s.secenek)}<textarea data-testid={"bn-not-" + s.id} rows={2} value={b[s.id + "_not"] || ""} onChange={e => { const v = e.target.value; yaz(nb => { nb[s.id + "_not"] = v; }); }} placeholder={s.ipucu} style={{ ...kutu, marginTop: 6, resize: "vertical" }} /></>;
+    if (s.tip === "metin") return <textarea data-testid={"bn-" + s.id} rows={3} value={b[s.id] || ""} onChange={e => { const v = e.target.value; yaz(nb => { nb[s.id] = v; }); }} placeholder={s.ipucu} style={{ ...kutu, resize: "vertical" }} />;
+    if (s.tip === "satir") return <input data-testid={"bn-" + s.id} value={b[s.id] || ""} onChange={e => { const v = e.target.value; yaz(nb => { nb[s.id] = v; }); }} placeholder={s.ipucu} style={kutu} />;
+    if (s.tip === "olay") { const v = b.olay || {}; return <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>{[["ne", "Ne oldu?", "1 / -1"], ["zaman", "Ne zaman?"], ["yer", "Nerede?"], ["kim", "Kimlerle?", "1 / -1"]].map(([k, ph, g]) => <input key={k} data-testid={"bn-olay-" + k} value={v[k] || ""} onChange={e => { const t = e.target.value; yaz(nb => { nb.olay = { ...(nb.olay || {}), [k]: t }; }); }} placeholder={ph} style={{ ...kutu, gridColumn: g || "auto" }} />)}</div>; }
+    if (s.tip === "plan") { const v = b.plan || {}; const pl = (k, t) => yaz(nb => { nb.plan = { ...(nb.plan || {}), [k]: t }; }); return <>
+      <input data-testid="bn-plan-odev" value={v.odev || ""} onChange={e => pl("odev", e.target.value)} placeholder="Verilen ödev / görev (sonraki görüşmede sorulur)" style={{ ...kutu, marginBottom: 6 }} />
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 6 }}>{s.secenek.map(x => { const sec = (v.yon || []).includes(x); return <button key={x} data-testid="bn-cip-plan" data-deger={x} onClick={() => pl("yon", sec ? (v.yon || []).filter(y => y !== x) : [...(v.yon || []), x])} style={cip(sec)}>{x}</button>; })}</div>
+      <input data-testid="bn-plan-sonraki" value={v.sonraki || ""} onChange={e => pl("sonraki", e.target.value)} placeholder="Sonraki görüşme (ör. 05.12.2026 ya da 'haftaya')" style={kutu} />
+    </>; }
+    return null;
+  };
+  return (
+    <div data-testid="bolumlu-not" style={{ background: "#F7F5FC", border: `1px solid ${PURPLE}33`, borderRadius: 10, padding: 10, marginBottom: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <div style={{ fontSize: 12.5, fontWeight: 800, color: PURPLE }}>📝 Bölümlü not <span style={{ fontWeight: 600, color: MUTED, fontSize: 11 }}>· {form.meetingType} görüşmesi · {doluSay}/{set.length} dolu</span></div>
+        <button data-testid="bn-kapat" onClick={() => setKapali(k => !k)} style={{ background: "none", border: "none", color: PURPLE, fontSize: 11.5, fontWeight: 700, cursor: "pointer", padding: 0 }}>{kapali ? "Aç ▾" : "Gizle ▴"}</button>
+      </div>
+      {!kapali && <>
+        {son && (
+          <div data-testid="bn-son-gorusme" style={{ background: "#fff", border: `1px solid ${BORDER}`, borderRadius: 8, padding: "7px 9px", margin: "8px 0", fontSize: 11.5, lineHeight: 1.45 }}>
+            <div><b>↩ Son görüşme:</b> {son.date}{son.meetingType && son.meetingType !== "Öğrenci" ? " · " + son.meetingType + " görüşmesi" : ""}{son.topic ? " · " + konuGoster(son) : ""}</div>
+            {sonOdev ? <>
+              <div style={{ marginTop: 3 }}><b>Verilen ödev:</b> {sonOdev}{sonSonraki ? <span style={{ color: MUTED }}> · planlanan: {sonSonraki}</span> : null}</div>
+              <div style={{ display: "flex", gap: 5, marginTop: 5, flexWrap: "wrap" }}>{PDR_ODEV_DURUM.map(d => { const sec = b.oncekiOdev === d; return <button key={d} data-testid="bn-odev-durum" data-deger={d} onClick={() => yaz(nb => { if (sec) { delete nb.oncekiOdev; delete nb.oncekiOdevMetin; } else { nb.oncekiOdev = d; nb.oncekiOdevMetin = sonOdev; } })} style={cip(sec)}>{d}</button>; })}</div>
+            </> : <div style={{ color: MUTED, marginTop: 2 }}>{String(son.summary || son.raw || "").replace(/\s+/g, " ").slice(0, 140)}{String(son.summary || son.raw || "").length > 140 ? "…" : ""}</div>}
+          </div>
+        )}
+        <div style={{ marginTop: son ? 0 : 8 }}>
+          {set.map(s => { const dolu = pdrBolumDolu(s, b), ac = !!acik[s.id]; return (
+            <div key={s.id} style={{ borderTop: `1px solid ${BORDER}`, padding: "6px 0" }}>
+              <button data-testid={"bn-baslik-" + s.id} onClick={() => setAcik(a => ({ ...a, [s.id]: !a[s.id] }))} style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit" }}>
+                <span style={{ fontSize: 12.5, fontWeight: 700, color: dolu ? ACCENT : TEXT }}>{dolu ? "✓ " : ""}{s.baslik}</span>
+                <span style={{ fontSize: 11, color: MUTED }}>{ac ? "▴" : "▾"}</span>
+              </button>
+              {ac && <div style={{ marginTop: 6 }}>{govde(s)}</div>}
+            </div>); })}
+        </div>
+        <div style={{ fontSize: 10.5, color: MUTED, marginTop: 4 }}>Boş bölümler nota girmez. Kaydedince bölümler tek nota birleşir; aşağıya serbest not da ekleyebilirsin.</div>
+      </>}
+    </div>
+  );
+}
+
 function GorusmeRehberiKarti({ form, records, bireyiTanima, hatirlatmalar, durum, setDurum }) {
   const [acik, setAcik] = useState(true);
   if (!form || !form.studentName) return null;
@@ -56681,6 +56820,11 @@ export default function App() {
     kap.scrollTo({ left: Math.max(0, hedef), behavior: "smooth" });
   }, [tab]);
   const [form, setForm] = useState({ studentName: "", className: "", numara: "", meetingType: "Öğrenci", topic: "", altKonu: "", raw: "", summary: "", tarih: today() });
+  // Bölümlü not + serbest not birleşik metni — AI özet, kayıt ve kontroller bunu kullanır
+  const hamNot = pdrNotBirlesik(form);
+  // 💾 Otomatik taslak: sayfa kapanır/yenilenirse yazılanlar kaybolmasın (yalnız bu cihazda)
+  const [taslakTeklif, setTaslakTeklif] = useState(() => pdrTaslakOku());
+  useEffect(() => { if (taslakTeklif) return; const t = setTimeout(() => pdrTaslakYaz(form), 600); return () => clearTimeout(t); }, [form, taslakTeklif]);
   // 📋 Form ile görüşme: seçilen şablonun yanıtları (kaydedilince görüşme kaydının "form" alanına girer)
   const [gorusmeFormu, setGorusmeFormu] = useState(null);
   const [formSecAcik, setFormSecAcik] = useState(false);
@@ -56700,10 +56844,10 @@ export default function App() {
   }, []);
   async function formNottanDoldur() {
     const sb = gorusmeFormu && pdrFormSablon(gorusmeFormu.sablon);
-    if (!sb || !form.raw.trim() || formAiYukleniyor) return;
+    if (!sb || !hamNot.trim() || formAiYukleniyor) return;
     setFormAiYukleniyor(true);
     try {
-      const r = await pdrFormNottanDoldurAI(sb, form.raw);
+      const r = await pdrFormNottanDoldurAI(sb, hamNot);
       const u = pdrFormYanitUygula(sb, gorusmeFormuRef.current, r.yanitlar);
       if (!u.dolan.length) { alert("Notta bu forma işlenecek açık bir bilgi bulunamadı."); return; }
       setGorusmeFormu(u.form); setFormAsistanQ(u.dolan);
@@ -57086,7 +57230,7 @@ export default function App() {
       const bulunanNumara = kayitliListesi.find(o => pdrAyniOgrenci(o.name, o.className, aktifOgrenci.name, aktifOgrenci.className))?.numara || "";
       setForm(f => ({ ...f, studentName: aktifOgrenci.name, className: aktifOgrenci.className || "", numara: bulunanNumara }));
     } else {
-      setForm({ studentName: "", className: "", numara: "", meetingType: "Öğrenci", topic: "", altKonu: "", raw: "", summary: "", tarih: today() });
+      setForm({ studentName: "", className: "", numara: "", meetingType: "Öğrenci", topic: "", altKonu: "", raw: "", summary: "", bolum: {}, tarih: today() });
     }
   }, [aktifOgrenci?.name]);
 
@@ -57102,14 +57246,14 @@ export default function App() {
   function stopListening() { recogRef.current?.stop(); setListening(false); }
 
   async function handleSummarize() {
-    if (!form.raw.trim()) return;
+    if (!hamNot.trim()) return;
     setAiLoading(true);
     let tamCevap, hedefFark = "";
     try {
       hedefFark = kademe === "ortaokul" && form.studentName && !digerKatilimcilar.length ? pdrOzetHedefFarki((ogrenciler || []).find(x => pdrAyniOgrenci(x.studentName, x.className, form.studentName, form.className, x.numara, form.numara)), pdrSozlukOku(denemeler, form.studentName, form.className, form.numara), aktifDenemeDersleri, form.raw) : "";
       const hedefBaglam = hedefFark ? `=== HEDEF OKUL HESABI (program hesapladı; özete yazma — program özetin sonuna kendisi ekleyecek. Değerlendirme'de bu farka sayı yazmadan kısaca değinebilirsin: ulaşılabilir / zorlayıcı / çok zorlayıcı) ===\n${hedefFark}` : "";
       const gecmisVeRehber = [pdrGorusmeGecmisiMetni(records, form.studentName, form.className, form.numara, null), gorusmeRehberBaglam(rehberDurum), hedefBaglam].filter(Boolean).join("\n\n");
-      tamCevap = await getAISummary(pdrOzetMetniKur(form.raw, gecmisVeRehber || null), form.studentName);
+      tamCevap = await getAISummary(pdrOzetMetniKur(hamNot, gecmisVeRehber || null), form.studentName);
     } catch (e) {
       setAiLoading(false);
       try { pdrUyariBandi("⚠️ AI Özetle yapılamadı: " + ((e && e.message) || "bilinmeyen hata")); } catch (_) {}
@@ -57320,9 +57464,9 @@ export default function App() {
     const formSab = gorusmeFormu ? pdrFormSablon(gorusmeFormu.sablon) : null;
     if (formSab) {
       if (digerKatilimcilar.length) { alert("⚠️ Form ile görüşme tek öğrenci içindir. Grup katılımcılarını çıkar ya da formu kaldır."); return; }
-      if (!pdrFormDoluSayisi(formSab, gorusmeFormu) && !(form.summary.trim() || form.raw.trim())) { alert("⚠️ Formda yanıtlanmış bir soru yok. En az bir soruyu işaretle ya da not yaz."); return; }
+      if (!pdrFormDoluSayisi(formSab, gorusmeFormu) && !(form.summary.trim() || hamNot.trim())) { alert("⚠️ Formda yanıtlanmış bir soru yok. En az bir soruyu işaretle ya da not yaz."); return; }
     }
-    else if (!(form.summary.trim() || form.raw.trim())) { alert("⚠️ Not metni boş — lütfen görüşme notunu yazın."); return; }
+    else if (!(form.summary.trim() || hamNot.trim())) { alert("⚠️ Not metni boş — lütfen görüşme notunu yazın."); return; }
     // AI ile özetlenmemişse (kullanıcı "AI Özetle" demeden direkt kaydetmek
     // istiyorsa), ham metni özet olarak kullan — kaydetmek için AI şart değil.
     // "tarih" alanı sadece form üzerinde kullanılıyor — kayıt her yerde "date"
@@ -57333,7 +57477,7 @@ export default function App() {
     // cihaz saati (HH:MM) alınıyor. Sadece bilgi amaçlı, hiçbir hesaplamada
     // kullanılmıyor (tarih bazlı sıralama/eşleştirmeler hep "date" üzerinden).
     const ortakSaat = new Date().toLocaleTimeString("tr-TR", { hour:"2-digit", minute:"2-digit" });
-    const ekNot = form.summary.trim() || form.raw.trim();
+    const ekNot = form.summary.trim() || hamNot.trim();
     const ortakOzet = formSab ? pdrFormOzet(formSab, gorusmeFormu) + (ekNot ? "\n\nEk not: " + ekNot : "") : ekNot;
     const formEk = formSab ? {
       form: { ...gorusmeFormu, ad: formSab.ad, ek: ekNot },
@@ -57350,7 +57494,8 @@ export default function App() {
     // profilinde de görünür. "grupKatilimcilari" alanı, o kayıtta DİĞER
     // katılımcıların adını taşır (sadece bilgi amaçlı, çapraz referans için).
     const yeniKayitlar = tumKatilimcilar.map(k => ({
-      id: uid(), date: formTarihi || today(), saat: ortakSaat, ...formGeri,
+      id: uid(), date: formTarihi || today(), saat: ortakSaat, ...formGeri, raw: hamNot,
+      ...(pdrBolumMetni(form.bolum, form.meetingType) ? { bolum: form.bolum } : { bolum: undefined }),
       studentName: k.name, className: k.className, numara: k.numara,
       // Grup görüşmesinde katılımcıya ayrı alt konu seçildiyse (ör. mağdur "Zorbalığa Maruz Kalma", diğerleri "Zorbalık Uygulama")
       ...(k.altKonu && !formSab && (KONU_ALT_SECENEKLERI[form.topic] || []).includes(k.altKonu) ? { altKonu: k.altKonu } : {}),
@@ -57396,7 +57541,7 @@ export default function App() {
     // görüşme notu eklenebilsin diye (sadece not içeriği temizleniyor).
     // Not: aktifOgrenci değişmediği için yukarıdaki useEffect burada tekrar
     // tetiklenmez, bu yüzden öğrenci bilgisini elle korumak gerekiyor.
-    setForm(f => ({ ...f, topic: "", altKonu: "", raw: "", summary: "" })); setOlcum({});
+    setForm(f => ({ ...f, topic: "", altKonu: "", raw: "", summary: "", bolum: {} })); setOlcum({}); pdrTaslakTemizle();
     setDigerKatilimcilar([]); setRehberDurum({}); setOnerilenEksik(null);
     setSaved(true); setTimeout(() => setSaved(false), 2000); setTab("ogrenciler");
   }
@@ -58882,7 +59027,7 @@ function pdrBaslangicSekmesi() {
                       <div data-testid="form-asistan-bant" style={{ background:"#FFF8E1", border:"1px solid #E9B949", borderRadius:9, padding:"7px 10px", fontSize:11.5, color:"#5C4400", fontWeight:700, marginBottom:8, lineHeight:1.45 }}>🤖 {formAsistanQ.length} soru nottan işaretlendi (soruların başında 🤖 var). Kaydetmeden önce kontrol et; yanlış olana dokunarak değiştir.</div>
                     )}
                     <PdrFormDoldur sablon={sb} deger={gorusmeFormu} setDeger={setGorusmeFormu} isaretli={formAsistanQ} />
-                    <button data-testid="form-nottan-doldur" onClick={formNottanDoldur} disabled={!form.raw.trim() || formAiYukleniyor} style={{ width:"100%", marginTop:4, padding:"8px", borderRadius:9, border:`1.5px solid ${form.raw.trim() && !formAiYukleniyor ? PURPLE : BORDER}`, background:"#fff", color: form.raw.trim() && !formAiYukleniyor ? PURPLE : MUTED, fontSize:12, fontWeight:800, cursor:"pointer" }}>{formAiYukleniyor ? "⏳ Not forma işleniyor…" : "✦ Ek nottaki görüşmeyi forma işle (AI)"}</button>
+                    <button data-testid="form-nottan-doldur" onClick={formNottanDoldur} disabled={!hamNot.trim() || formAiYukleniyor} style={{ width:"100%", marginTop:4, padding:"8px", borderRadius:9, border:`1.5px solid ${hamNot.trim() && !formAiYukleniyor ? PURPLE : BORDER}`, background:"#fff", color: form.raw.trim() && !formAiYukleniyor ? PURPLE : MUTED, fontSize:12, fontWeight:800, cursor:"pointer" }}>{formAiYukleniyor ? "⏳ Not forma işleniyor…" : "✦ Ek nottaki görüşmeyi forma işle (AI)"}</button>
                     <div style={{ fontSize:10.5, color:MUTED, marginTop:4 }}>Kaydedince işaretlerinden görüşme özeti oluşur (yapay zekâ kullanılmaz); aşağıya ek not da yazabilirsin. Görüşmeyi aşağıdaki kutuya yazıp ya da 🎤 ile anlatıp "forma işle"ye basarsan AI uygun yanıtları işaretler (adlar gizlilik kalkanıyla maskelenir).</div>
                   </div>
                 ) : null; })()}
@@ -58910,15 +59055,27 @@ function pdrBaslangicSekmesi() {
               )}
               </div><div className="pi-sag">
               <GorusmeRehberiKarti form={form} records={records} bireyiTanima={bireyiTanima} hatirlatmalar={hatirlatmalar} durum={rehberDurum} setDurum={setRehberDurum} />
+              {/* 💾 Kaydedilmemiş taslak bulundu */}
+              {taslakTeklif && (
+                <div data-testid="taslak-teklif" style={{ background:"#FFF8E1", border:"1px solid #E9B949", borderRadius:9, padding:"8px 10px", fontSize:11.5, color:"#5C4400", marginBottom:10, lineHeight:1.5 }}>
+                  <b>💾 Kaydedilmemiş bir görüşme notu var</b> — {taslakTeklif.form.studentName || "öğrenci seçilmemiş"} · {new Date(taslakTeklif.ts).toLocaleString("tr-TR", { day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit" })}
+                  <div style={{ display:"flex", gap:8, marginTop:6 }}>
+                    <button data-testid="taslak-yukle" onClick={() => { const t = taslakTeklif.form; setForm(f => ({ ...f, ...t })); setTaslakTeklif(null); }} style={{ flex:1, padding:"6px", borderRadius:8, border:"none", background:ACCENT, color:"#fff", fontWeight:800, fontSize:12, cursor:"pointer" }}>Geri yükle</button>
+                    <button data-testid="taslak-vazgec" onClick={() => { if (window.confirm("Taslaktaki yazılanlar kullanılmayacak. Emin misin?")) { pdrTaslakTemizle(); setTaslakTeklif(null); } }} style={{ flex:1, padding:"6px", borderRadius:8, border:`1px solid #E9B949`, background:"#fff", color:"#5C4400", fontWeight:700, fontSize:12, cursor:"pointer" }}>Vazgeç</button>
+                  </div>
+                </div>
+              )}
+              {/* 📝 Bölümlü not — form ile görüşmede yalnız doluysa gösterilir */}
+              {(!gorusmeFormu || pdrBolumMetni(form.bolum, form.meetingType)) && <BolumluNot form={form} setForm={setForm} records={records} />}
               {/* Ham not */}
-              <label style={{ fontSize:11, fontWeight:600, color:MUTED, display:"block", marginBottom:4 }}>{gorusmeFormu ? "EK NOT (İSTEĞE BAĞLI)" : "GÖRÜŞME NOTU"}</label>
+              <label style={{ fontSize:11, fontWeight:600, color:MUTED, display:"block", marginBottom:4 }}>{gorusmeFormu ? "EK NOT (İSTEĞE BAĞLI)" : "SERBEST NOT"}</label>
               <textarea data-asistan="gorusme-not" placeholder="Görüşme notlarını buraya yazın..." value={form.raw} onChange={e=>setForm(f=>({...f,raw:e.target.value}))} rows={5} style={{ width:"100%", padding:"9px 11px", border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius:9, fontSize:13, resize:"vertical", boxSizing:"border-box", marginBottom:10 }} />
               {/* Sesli giriş */}
               <div style={{ display:"flex", gap:8, marginBottom:10 }}>
                 <button onClick={listening?stopListening:startListening} style={{ flex:1, padding:"10px", background:listening?"#C0392B":PURPLE, color:"#fff", border:"none", borderRadius:10, fontSize:13, fontWeight:700, cursor:"pointer" }}>
                   {listening?"⏹ Durdur":"🎤 Sesli Giriş"}
                 </button>
-                <button onClick={handleSummarize} disabled={!form.raw.trim()||aiLoading} style={{ flex:1, padding:"10px", background:form.raw.trim()&&!aiLoading?PURPLE:BORDER, color:form.raw.trim()&&!aiLoading?"#fff":MUTED, border:"none", borderRadius:10, fontSize:13, fontWeight:700, cursor:"pointer" }}>
+                <button onClick={handleSummarize} disabled={!hamNot.trim()||aiLoading} style={{ flex:1, padding:"10px", background:hamNot.trim()&&!aiLoading?PURPLE:BORDER, color:hamNot.trim()&&!aiLoading?"#fff":MUTED, border:"none", borderRadius:10, fontSize:13, fontWeight:700, cursor:"pointer" }}>
                   {aiLoading?"⏳ Özetleniyor...":"✦ AI Özetle"}
                 </button>
               </div>
@@ -58928,7 +59085,7 @@ function pdrBaslangicSekmesi() {
               {form.summary ? (
                 <div style={{ marginBottom:10 }}>
                   <label style={{ fontSize:11, fontWeight:600, color:MUTED, display:"block", marginBottom:4 }}>ÖZET</label>
-                  {(() => { const sup = pdrOzetDogrula(form.raw, String(form.summary || "").replace(/🎯 Hedef okul farkı[\s\S]*$/, "")); return sup.length ? (
+                  {(() => { const sup = pdrOzetDogrula(hamNot, String(form.summary || "").replace(/🎯 Hedef okul farkı[\s\S]*$/, "")); return sup.length ? (
                     <div data-testid="ozet-kontrol" style={{ background:"#FFF8E1", border:"1px solid #E9B949", borderRadius:9, padding:"7px 10px", fontSize:11.5, color:"#5C4400", marginBottom:6, lineHeight:1.5 }}>
                       <b>🔎 Kontrol et:</b> özette, notunda geçmeyen bilgi var — {sup.map((x, i) => <span key={i} style={{ background:"#FDE7A8", borderRadius:6, padding:"1px 6px", margin:"0 3px", fontWeight:800 }}>{x}</span>)}. Yapay zekâ bunu uydurmuş ya da yanlış aktarmış olabilir; doğru değilse özetten sil.
                     </div>) : null; })()}
@@ -59055,7 +59212,7 @@ function pdrBaslangicSekmesi() {
                 </div>
               )}
               {/* Kaydet */}
-              <button data-asistan="gorusme-kaydet" onClick={handleSave} disabled={!form.studentName.trim()||!(form.summary.trim()||form.raw.trim()||(gorusmeFormu && pdrFormDoluSayisi(pdrFormSablon(gorusmeFormu.sablon), gorusmeFormu)))} style={{ width:"100%", padding:"13px", background:form.studentName&&(form.summary||form.raw||(gorusmeFormu && pdrFormDoluSayisi(pdrFormSablon(gorusmeFormu.sablon), gorusmeFormu)))?PURPLE:BORDER, color:form.studentName&&(form.summary||form.raw||(gorusmeFormu && pdrFormDoluSayisi(pdrFormSablon(gorusmeFormu.sablon), gorusmeFormu)))?"#fff":MUTED, border:"none", borderRadius:12, fontSize:15, fontWeight:800, cursor:"pointer" }}>
+              <button data-asistan="gorusme-kaydet" onClick={handleSave} disabled={!form.studentName.trim()||!(form.summary.trim()||hamNot.trim()||(gorusmeFormu && pdrFormDoluSayisi(pdrFormSablon(gorusmeFormu.sablon), gorusmeFormu)))} style={{ width:"100%", padding:"13px", background:form.studentName&&(form.summary||form.raw||(gorusmeFormu && pdrFormDoluSayisi(pdrFormSablon(gorusmeFormu.sablon), gorusmeFormu)))?PURPLE:BORDER, color:form.studentName&&(form.summary||form.raw||(gorusmeFormu && pdrFormDoluSayisi(pdrFormSablon(gorusmeFormu.sablon), gorusmeFormu)))?"#fff":MUTED, border:"none", borderRadius:12, fontSize:15, fontWeight:800, cursor:"pointer" }}>
                 {saved?"✓ Kaydedildi!":digerKatilimcilar.length>0?`💾 ${1+digerKatilimcilar.length} Öğrenciye Kaydet`:"💾 Görüşmeyi Kaydet"}
               </button>
               </div></div>

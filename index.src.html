@@ -25730,6 +25730,75 @@ function ozetRaporGovde(rapor, bilgi) {
   return `<style>${OZ_CSS}</style><div class="oz-r"><div class="oz-sayfa">${bas(true)}<div class="oz-izgara">${K.slice(0, 4).map(kutu).join("")}</div>${ayak}</div><div class="oz-sayfa">${bas(false)}<div class="oz-izgara">${K.slice(4, 8).map(kutu).join("")}</div>${ayak}</div></div>`;
 }
 // Yazdırılabilir sayfayı açar (masaüstü: yeni sekme, mobil: aynı sekme)
+
+// ── 📤 Raporu PDF olarak paylaş (Gmail / Mail / WhatsApp / Drive) ─────────────
+// PDF tamamen telefonda/bilgisayarda üretilir; rapor hiçbir sunucuya gitmez.
+// İnternetten yalnızca PDF kütüphanesi (html2pdf) indirilir — içine veri girmez.
+// "Numaralı" seçenekte öğrenci adı "Öğrenci No: 102" olur; başka öğrencilerin tam
+// adları, telefon, TC ve e-posta da gizlenir.
+async function pdrHtml2PdfYukle() {
+  if (window.html2pdf) return;
+  await new Promise((ok, hata) => { const sc = document.createElement("script"); sc.setAttribute("data-istege-bagli", "1"); sc.src = "https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.2/dist/html2pdf.bundle.min.js"; sc.onload = ok; sc.onerror = () => hata(new Error("PDF aracı indirilemedi (internet bağlantısını kontrol et).")); document.head.appendChild(sc); });
+  if (!window.html2pdf) throw new Error("PDF aracı yüklenemedi");
+}
+function pdrRaporAdGizle(kok, ad, numara, sinif) {
+  const etiket = numara ? `Öğrenci No: ${numara}` : `Öğrenci (${sinif || "sınıf ?"})`;
+  const kac = pdrKalkanRegexKac;
+  const tam = String(ad || "").trim().replace(/\s+/g, " ");
+  const bicim = v => [v, pdrKalkanBuyukHarf(v), pdrKalkanBasHarf(v), pdrKalkanKucukHarf(v)];
+  const parca = tam.split(" ").filter(p => p.replace(/\*/g, "").length >= 3);
+  const ilk = parca.slice(0, -1), soyad = parca.length > 1 ? [parca[parca.length - 1]] : [];
+  const sinirli = (l) => l.length ? new RegExp(`(^|[^\\p{L}])(${[...new Set(l.flatMap(bicim))].sort((a, b) => b.length - a.length).map(kac).join("|")})(?![\\p{L}])`, "gu") : null;
+  const reTam = tam ? sinirli([tam]) : null, reIlk = sinirli(parca.length > 1 ? ilk : parca), reSoy = sinirli(soyad);
+  const donustur = (t) => {
+    if (reTam) t = t.replace(reTam, (m, on) => on + etiket);
+    if (PDR_KALKAN.regex) t = t.replace(PDR_KALKAN.regex, (m, on, a) => { const d = PDR_KALKAN.desen.get(a); return d && d.tur === "tam" ? on + "başka bir öğrenci" : m; });
+    if (reIlk) t = t.replace(reIlk, (m, on) => on + etiket);
+    if (reSoy) t = t.replace(reSoy, (m, on) => on + "***");
+    t = t.replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "(gizlendi)");
+    t = t.replace(/(^|\D)([1-9]\d{10})(?!\d)/g, (m, on) => on + "(gizlendi)");
+    t = t.replace(/(^|[^\d+])((?:\+?90[\s-]*)?(?:\(?0\)?[\s-]*)?\(?5\d{2}\)?[\s-]*\d{3}[\s-]*(?:\d{2}[\s-]*\d{2}|\d{4}))(?!\d)/g, (m, on) => on + "(gizlendi)");
+    return t;
+  };
+  const w = document.createTreeWalker(kok, NodeFilter.SHOW_TEXT); const l = [];
+  while (w.nextNode()) l.push(w.currentNode);
+  l.forEach(n => { const y = donustur(n.nodeValue); if (y !== n.nodeValue) n.nodeValue = y; });
+  return etiket;
+}
+async function pdrRaporPdfUret(el, dosyaAdi, ozet) {
+  await pdrHtml2PdfYukle();
+  const kap = document.createElement("div");
+  kap.style.cssText = "position:fixed;left:-10000px;top:0;width:800px";
+  el.style.width = "748px"; el.style.background = "#fff"; el.style.color = "#1a1a1a";
+  el.style.overflow = "visible"; el.style.flex = "none"; el.style.height = "auto"; el.style.maxHeight = "none"; el.style.display = "block"; el.style.boxSizing = "border-box";
+  el.style.fontFamily = "Arial,Helvetica,sans-serif"; el.style.fontSize = el.style.fontSize || "10.5px";
+  kap.appendChild(el); document.body.appendChild(kap);
+  // width="100%" + height:auto SVG'ler (radar, grafikler) html2canvas'ta dev çiziliyor → ölçülen boyutu sabitle
+  el.querySelectorAll("svg").forEach(sv => { const r = sv.getBoundingClientRect(); if (r.width > 0 && r.height > 0) { sv.setAttribute("width", String(Math.round(r.width))); sv.setAttribute("height", String(Math.round(r.height))); sv.style.width = Math.round(r.width) + "px"; sv.style.height = Math.round(r.height) + "px"; } });
+  try {
+    const blob = await window.html2pdf().set({
+      margin: [6, 6, 8, 6], filename: dosyaAdi + ".pdf", image: { type: "jpeg", quality: 0.92 },
+      html2canvas: { scale: 1.6, useCORS: true, backgroundColor: "#ffffff", scrollX: 0, scrollY: 0, logging: false },
+      jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
+      pagebreak: ozet ? { mode: ["css"] } : { mode: ["css", "legacy"], avoid: ["tr", "svg"] },
+    }).from(el).outputPdf("blob");
+    return new File([blob], dosyaAdi + ".pdf", { type: "application/pdf" });
+  } finally { kap.remove(); }
+}
+async function pdrRaporPdfGonder(dosya, baslik, mail) {
+  if (mail) { try { await navigator.clipboard.writeText(mail); } catch (e) {} }
+  if (navigator.canShare && navigator.canShare({ files: [dosya] })) {
+    try { await navigator.share({ files: [dosya], title: baslik, text: baslik }); return "paylasildi"; }
+    catch (e) { if (e && e.name === "AbortError") return "vazgecildi"; }
+  }
+  // Paylaşım desteklenmiyorsa (çoğu bilgisayar): PDF'i indir, mail uygulamasını aç
+  const url = URL.createObjectURL(dosya); const a = document.createElement("a");
+  a.href = url; a.download = dosya.name; a.style.display = "none"; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 20000);
+  if (mail) setTimeout(() => { window.location.href = `mailto:${encodeURIComponent(mail)}?subject=${encodeURIComponent(baslik)}&body=${encodeURIComponent("İndirilen PDF dosyasını (" + dosya.name + ") bu maile ekleyin.")}`; }, 700);
+  return "indirildi";
+}
+
 function ozetRaporAc(rapor, bilgi) {
   const ad = "PDR_Ozet_Rapor_" + String(rapor.ogrenci || "").replace(/\s+/g, "_");
   const html = `<!DOCTYPE html><html lang="tr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${cdtEsc(ad)}</title><style>@page{size:A4;margin:8mm}*{box-sizing:border-box}body{margin:0;background:#fff}@media print{.noprint{display:none!important}body{-webkit-print-color-adjust:exact;print-color-adjust:exact}#oz-bosluk{margin-top:0!important}}@media screen{body{background:#F1F5F9;padding:8px}.oz-sayfa{background:#fff;padding:3mm;box-shadow:0 1px 4px rgba(0,0,0,.12);margin-bottom:10px!important;height:auto!important;min-height:279mm}}</style></head><body>
@@ -25793,6 +25862,14 @@ function RaporModalIc({ rapor, onKapat }) {
   const [oneriler, setOneriler] = useState("");
   const okuAyar = (k) => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } };
   const [kurum, setKurum] = useState(() => okuAyar("pdr-rapor-kurum"));
+  // 📤 Paylaş / Mail
+  const [paylasAcik, setPaylasAcik] = useState(false);
+  const [numarali, setNumarali] = useState(true);
+  const [mailAdr, setMailAdr] = useState(() => okuAyar("pdr-rapor-mail"));
+  const [pdfDosya, setPdfDosya] = useState(null);
+  const [pdfDurum, setPdfDurum] = useState("");
+  useEffect(() => { try { localStorage.setItem("pdr-rapor-mail", mailAdr.trim()); } catch (e) {} }, [mailAdr]);
+  useEffect(() => { setPdfDosya(null); setPdfDurum(""); }, [numarali, gorunum]);
   const [danisman, setDanisman] = useState(() => okuAyar("pdr-rapor-danisman"));
   useEffect(() => {
     try { localStorage.setItem("pdr-rapor-kurum", kurum); localStorage.setItem("pdr-rapor-danisman", danisman); } catch (e) {}
@@ -25836,6 +25913,27 @@ function RaporModalIc({ rapor, onKapat }) {
     setTimeout(() => { const el = document.getElementById("pdr-rapor-temiz-tmp"); if (el) el.remove(); }, 8000);
   };
 
+  const pdfHazirla = async () => {
+    setPdfDosya(null); setPdfDurum("⏳ PDF hazırlanıyor…");
+    try {
+      let el;
+      if (ozetMi) { el = document.createElement("div"); el.innerHTML = `<style>.oz-sayfa{background:#fff;box-shadow:none!important;margin:0!important;height:281mm!important;width:194mm!important}.oz-sayfa:last-child{height:auto!important}</style>` + ozetRaporGovde(rapor, { kurum, danisman }); }
+      else { el = temizKopya(); if (!el) throw new Error("Rapor bulunamadı"); el.removeAttribute("id"); el.style.maxWidth = "none"; el.style.margin = "0"; }
+      const no = String(ogrNo || "").trim();
+      const tarihEk = String(tarih || today()).replace(/[^\d.]/g, "");
+      let dosyaAdi, baslik;
+      if (numarali) { const e = pdrRaporAdGizle(el, ogrenci, no, ogrenciSinif); dosyaAdi = `PDR_${ozetMi ? "Ozet_" : ""}Rapor_${no ? "No" + no : "Ogrenci"}_${tarihEk}`; baslik = `PDR ${ozetMi ? "Özet " : ""}Raporu – ${e}`; }
+      else { dosyaAdi = `PDR_${ozetMi ? "Ozet_" : ""}Rapor_${String(ogrenci || "").replace(/\s+/g, "_")}_${tarihEk}`; baslik = `PDR ${ozetMi ? "Özet " : ""}Raporu – ${ogrenci}`; }
+      const f = await pdrRaporPdfUret(el, dosyaAdi.replace(/[^\p{L}\p{N}_.-]/gu, ""), ozetMi);
+      setPdfDosya({ f, baslik }); setPdfDurum(`✅ Hazır: ${f.name} (${Math.max(1, Math.round(f.size / 1024))} KB)`);
+    } catch (e) { setPdfDurum("⚠️ " + (e && e.message ? e.message : "PDF hazırlanamadı")); }
+  };
+  const pdfGonder = async () => {
+    if (!pdfDosya) return;
+    const r = await pdrRaporPdfGonder(pdfDosya.f, pdfDosya.baslik, mailAdr.trim());
+    setPdfDurum(r === "paylasildi" ? "✅ Paylaşıldı." : r === "vazgecildi" ? "Paylaşım iptal edildi; tekrar deneyebilirsin." : "📥 PDF indirildi" + (mailAdr.trim() ? ", mail uygulaması açılıyor — indirilen dosyayı maile ekle." : "."));
+  };
+
   const dersOrtalama = () => {
     if (!profil2?.sinavlar) return null;
     const vals = DERSLER.map(d => pdrYaziliOzet(profil2.sinavlar, d.key).son).filter(v => v !== null);
@@ -25868,9 +25966,31 @@ function RaporModalIc({ rapor, onKapat }) {
             const b64 = btoa(unescape(encodeURIComponent(htmlStr)));
             window.location.href = "data:text/html;base64," + b64;
           }} style={{ background: "rgba(255,255,255,0.15)", color: "#fff", border: "1px solid rgba(255,255,255,0.4)", borderRadius: 8, padding: "6px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>📱 Telefon</button>}
+          <button data-rapor-paylas="1" onClick={() => setPaylasAcik(a => !a)} style={{ background: paylasAcik ? "#FFE9A8" : "#E7F7EF", color: paylasAcik ? "#5A4300" : "#0E6E4C", border: "none", borderRadius: 8, padding: "6px 14px", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>📤 Paylaş / Mail</button>
           <button onClick={onKapat} style={{ background: "rgba(255,255,255,0.2)", color: "#fff", border: "none", borderRadius: 8, padding: "6px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>✕ Kapat</button>
         </div>
       </div>
+
+      {/* 📤 Paylaş paneli — yazdırılan alanın DIŞINDA */}
+      {paylasAcik && (
+        <div data-testid="rapor-paylas-panel" style={{ background: "#EEF8F3", borderBottom: "1px solid #B9D9C8", padding: "10px 16px", flexShrink: 0, fontFamily: "Arial, sans-serif", fontSize: 12.5, color: "#1F3B30" }}>
+          <div style={{ fontWeight: 800, color: "#0E6E4C", marginBottom: 6 }}>📤 {ozetMi ? "Özet raporu" : "Raporu"} PDF olarak paylaş</div>
+          <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", marginBottom: 6 }}>
+            <input data-testid="rapor-numarali" type="checkbox" checked={numarali} onChange={e => setNumarali(e.target.checked)} />
+            <span>Ad yerine <b>öğrenci numarası</b> yaz {numarali ? <span style={{ color: "#5B6B63" }}>({String(ogrNo || "").trim() ? "Öğrenci No: " + String(ogrNo).trim() : "numara kayıtlı değil — sınıf yazılır"}; diğer öğrenci adları, telefon, TC ve e-posta da gizlenir)</span> : <span style={{ color: "#B45309" }}>(öğrencinin adı PDF'te görünür)</span>}</span>
+          </label>
+          <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginBottom: 8 }}>
+            <span>Mail adresim:</span>
+            <input data-testid="rapor-mail" type="email" value={mailAdr} onChange={e => setMailAdr(e.target.value)} placeholder="ornek@gmail.com (bu cihazda saklanır)" style={{ flex: "1 1 200px", padding: "6px 8px", border: "1px solid #B9D9C8", borderRadius: 7, fontSize: 12.5 }} />
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button data-testid="rapor-pdf-hazirla" onClick={pdfHazirla} disabled={pdfDurum.startsWith("⏳")} style={{ background: "#127C56", color: "#fff", border: "none", borderRadius: 8, padding: "8px 14px", fontSize: 12.5, fontWeight: 800, cursor: "pointer", opacity: pdfDurum.startsWith("⏳") ? 0.6 : 1 }}>1 · PDF'i hazırla</button>
+            <button data-testid="rapor-pdf-gonder" onClick={pdfGonder} disabled={!pdfDosya} style={{ background: pdfDosya ? "#5B3F9E" : "#C9C2DC", color: "#fff", border: "none", borderRadius: 8, padding: "8px 14px", fontSize: 12.5, fontWeight: 800, cursor: pdfDosya ? "pointer" : "default" }}>2 · Paylaş / Mail at</button>
+          </div>
+          {pdfDurum && <div data-testid="rapor-pdf-durum" style={{ marginTop: 6, fontWeight: 700 }}>{pdfDurum}</div>}
+          <div style={{ marginTop: 6, fontSize: 11, color: "#5B6B63", lineHeight: 1.45 }}>Paylaş menüsünden Gmail/Mail'i seç. Mail adresin panoya kopyalanır; alıcı satırı boşsa uzun basıp yapıştır. PDF bu cihazda hazırlanır, arada sunucu yok.</div>
+        </div>
+      )}
 
       {/* Rapor Düzenleyici — yazdırılan alanın DIŞINDA, çıktıya girmez */}
       {editorAcik && (

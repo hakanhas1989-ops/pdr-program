@@ -25156,13 +25156,104 @@ function pdrSozlukYaz(sozluk, name, className, value, numara) {
 
 
 // ── Rapor İndirme Yardımcısı (mobil uyumlu) ────────────────────────────────────
+// ── 📤 Yazdırılabilir her sayfaya "Paylaş / Mail" düğmesi ─────────────────────
+// raporIndir, ozetRaporAc ve ootBelgeAc ile açılan bütün çıktı sayfalarına eklenir.
+// PDF o sayfada (cihazda) üretilir; internetten yalnız PDF aracı indirilir.
+// "Numaralı" seçenekte sayfada geçen öğrenci adları "Öğrenci No: …" olur
+// (soyadı tek başına "***"), telefon/TC/e-posta gizlenir.
+let PDR_OGR_NO = [];
+function pdrOgrNoGuncelle(ogrenciler, records) {
+  const m = new Map();
+  [...(ogrenciler || []), ...(records || [])].forEach(o => {
+    const ad = String(o.studentName || o.name || "").trim().replace(/\s+/g, " "); if (ad.replace(/\*/g, "").length < 3) return;
+    const k = pdrKalkanKucukHarf(ad), no = String(o.numara || "").trim(), sinif = String(o.className || "").trim();
+    const e = m.get(k); if (!e) m.set(k, { ad, no, sinif }); else { if (!e.no && no) e.no = no; if (!e.sinif && sinif) e.sinif = sinif; }
+  });
+  PDR_OGR_NO = [...m.values()];
+}
+function pdrPaylasKisileri(html) {
+  const metin = String(html || "").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ");
+  const kucuk = pdrKalkanKucukHarf(metin);
+  return PDR_OGR_NO.filter(o => kucuk.includes(pdrKalkanKucukHarf(o.ad))).map(o => {
+    const p = o.ad.split(" ").filter(x => x.replace(/\*/g, "").length >= 3);
+    return { ad: o.ad, ilk: p.length > 1 ? p.slice(0, -1) : p, soy: p.length > 1 ? [p[p.length - 1]] : [], etiket: o.no ? "Öğrenci No: " + o.no : "Öğrenci (" + (o.sinif || "?") + ")" };
+  });
+}
+const PDR_PAYLAS_BETIK = String.raw`(function(){
+var C=window.__pdrPaylas||{kisiler:[]};
+function el(t,s,h){var e=document.createElement(t);if(s)e.style.cssText=s;if(h!=null)e.innerHTML=h;return e;}
+function ls(k,v){try{if(v===undefined)return localStorage.getItem(k)||"";localStorage.setItem(k,v);}catch(e){return "";}}
+function buyuk(s){return s.toLocaleUpperCase("tr");} function kucuk(s){return s.toLocaleLowerCase("tr");}
+function bas(s){return s.split(/\s+/).map(function(k){return k?buyuk(k[0])+kucuk(k.slice(1)):k;}).join(" ");}
+function kac(s){return s.replace(/[.*+?^$\{\}()|[\]\\]/g,"\\$&");}
+function re(l){var v=[];l.forEach(function(x){[x,buyuk(x),kucuk(x),bas(x)].forEach(function(y){if(v.indexOf(y)<0)v.push(y);});});if(!v.length)return null;v.sort(function(a,b){return b.length-a.length;});return new RegExp("(^|[^\\p{L}])("+v.map(kac).join("|")+")(?![\\p{L}])","gu");}
+function gizle(t){
+  C.kisiler.forEach(function(k){var r=re([k.ad]);if(r)t=t.replace(r,function(m,on){return on+k.etiket;});});
+  C.kisiler.forEach(function(k){var r=re(k.ilk);if(r)t=t.replace(r,function(m,on){return on+k.etiket;});var s=re(k.soy);if(s)t=t.replace(s,function(m,on){return on+"***";});});
+  t=t.replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g,"(gizlendi)");
+  t=t.replace(/(^|\D)([1-9]\d{10})(?!\d)/g,function(m,on){return on+"(gizlendi)";});
+  t=t.replace(/(^|[^\d+])((?:\+?90[\s-]*)?(?:\(?0\)?[\s-]*)?\(?5\d{2}\)?[\s-]*\d{3}[\s-]*(?:\d{2}[\s-]*\d{2}|\d{4}))(?!\d)/g,function(m,on){return on+"(gizlendi)";});
+  return t;}
+var dugme=el("button","position:fixed;right:14px;bottom:14px;z-index:2147483000;background:#5B3F9E;color:#fff;border:none;border-radius:24px;padding:11px 16px;font:800 14px Arial,sans-serif;box-shadow:0 3px 10px rgba(0,0,0,.25);cursor:pointer","📤 Paylaş / Mail");
+dugme.className="noprint"; dugme.setAttribute("data-pdr-paylas-dugme","1");
+var panel=el("div","position:fixed;right:14px;bottom:66px;z-index:2147483000;width:min(340px,calc(100vw - 28px));background:#fff;border:1px solid #CFC3EA;border-radius:12px;box-shadow:0 6px 24px rgba(0,0,0,.2);padding:12px;font:13px Arial,sans-serif;color:#222;display:none");
+panel.className="noprint"; panel.setAttribute("data-pdr-paylas-panel","1");
+var varAd=C.kisiler.length>0;
+panel.innerHTML='<div style="font-weight:800;color:#5B3F9E;margin-bottom:8px">📤 PDF olarak paylaş</div>'+
+ '<label style="display:flex;gap:8px;align-items:flex-start;margin-bottom:8px;cursor:pointer"><input type="checkbox" data-pdr-numarali '+(varAd?"checked":"")+'><span>Ad yerine <b>öğrenci numarası</b> yaz<br><span style="color:#667;font-size:11.5px">'+(varAd?"Bu sayfada "+C.kisiler.length+" öğrenci adı bulundu. Telefon, TC ve e-posta da gizlenir.":"Bu sayfada kayıtlı öğrenci adı bulunmadı; telefon, TC ve e-posta yine gizlenir.")+'</span></span></label>'+
+ '<div style="margin-bottom:8px">Mail adresim:<input data-pdr-mail type="email" placeholder="ornek@gmail.com" style="width:100%;box-sizing:border-box;margin-top:4px;padding:7px;border:1px solid #ccc;border-radius:7px;font-size:13px"></div>'+
+ '<div style="display:flex;gap:6px"><button data-pdr-hazirla style="flex:1;background:#127C56;color:#fff;border:none;border-radius:8px;padding:9px;font-weight:800;cursor:pointer">1 · PDF hazırla</button><button data-pdr-gonder disabled style="flex:1;background:#C9C2DC;color:#fff;border:none;border-radius:8px;padding:9px;font-weight:800">2 · Paylaş</button></div>'+
+ '<div data-pdr-durum style="margin-top:7px;font-weight:700"></div><div style="margin-top:6px;font-size:11px;color:#667">Gmail/Mail\'i seç. Adresin panoya kopyalanır; alıcı satırına uzun basıp yapıştır. PDF bu cihazda hazırlanır.</div>';
+function hazirSonra(){document.body.appendChild(dugme);document.body.appendChild(panel);}
+if(document.body)hazirSonra();else document.addEventListener("DOMContentLoaded",hazirSonra);
+var q=function(s){return panel.querySelector(s);}; var dosya=null;
+setTimeout(function(){var m=q("[data-pdr-mail]");if(m){m.value=ls("pdr-rapor-mail");m.oninput=function(){ls("pdr-rapor-mail",m.value.trim());};}},0);
+dugme.onclick=function(){panel.style.display=panel.style.display==="none"?"block":"none";};
+function durum(t){q("[data-pdr-durum]").textContent=t;}
+function yukle(){return new Promise(function(ok,hata){if(window.html2pdf)return ok();var s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.2/dist/html2pdf.bundle.min.js";s.onload=ok;s.onerror=function(){hata(new Error("PDF aracı indirilemedi (internet bağlantısını kontrol et)."));};document.head.appendChild(s);});}
+panel.addEventListener("change",function(e){if(e.target.hasAttribute("data-pdr-numarali")){dosya=null;var g=q("[data-pdr-gonder]");g.disabled=true;g.style.background="#C9C2DC";durum("");}});
+q("[data-pdr-hazirla]").onclick=function(){
+  var num=q("[data-pdr-numarali]").checked; durum("⏳ PDF hazırlanıyor…"); dosya=null;
+  yukle().then(function(){
+    var isaret=[]; Array.prototype.forEach.call(document.body.querySelectorAll("*"),function(x){if(getComputedStyle(x).position==="fixed"){x.setAttribute("data-pdr-sabit","1");isaret.push(x);}});
+    var k=document.body.cloneNode(true); isaret.forEach(function(x){x.removeAttribute("data-pdr-sabit");});
+    Array.prototype.forEach.call(k.querySelectorAll(".noprint,script,[data-pdr-sabit]"),function(x){x.remove();});
+    var sp=k.querySelector("#pdr-print-spacer"); if(sp)sp.style.marginTop="0"; var ob=k.querySelector("#oz-bosluk"); if(ob)ob.style.marginTop="0";
+    var w=document.createElement("div"); w.style.cssText="width:748px;background:#fff;color:#1a1a1a;padding:0;margin:0";
+    while(k.firstChild)w.appendChild(k.firstChild);
+    if(num){var tw=document.createTreeWalker(w,NodeFilter.SHOW_TEXT),l=[];while(tw.nextNode())l.push(tw.currentNode);l.forEach(function(n){var y=gizle(n.nodeValue);if(y!==n.nodeValue)n.nodeValue=y;});}
+    var kap=document.createElement("div"); kap.style.cssText="position:fixed;left:-10000px;top:0;width:760px"; kap.appendChild(w); document.body.appendChild(kap);
+    Array.prototype.forEach.call(w.querySelectorAll("svg"),function(sv){var r=sv.getBoundingClientRect();if(r.width>0&&r.height>0){sv.setAttribute("width",Math.round(r.width));sv.setAttribute("height",Math.round(r.height));sv.style.width=Math.round(r.width)+"px";sv.style.height=Math.round(r.height)+"px";}});
+    var ad=(document.title||"PDR_Belge"); if(num)ad=gizle(ad); ad=ad.replace(/Öğrenci No: /g,"No").replace(/[^\p{L}\p{N}_.-]+/gu,"_").replace(/_+/g,"_").replace(/^_|_$/g,"").slice(0,80)||"PDR_Belge";
+    return window.html2pdf().set({margin:[6,6,8,6],filename:ad+".pdf",image:{type:"jpeg",quality:0.92},html2canvas:{scale:1.6,useCORS:true,backgroundColor:"#ffffff",scrollX:0,scrollY:0,logging:false},jsPDF:{unit:"mm",format:"a4",orientation:"portrait"},pagebreak:{mode:["css","legacy"],avoid:["tr","svg"]}}).from(w).outputPdf("blob").then(function(b){kap.remove();dosya=new File([b],ad+".pdf",{type:"application/pdf"});var g=q("[data-pdr-gonder]");g.disabled=false;g.style.background="#5B3F9E";g.style.cursor="pointer";durum("✅ Hazır: "+dosya.name+" ("+Math.max(1,Math.round(dosya.size/1024))+" KB)");},function(e){kap.remove();throw e;});
+  }).catch(function(e){durum("⚠️ "+(e&&e.message?e.message:"PDF hazırlanamadı"));});
+};
+q("[data-pdr-gonder]").onclick=function(){
+  if(!dosya)return; var mail=(q("[data-pdr-mail]").value||"").trim(); var bas=dosya.name.replace(/\.pdf$/,"").replace(/_/g," ");
+  var kopya=mail&&navigator.clipboard?navigator.clipboard.writeText(mail).catch(function(){}):Promise.resolve();
+  if(navigator.canShare&&navigator.canShare({files:[dosya]})){navigator.share({files:[dosya],title:bas,text:bas}).then(function(){durum("✅ Paylaşıldı.");},function(e){durum(e&&e.name==="AbortError"?"Paylaşım iptal edildi.":"Paylaşılamadı; PDF indiriliyor.");if(!(e&&e.name==="AbortError"))indir(mail,bas);});return;}
+  indir(mail,bas);
+};
+function indir(mail,bas){var u=URL.createObjectURL(dosya),a=document.createElement("a");a.href=u;a.download=dosya.name;document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u);},20000);
+  durum("📥 PDF indirildi"+(mail?", mail uygulaması açılıyor — dosyayı maile ekle.":"."));
+  if(mail)setTimeout(function(){location.href="mailto:"+encodeURIComponent(mail)+"?subject="+encodeURIComponent(bas)+"&body="+encodeURIComponent("İndirilen PDF dosyasını ("+dosya.name+") bu maile ekleyin.");},700);}
+})();`;
+function pdrPaylasEkle(html) {
+  try {
+    const cfg = JSON.stringify({ kisiler: pdrPaylasKisileri(html) }).replace(/</g, "\\u003c");
+    const betik = `<script>window.__pdrPaylas=${cfg};${PDR_PAYLAS_BETIK}<\/script>`;
+    return /<\/body>/i.test(html) ? html.replace(/<\/body>(?![\s\S]*<\/body>)/i, betik + "</body>") : html + betik;
+  } catch (e) { return html; }
+}
+
+
 async function raporIndir(elementId, dosyaAdi) {
   const el = document.getElementById(elementId);
   if (!el) { alert("Rapor bulunamadı."); return; }
 
   // Rapor içeriğini al
   const icerik = el.innerHTML;
-  const htmlStr = `<!DOCTYPE html>
+  const htmlStr = pdrPaylasEkle(`<!DOCTYPE html>
 <html lang="tr">
 <head>
 <meta charset="UTF-8">
@@ -25203,7 +25294,7 @@ async function raporIndir(elementId, dosyaAdi) {
 </div>
 <table style="width:100%;border-collapse:collapse"><thead><tr><td style="height:7mm;padding:0"></td></tr></thead><tbody><tr><td style="padding:0;vertical-align:top">${icerik}</td></tr></tbody></table></div>
 </body>
-</html>`;
+</html>`);
 
   const isMobil = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 
@@ -25801,9 +25892,9 @@ async function pdrRaporPdfGonder(dosya, baslik, mail) {
 
 function ozetRaporAc(rapor, bilgi) {
   const ad = "PDR_Ozet_Rapor_" + String(rapor.ogrenci || "").replace(/\s+/g, "_");
-  const html = `<!DOCTYPE html><html lang="tr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${cdtEsc(ad)}</title><style>@page{size:A4;margin:8mm}*{box-sizing:border-box}body{margin:0;background:#fff}@media print{.noprint{display:none!important}body{-webkit-print-color-adjust:exact;print-color-adjust:exact}#oz-bosluk{margin-top:0!important}}@media screen{body{background:#F1F5F9;padding:8px}.oz-sayfa{background:#fff;padding:3mm;box-shadow:0 1px 4px rgba(0,0,0,.12);margin-bottom:10px!important;height:auto!important;min-height:279mm}}</style></head><body>
+  const html = pdrPaylasEkle(`<!DOCTYPE html><html lang="tr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${cdtEsc(ad)}</title><style>@page{size:A4;margin:8mm}*{box-sizing:border-box}body{margin:0;background:#fff}@media print{.noprint{display:none!important}body{-webkit-print-color-adjust:exact;print-color-adjust:exact}#oz-bosluk{margin-top:0!important}}@media screen{body{background:#F1F5F9;padding:8px}.oz-sayfa{background:#fff;padding:3mm;box-shadow:0 1px 4px rgba(0,0,0,.12);margin-bottom:10px!important;height:auto!important;min-height:279mm}}</style></head><body>
 <div class="noprint" style="position:fixed;top:0;left:0;right:0;background:#5B3F9E;color:#fff;padding:10px 16px;display:flex;justify-content:space-between;align-items:center;z-index:999;font-family:Arial,sans-serif;gap:8px"><span style="font-weight:700;font-size:14px">📊 Özet Rapor — ${cdtEsc(rapor.ogrenci || "")}</span><div style="display:flex;gap:8px"><button onclick="window.print()" style="background:#fff;color:#5B3F9E;border:none;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:800;cursor:pointer">🖨️ Yazdır / PDF Kaydet</button><button onclick="try{window.close();}catch(e){} setTimeout(function(){ if(!window.closed){ if(window.history.length>1){ window.history.back(); } } }, 100);" style="background:rgba(255,255,255,0.2);color:#fff;border:none;border-radius:8px;padding:8px 12px;font-size:13px;font-weight:700;cursor:pointer">✕</button></div></div>
-<div id="oz-bosluk" style="margin-top:56px">${ozetRaporGovde(rapor, bilgi)}</div></body></html>`;
+<div id="oz-bosluk" style="margin-top:56px">${ozetRaporGovde(rapor, bilgi)}</div></body></html>`);
   const isMobil = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
   if (isMobil) { try { const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" })); window.location.href = url; return; } catch (er) {} }
   else { try { const w = window.open("", "_blank"); if (w && !w.closed) { w.document.open(); w.document.write(html); w.document.close(); return; } } catch (er) {} }
@@ -32808,7 +32899,7 @@ function ootBelgeAc(html, ad) {
   const cubuk = `<div class="noprint" style="position:sticky;top:0;background:#127C56;color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-family:Arial,sans-serif;z-index:9"><b style="font-size:14px">${ad}</b><span><button onclick="window.print()" style="background:#fff;color:#127C56;border:none;border-radius:8px;padding:7px 14px;font-weight:800;cursor:pointer">🖨️ Yazdır / PDF</button> <button onclick="try{window.close()}catch(e){};setTimeout(function(){if(!window.closed)history.back()},150)" style="background:rgba(255,255,255,.2);color:#fff;border:1px solid #fff;border-radius:8px;padding:7px 12px;font-weight:700;cursor:pointer">✕</button></span></div><style>@media print{.noprint{display:none!important}}</style>`;
   // Yazdırırken renkler/arka planlar kaybolmasın (tarayıcının "arka plan grafikleri" ayarı kapalı olsa da)
   const renk = `<style>html,body,*{-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important}</style>`;
-  const tam = (/<\/head>/i.test(html) ? html.replace(/<\/head>/i, renk + "</head>") : renk + html).replace(/<body([^>]*)>/, `<body$1>${cubuk}`);
+  const tam = pdrPaylasEkle((/<\/head>/i.test(html) ? html.replace(/<\/head>/i, renk + "</head>") : renk + html).replace(/<body([^>]*)>/, `<body$1>${cubuk}`));
   const mobil = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
   try {
     if (!mobil) { const w = window.open("", "_blank"); if (w && !w.closed) { w.document.open(); w.document.write(tam); w.document.close(); return; } }
@@ -57167,6 +57258,7 @@ export default function App() {
       [...(ogrenciler || []).map(o => o.studentName), ...(records || []).map(r => r.studentName)],
       [...(ogrenciler || []).map(o => o.className), ...(records || []).map(r => r.className)]
     );
+    pdrOgrNoGuncelle(ogrenciler, records);   // çıktı sayfalarındaki "ad yerine numara" için
   }, [ogrenciler, records]);
   // "Geri tuşuna basıp çıktığımda o öğrenciye tekrar gelsin" — aktifOgrenci
   // artık sadece hafızada değil, tarayıcının kendi yerel deposunda da

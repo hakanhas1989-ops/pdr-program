@@ -25186,9 +25186,9 @@ function ls(k,v){try{if(v===undefined)return localStorage.getItem(k)||"";localSt
 function buyuk(s){return s.toLocaleUpperCase("tr");} function kucuk(s){return s.toLocaleLowerCase("tr");}
 function bas(s){return s.split(/\s+/).map(function(k){return k?buyuk(k[0])+kucuk(k.slice(1)):k;}).join(" ");}
 function kac(s){return s.replace(/[.*+?^$\{\}()|[\]\\]/g,"\\$&");}
-function re(l){var v=[];l.forEach(function(x){[x,buyuk(x),kucuk(x),bas(x)].forEach(function(y){if(v.indexOf(y)<0)v.push(y);});});if(!v.length)return null;v.sort(function(a,b){return b.length-a.length;});return new RegExp("(^|[^\\p{L}])("+v.map(kac).join("|")+")(?![\\p{L}])","gu");}
+function re(l,kucukDa){var v=[];l.forEach(function(x){(kucukDa?[x,buyuk(x),kucuk(x),bas(x)]:[x,buyuk(x),bas(x)]).forEach(function(y){if(v.indexOf(y)<0)v.push(y);});});if(!v.length)return null;v.sort(function(a,b){return b.length-a.length;});return new RegExp("(^|[^\\p{L}])("+v.map(kac).join("|")+")(?![\\p{L}])","gu");}
 function gizle(t){
-  C.kisiler.forEach(function(k){var r=re([k.ad]);if(r)t=t.replace(r,function(m,on){return on+k.etiket;});});
+  C.kisiler.forEach(function(k){var r=re([k.ad],true);if(r)t=t.replace(r,function(m,on){return on+k.etiket;});});
   C.kisiler.forEach(function(k){var r=re(k.ilk);if(r)t=t.replace(r,function(m,on){return on+k.etiket;});var s=re(k.soy);if(s)t=t.replace(s,function(m,on){return on+"***";});});
   t=t.replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g,"(gizlendi)");
   t=t.replace(/(^|\D)([1-9]\d{10})(?!\d)/g,function(m,on){return on+"(gizlendi)";});
@@ -25839,8 +25839,10 @@ function pdrRaporAdGizle(kok, ad, numara, sinif) {
   const bicim = v => [v, pdrKalkanBuyukHarf(v), pdrKalkanBasHarf(v), pdrKalkanKucukHarf(v)];
   const parca = tam.split(" ").filter(p => p.replace(/\*/g, "").length >= 3);
   const ilk = parca.slice(0, -1), soyad = parca.length > 1 ? [parca[parca.length - 1]] : [];
-  const sinirli = (l) => l.length ? new RegExp(`(^|[^\\p{L}])(${[...new Set(l.flatMap(bicim))].sort((a, b) => b.length - a.length).map(kac).join("|")})(?![\\p{L}])`, "gu") : null;
-  const reTam = tam ? sinirli([tam]) : null, reIlk = sinirli(parca.length > 1 ? ilk : parca), reSoy = sinirli(soyad);
+  // Ad parçaları yalnız büyük/başharf biçimleriyle aranır ("can sıkıntısı" gibi sıradan sözcükler değişmesin)
+  const bicimP = v => [v, pdrKalkanBuyukHarf(v), pdrKalkanBasHarf(v)];
+  const sinirli = (l, tam_) => l.length ? new RegExp(`(^|[^\\p{L}])(${[...new Set(l.flatMap(tam_ ? bicim : bicimP))].sort((a, b) => b.length - a.length).map(kac).join("|")})(?![\\p{L}])`, "gu") : null;
+  const reTam = tam ? sinirli([tam], true) : null, reIlk = sinirli(parca.length > 1 ? ilk : parca), reSoy = sinirli(soyad);
   const donustur = (t) => {
     if (reTam) t = t.replace(reTam, (m, on) => on + etiket);
     if (PDR_KALKAN.regex) t = t.replace(PDR_KALKAN.regex, (m, on, a) => { const d = PDR_KALKAN.desen.get(a); return d && d.tur === "tam" ? on + "başka bir öğrenci" : m; });
@@ -42740,9 +42742,17 @@ function SevkTakipEkrani({ kayitliListesi, aktifOgrenci, setAktifOgrenci, sevkle
 }
 
 // ── MEB Rapor Bileşeni ────────────────────────────────────────────────────────
-function MEBRaporEkrani({ records, profiles, riskListesi, sevkler, kayitliListesi }) {
-  const [donem, setDonem] = useState("1. Dönem");
-  const [yil, setYil] = useState(new Date().getFullYear().toString());
+function MEBRaporEkrani({ records: tumRecords, profiles, riskListesi, sevkler: tumSevkler, kayitliListesi }) {
+  // Dönem varsayılanı bugünün tarihine göre; yıl = eğitim-öğretim yılının başladığı yıl (2026 → 2026-2027)
+  const [donem, setDonem] = useState(() => { const a = new Date().getMonth(); return a >= 1 && a <= 7 ? "2. Dönem" : "1. Dönem"; });
+  const [yil, setYil] = useState(() => { const d = new Date(); return String(d.getMonth() >= 7 ? d.getFullYear() : d.getFullYear() - 1); });
+  // Seçilen dönem/yıla düşen kayıtlar (eskiden dönem seçilse de BÜTÜN kayıtlar sayılıyordu)
+  const y0 = parseInt(yil, 10);
+  const aralik = Number.isFinite(y0) ? (donem === "1. Dönem" ? [new Date(y0, 8, 1), new Date(y0 + 1, 1, 1)] : donem === "2. Dönem" ? [new Date(y0 + 1, 1, 1), new Date(y0 + 1, 8, 1)] : [new Date(y0, 8, 1), new Date(y0 + 1, 8, 1)]) : null;
+  const icinde = (t) => { if (!aralik) return true; const ms = pdrTarihMs(t); return ms > 0 && ms >= aralik[0].getTime() && ms < aralik[1].getTime(); };
+  const records = (tumRecords || []).filter(r => icinde(r.date));
+  const sevkler = (tumSevkler || []).filter(x => icinde(x.tarih));
+  const yilEtiket = Number.isFinite(y0) ? `${y0}-${y0 + 1}` : yil;
   const [aiRapor, setAiRapor] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
 
@@ -42762,12 +42772,12 @@ function MEBRaporEkrani({ records, profiles, riskListesi, sevkler, kayitliListes
 
   // Risk türleri
   const riskTurleri = {};
-  riskListesi.forEach(r => { riskTurleri[r.riskTuru||"Diğer"] = (riskTurleri[r.riskTuru||"Diğer"]||0)+1; });
+  riskListesi.filter(r => !r.kapandi).forEach(r => { riskTurleri[r.riskTuru||"Diğer"] = (riskTurleri[r.riskTuru||"Diğer"]||0)+1; });
 
   async function handleAiRapor() {
     setAiLoading(true);
     const istatistik = `
-Dönem: ${donem} ${yil}
+Dönem: ${donem} ${yilEtiket} eğitim-öğretim yılı
 Toplam Görüşme: ${toplamGorusme} (Öğrenci: ${ogrenciGorusme}, Veli: ${veliGorusme})
 Görüşülen Öğrenci Sayısı: ${benzersizOgrenci}
 Aktif Risk: ${aktifRisk}, Sevk: ${sevkler.length} (Tamamlanan: ${tamamlananSevk}, Bekleyen: ${bekleyenSevk})
@@ -42808,9 +42818,10 @@ Resmi dil kullan, Markdown kullanma.`}]
         <select value={donem} onChange={e=>setDonem(e.target.value)} style={{flex:1,padding:"9px 11px",border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)",borderRadius:9,fontSize:13}}>
           <option>1. Dönem</option><option>2. Dönem</option><option>Yıllık</option>
         </select>
-        <input value={yil} onChange={e=>setYil(e.target.value)} style={{width:80,padding:"9px",border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)",borderRadius:9,fontSize:13,textAlign:"center"}} />
+        <input value={yil} onChange={e=>setYil(e.target.value.replace(/\D/g, "").slice(0, 4))} inputMode="numeric" title="Eğitim yılının başladığı yıl (2026 = 2026-2027)" style={{width:80,padding:"9px",border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)",borderRadius:9,fontSize:13,textAlign:"center"}} />
       </div>
 
+      <div data-testid="meb-donem-aralik" style={{fontSize:11,color:MUTED,margin:"-6px 0 10px"}}>{yilEtiket} eğitim-öğretim yılı · {donem}{aralik ? ` (${aralik[0].toLocaleDateString("tr-TR")} – ${new Date(aralik[1].getTime() - 864e5).toLocaleDateString("tr-TR")})` : ""} · {records.length} görüşme kaydı</div>
       {/* İstatistik kartları */}
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:14}}>
         {[
@@ -42847,7 +42858,7 @@ Resmi dil kullan, Markdown kullanma.`}]
       )}
 
       {/* AI Rapor */}
-      <button onClick={() => setAiRapor(pdrKapaliMebRaporu({ donem, yil, toplamGorusme, ogrenciGorusme, veliGorusme, benzersizOgrenci, aktifRisk,
+      <button onClick={() => setAiRapor(pdrKapaliMebRaporu({ donem, yil: yilEtiket, toplamGorusme, ogrenciGorusme, veliGorusme, benzersizOgrenci, aktifRisk,
               sevkSayisi: sevkler.length, tamamlananSevk, bekleyenSevk, topKonular, riskTurleri, kayitliOgrenci: (kayitliListesi || []).length,
               kapananRisk: riskListesi.filter(r => r.kapandi).length }))} disabled={aiLoading} title="Yapay zekâ kullanmadan, cihazda ve ücretsiz"
               style={{width:"100%",padding:"11px",background:"linear-gradient(135deg, #1F7A5A 0%, #0F4D38 100%)",color:"#fff",border:"none",borderRadius:10,fontSize:13,fontWeight:700,cursor:"pointer",marginBottom:8}}>
@@ -42861,7 +42872,7 @@ Resmi dil kullan, Markdown kullanma.`}]
         <div>
           <div id="meb-rapor-icerik" style={{background:CARD,border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)",borderRadius:12,padding:16,marginBottom:10}}>
             <div style={{fontSize:14,fontWeight:800,color:TEXT,marginBottom:4}}>PDR Faaliyet Raporu</div>
-            <div style={{fontSize:11,color:MUTED,marginBottom:12}}>{donem} {yil} · {new Date().toLocaleDateString("tr-TR")}</div>
+            <div style={{fontSize:11,color:MUTED,marginBottom:12}}>{donem} {yilEtiket} · {new Date().toLocaleDateString("tr-TR")}</div>
             <div style={{fontSize:13,color:TEXT,lineHeight:1.8,whiteSpace:"pre-wrap"}}>{aiRapor}</div>
           </div>
           <button onClick={()=>raporIndir("meb-rapor-icerik","MEB_PDR_Raporu_"+donem.replace(" ","_")+"_"+yil)} style={{width:"100%",padding:"10px",background:BLUE,color:"#fff",border:"none",borderRadius:10,fontSize:13,fontWeight:700,cursor:"pointer"}}>
@@ -58230,9 +58241,9 @@ export default function App() {
   const tickerItems = [
     `📊 ${totalRecs} görüşme kaydı`,
     `👥 ${uniqueStudents} farklı öğrenci`,
-    `👪 ${uniqueParents} veli görüşmesi`,
+    `👪 ${veliRecs.length} veli görüşmesi`,   // eskiden velisi görüşülen öğrenci sayısı yazılıyordu (2 görüşme → "1")
     `📋 ${profiles.length} öğrenci profili`,
-    `⚠️ ${riskListesi.length} risk takibi`,
+    `⚠️ ${riskListesi.filter(r => !r.kapandi).length} açık risk takibi`,   // kapatılan riskler sayılmaz
     ...(bugunkuHatirlatma > 0 ? [`🔔 ${bugunkuHatirlatma} hatırlatma BUGÜN!`] : []),
     `📮 ${bekleyenSevk} bekleyen sevk sonucu`,
     `📅 Aktif yıl: ${aktifYil}`,
@@ -60923,7 +60934,7 @@ function pdrBaslangicSekmesi() {
                     <div key={s.sinif} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "7px 10px", background: BG, borderRadius: 8 }}>
                       <span style={{ fontSize: 12.5, fontWeight: 700, color: TEXT }}>{s.sinif}</span>
                       <span style={{ fontSize: 11.5, color: MUTED }}>
-                        <b style={{ color: PURPLE }}>{s.farkliOgrenci}</b> farklı öğrenci · <b style={{ color: PURPLE }}>{s.toplamGorusme}</b> görüşme
+                        <b style={{ color: PURPLE }}>{s.farkliOgrenci}</b> farklı öğrenci · <b style={{ color: PURPLE }}>{s.toplamGorusme}</b> öğrenci görüşmesi
                       </span>
                     </div>
                   ))}

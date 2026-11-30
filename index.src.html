@@ -48097,11 +48097,15 @@ async function pdrMebiPdfOku(file) {
     const metin = r.filter(o => pdrMebiSayi(o.s) === null).sort((a, b) => a.x - b.x);
     const hucre = [];
     metin.forEach(o => { const c = hucre.find(c => Math.abs(c.x - o.x) < 12); if (c) c.l.push(o); else hucre.push({ x: o.x, l: [o] }); });
-    const hm = hucre.map(c => c.l.sort((a, b) => b.y - a.y).reduce((t, o) => t + (t && !/[-/.]$/.test(t) ? " " : "") + o.s, ""));
+    let hm = hucre.map(c => c.l.sort((a, b) => b.y - a.y).reduce((t, o) => t + (t && !/[-/.]$/.test(t) ? " " : "") + o.s, ""));
     const sinifRe = /^\d{1,2}\s*[-/.]?\s*\p{L}(\s*şube(si)?)?$/iu;
-    const sinif = (hm.find(t => sinifRe.test(t)) || "").replace(/\s*şube(si)?/i, "").replace(/\s+/g, "");
+    // MEBİ uzun biçimi: "8.Sınıf F Şubesi" (bazen adla aynı hücrede: "8.Sınıf F Şubesi /AD SOYAD")
+    const uzunRe = /(\d{1,2})\s*\.?\s*s[ıi]n[ıi]f\p{L}*\s*[\/-]?\s*(\p{L})\s*şube\p{L}*/iu;
+    let sinifUzun = "";
+    hm = hm.map(t => { const m = uzunRe.exec(t); if (!m) return t; if (!sinifUzun) sinifUzun = m[1] + "-" + m[2].toLocaleUpperCase("tr"); return t.replace(m[0], " ").replace(/^[\s/\-|:]+|[\s/\-|:]+$/g, "").trim(); }).filter(t => t);
+    const sinif = sinifUzun || (hm.find(t => sinifRe.test(t)) || "").replace(/\s*şube(si)?/i, "").replace(/\s+/g, "");
     // Ad: harf içeren (sınıf olmayan) hücreler soldan sağa birleşir ("CAN" + "ÖZTÜRK")
-    const ad = hucre.map((c, i) => ({ x: c.x, t: hm[i] })).filter(z => !sinifRe.test(z.t) && /\p{L}{2,}/u.test(z.t)).sort((a, b) => a.x - b.x).map(z => z.t).join(" ").replace(/\s+/g, " ").trim();
+    const ad = hm.filter(t => !sinifRe.test(t) && /\p{L}{2,}/u.test(t)).join(" ").replace(/\s*\/\s*/g, " ").replace(/\s+/g, " ").trim();
     if (sayilar.length < 26) { atlanan.push(ad || "(adsız satır)"); return; }
     const son = sayilar.slice(-24), bas = sayilar.slice(0, sayilar.length - 24);
     // [Sıra…] Okul No, Ham Puan, Yerleştirme: ilk "tamsayı + iki puan (100-500)" üçlüsü
@@ -48127,7 +48131,15 @@ async function pdrMebiPdfOku(file) {
 function pdrMebiEslestir(r, ogrenciler) {
   const l = ogrenciler || [];
   let o = l.find(x => pdrAyniOgrenci(x.studentName, x.className, r.ad, r.sinif, x.numara, r.no));
-  if (!o && r.no) { const n = r.no.replace(/^0+(?=\d)/, ""); const a = l.filter(x => String(x.numara || "").replace(/^0+(?=\d)/, "") === n && /^8/.test(String(x.className || ""))); if (a.length === 1) o = a[0]; }
+  if (!o && r.no) {
+    const n = r.no.replace(/^0+(?=\d)/, ""), sn = (c) => String(c || "").toLocaleUpperCase("tr").replace(/[^0-9A-ZÇĞİÖŞÜ]/g, "");
+    let a = l.filter(x => String(x.numara || "").replace(/^0+(?=\d)/, "") === n && /^8/.test(String(x.className || "")));
+    if (a.length > 1 && r.sinif) { const b = a.filter(x => sn(x.className) === sn(r.sinif)); if (b.length) a = b; }
+    if (a.length > 1 && r.ad) { const b = a.filter(x => pdrAyniOgrenci(x.studentName, "", r.ad, "", "", "")); if (b.length) a = b; }
+    // Aynı öğrenci iki kez kayıtlıysa (aynı ad + sınıf) ilkini al
+    if (a.length > 1 && new Set(a.map(x => pdrKalkanKucukHarf(String(x.studentName || "")) + "|" + sn(x.className))).size === 1) a = [a[0]];
+    if (a.length === 1) o = a[0];
+  }
   return o || null;
 }
 
@@ -48271,7 +48283,12 @@ function DenemeGuncelYilTopluYukle({ ogrenciler, denemeler, setDenemeler, onKapa
             <table style={{ width:"100%", borderCollapse:"collapse", fontSize:11 }}>
               <thead><tr style={{ background:"#EDE9FE", color:"#4C1D95" }}>{["Öğrenci", "Tr", "Mat", "Fen", "İnk", "Din", "İng", "Top", "Puan"].map(h => <th key={h} style={{ padding:"4px 5px", textAlign: h === "Öğrenci" ? "left" : "right" }}>{h}</th>)}</tr></thead>
               <tbody>{pdfOnizleme.satir.map((x, i) => <tr key={i} style={{ borderTop:"1px solid #F1EDFC", background: !x.o ? "#FFF7ED" : x.supheli ? "#FEF3C7" : "#fff" }}>
-                <td style={{ padding:"3px 5px" }}>{x.o ? x.o.studentName + " · " + (x.o.className || "") : <span style={{ color:"#B45309" }}>{(x.ad || "?")}{x.sinif ? " · " + x.sinif : ""}{x.no ? " · No " + x.no : ""} — eşleşmedi</span>}</td>
+                <td style={{ padding:"3px 5px" }}>{x.o ? <>{x.o.studentName + " · " + (x.o.className || "")}{x.elle ? <span style={{ color:"#7C3AED" }}> (elle)</span> : null}</> : <>
+                  <span style={{ color:"#B45309" }}>{(x.ad || "?")}{x.sinif ? " · " + x.sinif : ""}{x.no ? " · No " + x.no : ""} — eşleşmedi</span>
+                  <select data-testid="mebi-elle-esle" value="" onChange={e => { const o = (ogrenciler || [])[+e.target.value]; if (!o) return; setPdfOnizleme(pv => ({ ...pv, satir: pv.satir.map((y, j) => j === i ? { ...y, o, elle: true } : y) })); }} style={{ display:"block", marginTop:3, fontSize:11, maxWidth:220, padding:"2px 4px", borderRadius:6, border:"1px solid #F5C58A" }}>
+                    <option value="">Öğrenciyi elle seç…</option>
+                    {(ogrenciler || []).map((o, k) => ({ o, k })).filter(({ o }) => /^8/.test(String(o.className || "")) && (!x.sinif || String(o.className || "").toLocaleUpperCase("tr").replace(/[^0-9A-ZÇĞİÖŞÜ]/g, "") === x.sinif.toLocaleUpperCase("tr").replace(/[^0-9A-ZÇĞİÖŞÜ]/g, ""))).sort((a, b) => String(a.o.studentName).localeCompare(String(b.o.studentName), "tr")).map(({ o, k }) => <option key={k} value={k}>{o.studentName} · {o.className}{o.numara ? " · " + o.numara : ""}</option>)}
+                  </select></>}</td>
                 {["turkce", "mat", "fen", "sosyal", "din", "ingilizce"].map(k => <td key={k} style={{ padding:"3px 5px", textAlign:"right" }}>{x.nets[k]}</td>)}
                 <td style={{ padding:"3px 5px", textAlign:"right", fontWeight:800 }}>{x.toplam}</td><td style={{ padding:"3px 5px", textAlign:"right" }}>{x.puan != null ? x.puan.toFixed(1) : ""}</td></tr>)}</tbody>
             </table>

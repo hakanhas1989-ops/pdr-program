@@ -40760,6 +40760,20 @@ function lgsDenemeAnaliz(kitapcik, isaret) {
   return { ders: D, net, zayif, konular: Object.values(K).filter(x => x.hata).sort((a, b) => b.hata - a.hata), tip, zorluk: Z };
 }
 let PDR_LGS_DENEME = {};
+// Çözdür'de işaretlenen denemelerden (son 3) hata yapılan konular — çalışma programına öncelik olarak girer
+function lgsCozdurKonuOncelik(kayitlar, adet) {
+  const l = (kayitlar || []).filter(k => k && k.kitapcik && k.isaret);
+  if (!l.length) return null;
+  const tk = (t) => { try { return ksTarihAnahtar(t) || ""; } catch (e) { return String(t || ""); } };
+  const son3 = l.slice().sort((a, b) => tk(a.tarih).localeCompare(tk(b.tarih))).slice(-3);
+  const K = {};
+  son3.forEach((k, i) => { let a; try { a = lgsDenemeAnaliz(k.kitapcik, k.isaret); } catch (e) { return; }
+    const sonMu = i === son3.length - 1;
+    a.konular.forEach(x => { const y = K[x.ders + "|" + x.konu] = K[x.ders + "|" + x.konu] || { ders: x.ders, konu: x.konu, hata: 0, sayi: 0, denemeSay: 0, son: null, puan: 0 };
+      y.hata += x.hata; y.sayi += x.sayi; y.denemeSay++; if (sonMu) y.son = { kitapcik: k.kitapcik, no: x.no, hata: x.hata, sayi: x.sayi }; y.puan += x.hata * (sonMu ? 1.5 : 1); }); });
+  const liste = Object.values(K).sort((a, b) => b.denemeSay - a.denemeSay || b.puan - a.puan).slice(0, adet || 8);
+  return liste.length ? { liste, denemeler: son3.map(k => lgsKitapcikAd(k.kitapcik)) } : null;
+}
 async function lgsDenemeOku() { try { const r = await window.storage.get("pdr-lgs-deneme"); PDR_LGS_DENEME = (r && r.value && JSON.parse(r.value)) || {}; } catch (e) {} return PDR_LGS_DENEME; }
 async function lgsDenemeKaydet(v) { PDR_LGS_DENEME = v; try { await window.storage.set("pdr-lgs-deneme", JSON.stringify(v)); } catch (e) {} }
 function lgsDenemeOzetMetni(kayit) {
@@ -48345,7 +48359,7 @@ function lgsPlanNetleri(ogrenciDenemeler) {
   LGS_PLAN_DERSLER.forEach(d => { const v = l.map(([, x]) => parseFloat(x[d.key])).filter(x => !isNaN(x)); n[d.key] = v.length ? +(v.reduce((t, x) => t + x, 0) / v.length).toFixed(1) : null; });
   return { netler: n, adet: l.length, nolar: l.map(([k]) => k) };
 }
-function lgsCalismaPlani({ netler, konuVerisi, duzeyKey, tarih }) {
+function lgsCalismaPlani({ netler, konuVerisi, duzeyKey, tarih, cozdur }) {
   const N = {}; LGS_PLAN_DERSLER.forEach(d => { const v = parseFloat((netler || {})[d.key]); N[d.key] = isNaN(v) ? 0 : Math.max(-d.maks / 3, Math.min(d.maks, v)); });
   const toplam = +LGS_PLAN_DERSLER.reduce((t, d) => t + N[d.key], 0).toFixed(1);
   const pt = ksNetPuanTahmin(Math.max(0, toplam));
@@ -48418,10 +48432,17 @@ function lgsCalismaPlani({ netler, konuVerisi, duzeyKey, tarih }) {
     const zayif = [...dersler].sort((a, b) => b.eksik * b.kat - a.eksik * a.kat).slice(0, 2);
     zayif.forEach(d => (LGS_KONU_HARITASI[d.konuAd] || []).map(k => ({ ders: d.konuAd, konu: k.konu, beklenen: lgsBeklenenSoru(k) })).sort((a, b) => b.beklenen - a.beklenen).slice(0, 4).forEach(k => konular.push(k)));
   }
+  // Çözdür'de soru soru işaretlenen denemelerdeki hatalı konular en başa (aynı konu tekrar yazılmaz)
+  if (cozdur && cozdur.liste && cozdur.liste.length) {
+    const nk = (x) => pdrExcelNorm(x.ders + "|" + x.konu);
+    const ust = cozdur.liste.map(x => ({ ...x, kaynak: "deneme" })), var_ = new Set(ust.map(nk));
+    konular = [...ust, ...konular.filter(k => !var_.has(nk(k)))].slice(0, 12);
+  }
   // Gerçekçi hedef: düzeyin aylık artış hızıyla 2 ay (ör. İvme düzeyinde ayda ≈3 net)
   const hedefNet = Math.min(90, Math.max(0, toplam) + duzey.aylikHedef * 2);
   return { N, toplam, puan: pt.puan, yuzdelik: pt.yuzdelik, duzey, puanAraligi: lgsPlanPuanAraligi(duzey), sonraki, donem, konuOran, dersler, gunler, konular, konuKaynak,
-    hedefNet: +hedefNet.toFixed(0), hedefPuan: ksNetPuanTahmin(hedefNet).puan, ayKaldi: pdrLgsAyKaldi(), gunlukSoru: duzey.soru };
+    hedefNet: +hedefNet.toFixed(0), hedefPuan: ksNetPuanTahmin(hedefNet).puan, ayKaldi: pdrLgsAyKaldi(), gunlukSoru: duzey.soru,
+    cozdurDenemeler: cozdur && cozdur.liste && cozdur.liste.length ? cozdur.denemeler : null };
 }
 // "Nasıl çalışacaksın?" — her düzeyde ortak yöntem ve ders bazında ipuçları
 const LGS_PLAN_YONTEM = [
@@ -48486,7 +48507,8 @@ ${p.dersler.map(d => `<tr><td><b style="color:${d.renk}">${E(d.ad)}</b></td><td>
 <div class="kucuk">Kaybedilen soru × katsayı (Türkçe, Matematik, Fen 4; diğerleri 1) büyüdükçe o derse daha çok blok verildi.</div>
 <h2>Bu düzeyde stratejin</h2><ul>${p.duzey.strateji.map(x => `<li>${E(x)}</li>`).join("")}</ul>
 <h2>Öncelikli konular</h2>
-${p.konular.length ? `<table><tr><th>Ders</th><th>Konu</th><th>${p.konuKaynak === "harita" ? "Kazanılabilecek soru" : "LGS'de ort. soru"}</th></tr>${p.konular.slice(0, 6).map(k => `<tr><td>${E(k.ders)}</td><td>${E(k.konu)}</td><td>${lgsSayiYaz(p.konuKaynak === "harita" ? k.kazanc : k.beklenen)}</td></tr>`).join("")}</table>` : "<div class='kucuk'>—</div>"}
+${p.konular.length ? `<table><tr><th>Ders</th><th>Konu</th><th>Neden öncelikli?</th></tr>${p.konular.slice(0, p.cozdurDenemeler ? 10 : 6).map(k => `<tr${k.kaynak === "deneme" ? ' style="background:#FFF4E5"' : ""}><td>${E(k.ders)}</td><td>${E(k.konu)}</td><td>${k.kaynak === "deneme" ? `Denemede ${k.hata}/${k.sayi} soru yanlış/boş${k.denemeSay > 1 ? ` · ${k.denemeSay} denemede tekrar` : ""}${k.son && k.son.no && k.son.no.length ? ` · ${E(lgsKitapcikAd(k.son.kitapcik))} soru ${k.son.no.join(", ")}` : ""}` : p.konuKaynak === "harita" ? `Kazanılabilecek ≈ ${lgsSayiYaz(k.kazanc)} soru` : `LGS'de ort. ${lgsSayiYaz(k.beklenen)} soru`}</td></tr>`).join("")}</table>` : "<div class='kucuk'>—</div>"}
+${p.cozdurDenemeler ? `<div class="kucuk"><b>Turuncu satırlar:</b> Çözdür'de soru soru işaretlenen ${E(p.cozdurDenemeler.join(", "))} denemesindeki yanlış/boş soruların konuları. Önce bunları çalış.</div>` : ""}
 <div class="kucuk">${p.konuKaynak === "harita" ? "Konu Haritası'ndaki eksiklerine ve konunun LGS'de çıkma sıklığına göre sıralandı." : "Konu Haritası doldurulmadığı için en zayıf iki dersin LGS'de en çok soru çıkan konuları gösterildi; Konu Haritası doldurulursa liste kişiselleşir."}</div>
 </div><div>
 <h2>Nasıl çalışacaksın?</h2><ul>${LGS_PLAN_YONTEM.map(([b, m]) => `<li><b>${E(b)}:</b> ${E(m)}</li>`).join("")}</ul>
@@ -48525,8 +48547,10 @@ ${eksikler.length ? `<div class="kutu"><b>Deneme sonucu olmadığı için progra
 ${ozet}${ogrSayfalari}${ortak}${LGS_PLAN_DIP}
 </body></html>`;
 }
-function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif }) {
+function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif, ogrNo }) {
   const otomatik = lgsPlanNetleri(ogrenciDenemeler);
+  const [cozdur, setCozdur] = useState(null);
+  useEffect(() => { let c = true; lgsDenemeOku().then(v => { if (c) setCozdur(lgsCozdurKonuOncelik(pdrSozlukOku(v || {}, ogrAd, ogrSinif, ogrNo) || [], 8)); }); return () => { c = false; }; }, [ogrAd, ogrSinif, ogrNo]);
   const [acik, setAcik] = useState(false);
   const [elle, setElle] = useState(() => Object.fromEntries(LGS_PLAN_DERSLER.map(d => [d.key, ""])));
   const [elleMod, setElleMod] = useState(false);
@@ -48534,7 +48558,7 @@ function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif
   const kaynakElle = elleMod || !otomatik;
   const netler = kaynakElle ? elle : otomatik.netler;
   const doluMu = kaynakElle ? LGS_PLAN_DERSLER.some(d => elle[d.key] !== "") : true;
-  const p = doluMu ? lgsCalismaPlani({ netler, konuVerisi, duzeyKey, tarih: new Date() }) : null;
+  const p = doluMu ? lgsCalismaPlani({ netler, konuVerisi, duzeyKey, tarih: new Date(), cozdur }) : null;
   const kaynakMetni = kaynakElle ? "elle girilen netler" : `son ${otomatik.adet} deneme ortalaması`;
   return (
     <div data-testid="lgs-plan" style={{ background: CARD, border: `1px solid ${BORDER}`, boxShadow: "0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius: 12, padding: 14, marginTop: 14 }}>
@@ -48579,6 +48603,8 @@ function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif
               <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 8 }}>
                 {p.dersler.map(d => <span key={d.key} style={{ fontSize: 10, background: "#F4F7F5", borderLeft: `3px solid ${d.renk}`, borderRadius: 5, padding: "3px 7px" }}>{d.ad}: {d.net}/{d.maks} · {d.blok} blok/hafta</span>)}
               </div>
+              {p.cozdurDenemeler ? <div data-testid="lgs-plan-cozdur" style={{ fontSize: 10.5, background: "#FFF4E5", border: "1px solid #F5C58A", borderRadius: 7, padding: "5px 8px", marginBottom: 8, color: "#7C4A03" }}>🧑‍🎓 Çözdür: <b>{p.cozdurDenemeler.join(", ")}</b> denemesinde yanlış/boş yapılan <b>{p.konular.filter(k => k.kaynak === "deneme").length}</b> konu programın en başına eklendi: {p.konular.filter(k => k.kaynak === "deneme").slice(0, 4).map(k => k.konu).join(" · ")}{p.konular.filter(k => k.kaynak === "deneme").length > 4 ? "…" : ""}</div>
+                : <div style={{ fontSize: 10, color: MUTED, marginBottom: 8 }}>💡 Geçmiş LGS → 🧑‍🎓 Çözdür'de öğrencinin deneme cevaplarını işaretlersen hata yaptığı konular bu programa öncelikli olarak girer.</div>}
               <label style={{ fontSize: 10.5, color: MUTED, display: "flex", alignItems: "center", gap: 6, marginBottom: 8 }}>Düzey:
                 <select value={duzeyKey} onChange={e => setDuzeyKey(e.target.value)} style={{ fontSize: 11, padding: "3px 6px", borderRadius: 6, border: `1px solid ${BORDER}` }}>
                   <option value="">Otomatik (nete göre)</option>
@@ -48604,6 +48630,8 @@ function LgsTopluProgramKarti({ ogrenciler, denemeler, konuHaritasiVerisi, aktif
   const sekizler = (ogrenciler || []).filter(o => (!o.yil || !aktifYil || o.yil === aktifYil) && /^\s*8\b|^\s*8\s*[-/ ]?[A-Za-zÇĞİÖŞÜçğıöşü]/.test(String(o.className || "")));
   const subeler = [...new Set(sekizler.map(o => o.className))].sort((a, b) => a.localeCompare(b, "tr", { numeric: true }));
   const secilen = sube === "hepsi" ? sekizler : sekizler.filter(o => o.className === sube);
+  const [cozdurHam, setCozdurHam] = useState({});
+  useEffect(() => { let c = true; lgsDenemeOku().then(v => { if (c) setCozdurHam(v || {}); }); return () => { c = false; }; }, [acik]);
   const hazirla = () => {
     const liste = [], eksik = [];
     secilen.forEach(o => {
@@ -48611,7 +48639,8 @@ function LgsTopluProgramKarti({ ogrenciler, denemeler, konuHaritasiVerisi, aktif
       const n = lgsPlanNetleri(ogrDen);
       if (!n || !Object.values(n.netler).some(v => v !== null)) { eksik.push({ ad: o.studentName, sinif: o.className }); return; }
       const kv = pdrSozlukOku(konuHaritasiVerisi || {}, o.studentName, o.className, o.numara) || {};
-      liste.push({ ad: o.studentName, sinif: o.className, kaynak: `son ${n.adet} deneme ortalaması`, p: lgsCalismaPlani({ netler: n.netler, konuVerisi: kv, tarih: new Date() }) });
+      const cz = lgsCozdurKonuOncelik(pdrSozlukOku(cozdurHam, o.studentName, o.className, o.numara) || [], 8);
+      liste.push({ ad: o.studentName, sinif: o.className, kaynak: `son ${n.adet} deneme ortalaması${cz ? " + Çözdür hataları" : ""}`, p: lgsCalismaPlani({ netler: n.netler, konuVerisi: kv, tarih: new Date(), cozdur: cz }) });
     });
     return { liste, eksik };
   };
@@ -50695,7 +50724,7 @@ function DenemeTabip({ denemeler, setDenemeler, kayitliListesi, aktifOgrenci, se
 
               {/* LGS çalışma programı (yalnız LGS; deneme yoksa netler elle girilir) */}
               {(!sinavTuru || sinavTuru === "lgs") && (
-                <LgsCalismaProgramiKarti ogrenciDenemeler={ogrenciDenemeler} ogrAd={seciliOgrenci} ogrSinif={seciliOgrenciSinif}
+                <LgsCalismaProgramiKarti ogrenciDenemeler={ogrenciDenemeler} ogrAd={seciliOgrenci} ogrSinif={seciliOgrenciSinif} ogrNo={seciliOgrenciNumara}
                   konuVerisi={pdrSozlukOku(konuHaritasiVerisi || {}, seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara) || {}} />
               )}
               {/* Net yükseltme kontrol listesi (LGS) */}

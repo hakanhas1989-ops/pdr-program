@@ -48022,10 +48022,127 @@ function DenemeBazliRiskGosterimi({ denemeler, kayitliListesi, dersler }) {
   );
 }
 
+// ── 📄 MEBİ deneme sonucu PDF'i — tamamen cihazda okunur (yapay zekâ / sunucu yok) ──
+// PDF'teki tablo satırları metin konumlarından (x,y) yeniden kurulur. Her satırda
+// adın sağındaki sayılar: [Okul No] Ham Puan Yerleştirme [sıralar…] ve SON 24 sayı
+// = 6 ders × (Doğru, Yanlış, Boş, Net). Ders sırası başlıktan okunur (yoksa MEBİ
+// sırası: Türkçe, İnkılap, Din, İngilizce, Matematik, Fen). Her ders D+Y+B = soru
+// sayısı ve Net ≈ D − Y/3 ile doğrulanır; tutmayan satır "şüpheli" işaretlenir.
+const PDR_MEBI_DERS = [
+  { key: "turkce", ara: /TURK/, maks: 20 }, { key: "sosyal", ara: /INKILA|T\.?C\.?/, maks: 10 }, { key: "din", ara: /DIN/, maks: 10 },
+  { key: "ingilizce", ara: /YABAN|INGIL/, maks: 10 }, { key: "mat", ara: /MATE/, maks: 20 }, { key: "fen", ara: /FEN/, maks: 20 },
+];
+function pdrMebiSayi(s) { const t = String(s).replace(/\s/g, ""); if (!/^-?\d{1,4}([.,]\d+)?$/.test(t)) return null; return parseFloat(t.replace(",", ".")); }
+async function pdrMebiPdfOku(file) {
+  const lib = await pdrPdfJsYukle();
+  const pdf = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  const satirlar = []; let dersSira = null;
+  for (let sn = 1; sn <= pdf.numPages; sn++) {
+    const tc = await (await pdf.getPage(sn)).getTextContent();
+    // pdf.js yan yana hücreleri tek öğede birleştirebiliyor ("0201 369,089 369,089") → boşluktan böl, x'i orantıyla ver
+    const ogeler = [];
+    tc.items.forEach(it => {
+      const str = String(it.str || ""); if (!str.trim()) return;
+      const x0 = it.transform[4], y = it.transform[5], h = Math.abs(it.transform[3]) || 6, w = it.width || str.length * h * 0.5;
+      const re = /\S+/g; let m;
+      while ((m = re.exec(str))) ogeler.push({ s: m[0], x: x0 + w * (m.index / Math.max(1, str.length)), y, h });
+    });
+    const basOgeler = tc.items.filter(it => String(it.str || "").trim()).map(it => ({ s: String(it.str).trim(), x: it.transform[4] }));
+    if (!dersSira) {
+      const bul = PDR_MEBI_DERS.map(d => { const o = basOgeler.filter(o => d.ara.test(pdrExcelNorm(o.s))); return o.length ? Math.min(...o.map(x => x.x)) : null; });
+      if (bul.every(x => x !== null)) dersSira = PDR_MEBI_DERS.map((d, i) => ({ d, x: bul[i] })).sort((a, b) => a.x - b.x).map(z => z.d);
+    }
+    // 1) aynı yükseklikteki öğeleri satırlara topla
+    ogeler.sort((a, b) => b.y - a.y || a.x - b.x);
+    const hatlar = []; let grup = [];
+    const bitir = () => { if (grup.length) hatlar.push(grup); grup = []; };
+    ogeler.forEach(o => { if (grup.length && Math.abs(grup[0].y - o.y) > Math.max(1.5, grup[0].h * 0.4)) bitir(); grup.push(o); });
+    bitir();
+    // 2) en az 26 sayı içeren hatlar = veri satırları
+    const veri = hatlar.filter(h => h.filter(o => pdrMebiSayi(o.s) !== null).length >= 26).map(h => ({ y: h[0].y, ogeler: [...h] }));
+    if (!veri.length) continue;
+    const araliklar = veri.slice(1).map((v, i) => Math.abs(veri[i].y - v.y)).sort((a, b) => a - b);
+    const tipik = araliklar.length ? araliklar[Math.floor(araliklar.length / 2)] : veri[0].ogeler[0].h * 3;
+    // 3) iki satıra bölünmüş hücreler (uzun ad, "8-" / "A") en yakın veri satırına eklenir
+    hatlar.filter(h => !veri.some(v => v.ogeler[0] === h[0])).forEach(h => h.forEach(o => {
+      let en = null, ed = Infinity; veri.forEach(v => { const d = Math.abs(v.y - o.y); if (d < ed) { ed = d; en = v; } });
+      if (en && ed <= tipik * 0.6 && pdrMebiSayi(o.s) === null) en.ogeler.push(o);
+    }));
+    veri.forEach(v => satirlar.push(v.ogeler));
+  }
+  const sira = dersSira || PDR_MEBI_DERS;
+  const sonuc = [], atlanan = [];
+  satirlar.forEach(r => {
+    const sayilar = r.filter(o => pdrMebiSayi(o.s) !== null).sort((a, b) => a.x - b.x).map(o => pdrMebiSayi(o.s));
+    // Metin hücreleri: x'i yakın öğeler aynı hücre; yukarıdan aşağı birleştir
+    const metin = r.filter(o => pdrMebiSayi(o.s) === null).sort((a, b) => a.x - b.x);
+    const hucre = [];
+    metin.forEach(o => { const c = hucre.find(c => Math.abs(c.x - o.x) < 12); if (c) c.l.push(o); else hucre.push({ x: o.x, l: [o] }); });
+    const hm = hucre.map(c => c.l.sort((a, b) => b.y - a.y).reduce((t, o) => t + (t && !/[-/.]$/.test(t) ? " " : "") + o.s, ""));
+    const sinifRe = /^\d{1,2}\s*[-/.]?\s*\p{L}(\s*şube(si)?)?$/iu;
+    const sinif = (hm.find(t => sinifRe.test(t)) || "").replace(/\s*şube(si)?/i, "").replace(/\s+/g, "");
+    // Ad: harf içeren (sınıf olmayan) hücreler soldan sağa birleşir ("CAN" + "ÖZTÜRK")
+    const ad = hucre.map((c, i) => ({ x: c.x, t: hm[i] })).filter(z => !sinifRe.test(z.t) && /\p{L}{2,}/u.test(z.t)).sort((a, b) => a.x - b.x).map(z => z.t).join(" ").replace(/\s+/g, " ").trim();
+    if (sayilar.length < 26) { atlanan.push(ad || "(adsız satır)"); return; }
+    const son = sayilar.slice(-24), bas = sayilar.slice(0, sayilar.length - 24);
+    // [Sıra…] Okul No, Ham Puan, Yerleştirme: ilk "tamsayı + iki puan (100-500)" üçlüsü
+    const puanMi = v => v >= 100 && v <= 500;
+    let no = "", puan = null;
+    // Ham puan neredeyse hep ondalıklıdır; okul no ise tamsayı (101 gibi 100-500 arası da olabilir)
+    for (let k = 0; k < bas.length; k++) {
+      const p1 = bas[k + 1] ?? -1, p2 = bas[k + 2] ?? -1;
+      if (Number.isInteger(bas[k]) && puanMi(p1) && puanMi(p2) && !Number.isInteger(p1) && Math.abs(p1 - p2) < 60) { no = String(bas[k]); puan = p1; break; }
+    }
+    if (puan === null) { const k = bas.findIndex(puanMi); if (k >= 0) { puan = bas[k]; if (k > 0 && Number.isInteger(bas[k - 1])) no = String(bas[k - 1]); } }
+    const nets = {}, dyb = {}; let supheli = false;
+    sira.forEach((d, i) => {
+      const [D, Y, B, Net] = son.slice(i * 4, i * 4 + 4);
+      nets[d.key] = String(+Net.toFixed(2)); dyb[d.key] = { d: D, y: Y, b: B };
+      if (Math.abs(D + Y + B - d.maks) > 0.01 || Math.abs((D - Y / 3) - Net) > 0.05) supheli = true;
+    });
+    sonuc.push({ ad, sinif, no, puan, nets, dyb, supheli, toplam: +PDR_MEBI_DERS.reduce((t, d) => t + (parseFloat(nets[d.key]) || 0), 0).toFixed(2) });
+  });
+  return { satirlar: sonuc, atlanan, sayfa: pdf.numPages, dersSiraBaslikta: !!dersSira };
+}
+// Okunan satırı kayıtlı öğrenciyle eşleştir: önce ad/sınıf/numara, sonra 8. sınıflarda tek numara
+function pdrMebiEslestir(r, ogrenciler) {
+  const l = ogrenciler || [];
+  let o = l.find(x => pdrAyniOgrenci(x.studentName, x.className, r.ad, r.sinif, x.numara, r.no));
+  if (!o && r.no) { const n = r.no.replace(/^0+(?=\d)/, ""); const a = l.filter(x => String(x.numara || "").replace(/^0+(?=\d)/, "") === n && /^8/.test(String(x.className || ""))); if (a.length === 1) o = a[0]; }
+  return o || null;
+}
+
 function DenemeGuncelYilTopluYukle({ ogrenciler, denemeler, setDenemeler, onKapat }) {
   const [denemeNo, setDenemeNo] = useState(1);
   const [yukleniyor, setYukleniyor] = useState(false);
   const [sonuc, setSonuc] = useState(null);
+  const [pdfOnizleme, setPdfOnizleme] = useState(null);   // 📄 MEBİ PDF: kaydetmeden önce gösterilir
+  const [pdfDurum, setPdfDurum] = useState("");
+
+  async function pdfSec(file) {
+    if (!file) return;
+    setPdfOnizleme(null); setSonuc(null); setPdfDurum("⏳ PDF bu cihazda okunuyor…");
+    try {
+      const r = await pdrMebiPdfOku(file);
+      if (!r.satirlar.length) { setPdfDurum("⚠️ PDF'te deneme tablosu bulunamadı. Taranmış (fotoğraf) PDF olabilir ya da biçim farklı."); return; }
+      const satir = r.satirlar.map(x => { const o = pdrMebiEslestir(x, ogrenciler); const eski = o ? (pdrSozlukOku(denemeler, o.studentName, o.className, o.numara) || {})[denemeNo] : null; return { ...x, o, eskiVar: !!(eski && Object.keys(eski).some(k => k !== "girisTarihi")) }; });
+      setPdfOnizleme({ dosya: file.name, satir, atlanan: r.atlanan, sayfa: r.sayfa, baslik: r.dersSiraBaslikta });
+      setPdfDurum("");
+    } catch (e) { setPdfDurum("⚠️ PDF okunamadı: " + (e && e.message ? e.message : e)); }
+  }
+  async function pdfKaydet() {
+    if (!pdfOnizleme) return;
+    const yeni = { ...denemeler }; let islenen = 0;
+    pdfOnizleme.satir.filter(x => x.o).forEach(x => {
+      const o = x.o, key = pdrOgrAnahtar(o.studentName, o.className, o.numara);
+      const mevcut = pdrSozlukOku(yeni, o.studentName, o.className, o.numara) || {};
+      yeni[key] = { ...mevcut, [denemeNo]: { ...x.nets, girisTarihi: today(), _kaynak: "MEBİ PDF", ...(x.puan != null ? { _puan: x.puan } : {}), _dyb: x.dyb } };
+      islenen++;
+    });
+    setDenemeler(yeni); await saveDenemeler(yeni);
+    setSonuc({ islenen, eslesmeyen: pdfOnizleme.satir.filter(x => !x.o).map(x => x.ad || ("No " + x.no)), pdf: true });
+    setPdfOnizleme(null);
+  }
 
   function handleDosya(e) {
     const file = e.target.files[0];
@@ -48118,11 +48235,38 @@ function DenemeGuncelYilTopluYukle({ ogrenciler, denemeler, setDenemeler, onKapa
         {yukleniyor ? "⏳ İşleniyor…" : "📂 Excel Dosyası Seç (.xlsx)"}
         <input data-asistan="excel-dosya-deneme" type="file" accept=".xlsx,.xls,.csv" onChange={handleDosya} style={{ display:"none" }} disabled={yukleniyor} />
       </label>
+      <label data-testid="mebi-pdf-sec" style={{ display:"block", width:"100%", padding:12, marginTop:8, background:"#fff", border:"2px dashed #7C3AED", borderRadius:12, textAlign:"center", color:"#7C3AED", fontWeight:800, cursor:"pointer", boxSizing:"border-box" }}>
+        {pdfDurum.startsWith("⏳") ? "⏳ PDF okunuyor…" : "📄 MEBİ sonuç PDF'i seç (ders ders net)"}
+        <input data-testid="mebi-pdf-dosya" type="file" accept="application/pdf,.pdf" onChange={e => { pdfSec(e.target.files && e.target.files[0]); e.target.value = ""; }} style={{ display:"none" }} />
+      </label>
+      <div style={{ fontSize:10.5, color:MUTED, marginTop:4 }}>PDF bu cihazda okunur; öğrenci adları hiçbir yere gönderilmez. Kaydetmeden önce önizleme gösterilir.</div>
+      {pdfDurum && !pdfDurum.startsWith("⏳") && <div data-testid="mebi-pdf-durum" style={{ marginTop:8, fontSize:12, fontWeight:700, color:"#B45309" }}>{pdfDurum}</div>}
+      {pdfOnizleme && (() => { const es = pdfOnizleme.satir.filter(x => x.o), esm = pdfOnizleme.satir.filter(x => !x.o), sup = pdfOnizleme.satir.filter(x => x.supheli), ust = es.filter(x => { const e = (pdrSozlukOku(denemeler, x.o.studentName, x.o.className, x.o.numara) || {})[denemeNo]; return !!(e && Object.keys(e).some(k => k !== "girisTarihi")); }); return (
+        <div data-testid="mebi-pdf-onizleme" style={{ marginTop:10, background:"#F5F3FF", border:"1px solid #C4B5FD", borderRadius:10, padding:10, fontSize:12 }}>
+          <div style={{ fontWeight:800, color:"#5B21B6", marginBottom:4 }}>📄 {pdfOnizleme.dosya} · {pdfOnizleme.sayfa} sayfa · {pdfOnizleme.satir.length} öğrenci okundu</div>
+          <div>✓ <b>{es.length}</b> öğrenci kayıtlı öğrencilerle eşleşti{esm.length ? <> · ⚠️ <b>{esm.length}</b> eşleşmedi (kaydedilmeyecek)</> : null}</div>
+          {ust.length > 0 && <div style={{ color:"#B45309", marginTop:2 }}>⚠️ {ust.length} öğrencide Deneme {denemeNo} zaten dolu — üzerine yazılacak.</div>}
+          {sup.length > 0 && <div style={{ color:"#B45309", marginTop:2 }}>⚠️ {sup.length} satırda doğru/yanlış/boş toplamı ya da net tutmadı; kaydetmeden önce kontrol et.</div>}
+          {!pdfOnizleme.baslik && <div style={{ color:"#B45309", marginTop:2 }}>Ders başlıkları okunamadı; MEBİ'nin standart ders sırası kullanıldı.</div>}
+          <div style={{ maxHeight:220, overflowY:"auto", marginTop:6, background:"#fff", borderRadius:8, border:"1px solid #E9E3FB" }}>
+            <table style={{ width:"100%", borderCollapse:"collapse", fontSize:11 }}>
+              <thead><tr style={{ background:"#EDE9FE", color:"#4C1D95" }}>{["Öğrenci", "Tr", "Mat", "Fen", "İnk", "Din", "İng", "Top", "Puan"].map(h => <th key={h} style={{ padding:"4px 5px", textAlign: h === "Öğrenci" ? "left" : "right" }}>{h}</th>)}</tr></thead>
+              <tbody>{pdfOnizleme.satir.map((x, i) => <tr key={i} style={{ borderTop:"1px solid #F1EDFC", background: !x.o ? "#FFF7ED" : x.supheli ? "#FEF3C7" : "#fff" }}>
+                <td style={{ padding:"3px 5px" }}>{x.o ? x.o.studentName + " · " + (x.o.className || "") : <span style={{ color:"#B45309" }}>{(x.ad || "?")}{x.sinif ? " · " + x.sinif : ""}{x.no ? " · No " + x.no : ""} — eşleşmedi</span>}</td>
+                {["turkce", "mat", "fen", "sosyal", "din", "ingilizce"].map(k => <td key={k} style={{ padding:"3px 5px", textAlign:"right" }}>{x.nets[k]}</td>)}
+                <td style={{ padding:"3px 5px", textAlign:"right", fontWeight:800 }}>{x.toplam}</td><td style={{ padding:"3px 5px", textAlign:"right" }}>{x.puan != null ? x.puan.toFixed(1) : ""}</td></tr>)}</tbody>
+            </table>
+          </div>
+          <div style={{ display:"flex", gap:8, marginTop:8 }}>
+            <button data-testid="mebi-pdf-kaydet" onClick={pdfKaydet} disabled={!es.length} style={{ flex:1, padding:"9px", borderRadius:8, border:"none", background: es.length ? "#7C3AED" : BORDER, color:"#fff", fontWeight:800, cursor: es.length ? "pointer" : "default" }}>✓ {es.length} öğrenciyi Deneme {denemeNo} olarak kaydet</button>
+            <button onClick={() => setPdfOnizleme(null)} style={{ padding:"9px 12px", borderRadius:8, border:`1px solid ${BORDER}`, background:"#fff", color:MUTED, fontWeight:700, cursor:"pointer" }}>Vazgeç</button>
+          </div>
+        </div>); })()}
       {sonuc && (
         <div data-asistan="excel-sonuc" style={{ marginTop:10, background:"#E6F5EE", borderRadius:8, padding:10 }}>
           <div style={{ fontSize:12, fontWeight:700, color:"#1A8C5B" }}>✓ Deneme {denemeNo} — {sonuc.islenen} öğrenci işlendi.</div>
           {sonuc.eslesmeyen.length > 0 && (
-            <div style={{ fontSize:11, color:"#B07D1A", marginTop:6, lineHeight:1.5 }}>⚠️ {sonuc.eslesmeyen.length} satırda geçerli bir net okunamadı ({sonuc.eslesmeyen.slice(0,5).join(", ")}{sonuc.eslesmeyen.length>5?"...":""}).</div>
+            <div style={{ fontSize:11, color:"#B07D1A", marginTop:6, lineHeight:1.5 }}>⚠️ {sonuc.eslesmeyen.length} {sonuc.pdf ? "öğrenci kayıtlı öğrencilerle eşleşmedi, kaydedilmedi" : "satırda geçerli bir net okunamadı"} ({sonuc.eslesmeyen.slice(0,5).join(", ")}{sonuc.eslesmeyen.length>5?"...":""}).</div>
           )}
         </div>
       )}

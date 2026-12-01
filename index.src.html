@@ -20280,6 +20280,162 @@ function pdrTaslakOku() { try { const t = JSON.parse(localStorage.getItem(PDR_TA
 function pdrTaslakYaz(form) { try { if (pdrNotBirlesik(form)) localStorage.setItem(PDR_TASLAK_ANAHTAR, JSON.stringify({ ts: Date.now(), form })); else localStorage.removeItem(PDR_TASLAK_ANAHTAR); } catch (e) {} }
 function pdrTaslakTemizle() { try { localStorage.removeItem(PDR_TASLAK_ANAHTAR); } catch (e) {} }
 
+// 📷 Defter fotoğrafından bölümlü notu doldurma.
+// Gizlilik: fotoğraf telefonda küçültülür, danışmanın karaladığı yerler (isim/numara/sınıf) piksel olarak siyaha boyanır;
+// AI'ya yalnız bu boyanmış görüntü gider. İsteme öğrenci adı/sınıfı konmaz. AI kayıt yapmaz; form doldurulur, danışman kontrol edip kaydeder.
+function pdrDefterIstem(tur, konu, tarih) {
+  const set = [...pdrBolumSeti(tur), ...pdrKonuBolum(konu, tur)];
+  const satir = set.map(s => {
+    const sec = (s.secenek || []).length ? ` Seçenekler (yalnız bunlardan, aynen yaz): ${s.secenek.join(" | ")}` : "";
+    if (s.tip === "cip") return `- "${s.id}" (${s.baslik}): dizi.${sec}`;
+    if (s.tip === "cip+metin") return `- "${s.id}" (${s.baslik}): dizi.${sec}\n- "${s.id}_not": metin (${s.baslik} için seçeneklere uymayan ayrıntı)`;
+    if (s.tip === "olay") return `- "olay": {"ne":"","zaman":"","yer":"","kim":""}`;
+    if (s.tip === "plan") return `- "plan": {"odev":"verilen ödev/görev","yon":[dizi],"sonraki":"sonraki görüşme tarihi GG.AA.YYYY (görüşme tarihi ${tarih || "bugün"}; 'haftaya' gibi göreli ifadeyi tarihe çevir, çeviremezsen yazıldığı gibi bırak)"}.${sec}`;
+    return `- "${s.id}" (${s.baslik}): metin`;
+  }).join("\n");
+  return `Ekteki görüntü(ler), bir okul psikolojik danışmanının ${tur.toLocaleLowerCase("tr")} görüşmesi sırasında defterine el yazısıyla aldığı notların fotoğrafıdır${konu ? ` (konu: ${konu})` : ""}. Siyah boyalı alanlar gizlilik için kapatılmıştır; onları okumaya çalışma.
+Notu dikkatle oku ve aşağıdaki bölümlere yerleştir.
+
+BÖLÜMLER:
+${satir}
+
+KURALLAR:
+- Yalnız notta YAZANI aktar; yorum, tanı ya da tahmin ekleme. Yazmayan bölümü boş bırak / hiç yazma.
+- Seçenekli bölümlerde yalnız listedeki ifadeleri aynen kullan; notta açıkça karşılığı olanları seç.
+- Metin alanlarını danışmanın kısaltmalarını açarak kısa, düzgün cümlelerle yaz; anlamı değiştirme.
+- Notta bir kişi adı geçiyorsa (öğrenci, arkadaş, öğretmen, aile) adı yazma, yerine rolünü yaz (ör. "sınıf arkadaşı", "annesi") ya da "[isim]" yaz.
+- Hiçbir bölüme oturmayan cümleleri "ek" alanına yaz.
+- Okuyamadığın ya da emin olmadığın kelime/yerleri "belirsiz" dizisine kısa maddeler olarak yaz (ör. "2. satırdaki kelime 'kaygı' olabilir").
+- Görüntü el yazısı not değilse ya da okunamıyorsa "okunabilir": false yaz.
+- SADECE şu JSON'u döndür:
+{"okunabilir":true,"bolum":{...},"ek":"","belirsiz":[]}`;
+}
+function pdrDefterJson(metin) {
+  const t = String(metin || "").replace(/```json|```/g, "").trim();
+  const bas = t.indexOf("{"), son = t.lastIndexOf("}");
+  return JSON.parse(bas >= 0 ? t.slice(bas, son + 1) : t);
+}
+async function pdrDefterOku(resimler, tur, konu, tarih) {
+  // Danışman isim yerlerini karalayıp her sayfayı ayrıca onayladı: kalkanın genel fotoğraf uyarısı bir kez geçilir
+  try { window.__pdrKalkanDosyaTekOnay = true; } catch (e) {}
+  const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 3000,
+      system: "Okul psikolojik danışmanının el yazısı görüşme notlarını okuyup forma aktaran yardımcısın. Türkçe el yazısını dikkatle okursun, yalnız yazılanı aktarırsın ve SADECE istenen JSON'u döndürürsün.",
+      messages: [{ role: "user", content: [...resimler.map(u => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: u.split(",")[1] } })), { type: "text", text: pdrDefterIstem(tur, konu, tarih) }] }] }),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok || d.error) throw new Error((d.error && (d.error.message || d.error)) || `HTTP ${res.status}`);
+  return pdrDefterJson((d.content || []).map(b => b.text || "").join(""));
+}
+// AI sonucunu mevcut bölümlerin üzerine ekler (siler değil); hangi bölümlerin dolduğunu döndürür.
+function pdrDefterUygula(form, ai) {
+  const tur = form.meetingType, set = [...pdrBolumSeti(tur), ...pdrKonuBolum(form.topic, tur)];
+  const g = (ai && ai.bolum) || {}, nb = { ...(form.bolum || {}) }, dolan = [];
+  const metin = v => String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+  const ekle = (eski, yeni) => { const e = metin(eski), y = metin(yeni); return !y ? eski : !e ? y : e.includes(y) ? eski : e + " " + y; };
+  for (const s of set) {
+    let doldu = false;
+    if (s.tip === "cip" || s.tip === "cip+metin") {
+      const l = (Array.isArray(g[s.id]) ? g[s.id] : []).map(metin).filter(x => (s.secenek || []).includes(x));
+      if (l.length) { nb[s.id] = [...new Set([...(nb[s.id] || []), ...l])]; doldu = true; }
+      if (s.tip === "cip+metin" && metin(g[s.id + "_not"])) { nb[s.id + "_not"] = ekle(nb[s.id + "_not"], g[s.id + "_not"]); doldu = true; }
+    } else if (s.tip === "olay") {
+      const o = g.olay && typeof g.olay === "object" ? g.olay : {}; const v = { ...(nb.olay || {}) };
+      ["ne", "zaman", "yer", "kim"].forEach(k => { if (metin(o[k])) { v[k] = ekle(v[k], o[k]); doldu = true; } }); nb.olay = v;
+    } else if (s.tip === "plan") {
+      const p = g.plan && typeof g.plan === "object" ? g.plan : {}; const v = { ...(nb.plan || {}) };
+      if (metin(p.odev)) { v.odev = ekle(v.odev, p.odev); doldu = true; }
+      const yon = (Array.isArray(p.yon) ? p.yon : []).map(metin).filter(x => (s.secenek || []).includes(x));
+      if (yon.length) { v.yon = [...new Set([...(v.yon || []), ...yon])]; doldu = true; }
+      if (metin(p.sonraki) && !metin(v.sonraki)) { v.sonraki = metin(p.sonraki); doldu = true; }
+      nb.plan = v;
+    } else if (metin(g[s.id])) { nb[s.id] = ekle(nb[s.id], g[s.id]); doldu = true; }
+    if (doldu) dolan.push(s);
+  }
+  const ek = metin(ai && ai.ek);
+  return { form: { ...form, bolum: nb, raw: ek ? ekle(form.raw, ek) : form.raw }, dolan, ek: !!ek };
+}
+function DefterFotoAktar({ form, setForm, onDoldu }) {
+  const [acik, setAcik] = useState(false);
+  const [sayfalar, setSayfalar] = useState([]); // onaylanmış, boyanmış görüntüler (dataURL)
+  const [taban, setTaban] = useState(null);     // düzenlenen fotoğraf (Image)
+  const [cizgiler, setCizgiler] = useState([]);
+  const [isimYok, setIsimYok] = useState(false);
+  const [durum, setDurum] = useState(""), [sonuc, setSonuc] = useState(null);
+  const kanvas = useRef(null), cizim = useRef(null), dosya = useRef(null);
+  const firca = taban ? Math.max(16, Math.round(Math.max(taban.w, taban.h) * 0.035)) : 20;
+  const ciz = (liste) => {
+    const c = kanvas.current; if (!c || !taban) return; const x = c.getContext("2d");
+    x.drawImage(taban.img, 0, 0, taban.w, taban.h);
+    x.strokeStyle = "#000"; x.fillStyle = "#000"; x.lineCap = "round"; x.lineJoin = "round"; x.lineWidth = firca;
+    liste.forEach(n => { x.beginPath(); n.forEach((p, i) => i ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1])); if (n.length === 1) { x.arc(n[0][0], n[0][1], firca / 2, 0, 7); x.fill(); } else x.stroke(); });
+  };
+  useEffect(() => { ciz(cizgiler); }, [taban, cizgiler]);
+  const fotoSec = (f) => {
+    if (!f) return; setDurum(""); setSonuc(null);
+    const u = URL.createObjectURL(f), img = new Image();
+    img.onload = () => { const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight)); setTaban({ img, w: Math.round(img.naturalWidth * k), h: Math.round(img.naturalHeight * k) }); setCizgiler([]); setIsimYok(false); };
+    img.onerror = () => setDurum("Fotoğraf açılamadı.");
+    img.src = u;
+  };
+  const nokta = (e) => { const c = kanvas.current, r = c.getBoundingClientRect(); return [Math.round((e.clientX - r.left) * c.width / r.width), Math.round((e.clientY - r.top) * c.height / r.height)]; };
+  const bas = (e) => { e.preventDefault(); try { e.target.setPointerCapture(e.pointerId); } catch (er) {} cizim.current = [nokta(e)]; setCizgiler(l => [...l, cizim.current]); };
+  const surukle = (e) => { if (!cizim.current) return; e.preventDefault(); cizim.current.push(nokta(e)); setCizgiler(l => [...l.slice(0, -1), [...cizim.current]]); };
+  const birak = () => { cizim.current = null; };
+  const sayfaOnayla = () => { const c = kanvas.current; if (!c) return; setSayfalar(s => [...s, c.toDataURL("image/jpeg", 0.82)]); setTaban(null); setCizgiler([]); setIsimYok(false); };
+  const oku = async () => {
+    setDurum("Not okunuyor…"); setSonuc(null);
+    try {
+      const ai = await pdrDefterOku(sayfalar, form.meetingType, form.topic, form.tarih);
+      if (ai.okunabilir === false) { setDurum("Fotoğraftaki yazı okunamadı. Daha aydınlık ve düz çekilmiş bir fotoğrafla tekrar dene."); return; }
+      const r = pdrDefterUygula(form, ai); setForm(f => pdrDefterUygula(f, ai).form);
+      const dolan = r.dolan;
+      setSonuc({ dolan: dolan.map(s => s.baslik), ek: r && r.ek, belirsiz: (Array.isArray(ai.belirsiz) ? ai.belirsiz : []).map(x => String(x)).filter(Boolean).slice(0, 8) });
+      if (onDoldu) onDoldu(dolan.map(s => s.id));
+      setDurum(""); setSayfalar([]);
+    } catch (e) { setDurum("Okunamadı: " + (e.message || e)); }
+  };
+  const btn = (renk, dolu) => ({ padding: "6px 11px", borderRadius: 8, fontSize: 12, fontWeight: 800, cursor: "pointer", border: `1.5px solid ${renk}`, background: dolu ? renk : "#fff", color: dolu ? "#fff" : renk });
+  if (!acik) return <button data-testid="defter-ac" onClick={() => setAcik(true)} style={{ ...btn(PURPLE, false), width: "100%", margin: "8px 0 2px", borderStyle: "dashed" }}>📷 Defter fotoğrafından doldur</button>;
+  return (
+    <div data-testid="defter-panel" style={{ background: "#fff", border: `1.5px dashed ${PURPLE}`, borderRadius: 10, padding: 9, margin: "8px 0" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+        <b style={{ fontSize: 12.5, color: PURPLE }}>📷 Defter fotoğrafından doldur</b>
+        <button data-testid="defter-kapat" onClick={() => { setAcik(false); setTaban(null); setSayfalar([]); setDurum(""); setSonuc(null); }} style={{ background: "none", border: "none", color: MUTED, fontSize: 16, cursor: "pointer" }}>×</button>
+      </div>
+      <input ref={dosya} data-testid="defter-dosya" type="file" accept="image/*" style={{ display: "none" }} onChange={e => { fotoSec(e.target.files && e.target.files[0]); e.target.value = ""; }} />
+      {!taban && <>
+        <div style={{ fontSize: 11.5, color: TEXT, lineHeight: 1.5, marginBottom: 7 }}>Fotoğrafı çek ya da galeriden seç. Sonra isim, numara ve sınıf yazan yerleri parmağınla karala; o kısımlar telefonda siyaha boyanır ve AI'ya yalnız boyanmış hali gider.</div>
+        {sayfalar.length > 0 && <div data-testid="defter-sayfalar" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 7 }}>{sayfalar.map((u, i) => <div key={i} style={{ position: "relative" }}><img src={u} alt="" style={{ height: 70, borderRadius: 6, border: `1px solid ${BORDER}` }} /><button onClick={() => setSayfalar(s => s.filter((_, j) => j !== i))} style={{ position: "absolute", top: -6, right: -6, width: 20, height: 20, borderRadius: 10, border: "none", background: "#B91C1C", color: "#fff", fontSize: 11, cursor: "pointer" }}>×</button></div>)}</div>}
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {sayfalar.length < 4 && <button data-testid="defter-foto" onClick={() => dosya.current && dosya.current.click()} style={btn(PURPLE, !sayfalar.length)}>{sayfalar.length ? "+ Sayfa ekle" : "📷 Fotoğraf çek / seç"}</button>}
+          {sayfalar.length > 0 && <button data-testid="defter-oku" disabled={!!durum && durum.endsWith("…")} onClick={oku} style={btn(ACCENT, true)}>{durum.endsWith("…") ? durum : `Oku ve doldur (${sayfalar.length} sayfa)`}</button>}
+        </div>
+      </>}
+      {taban && <>
+        <div style={{ fontSize: 11.5, fontWeight: 700, color: "#B45309", marginBottom: 5 }}>İsim / numara / sınıf yazan yerleri karala:</div>
+        <div style={{ textAlign: "center", background: "#F3F4F6", borderRadius: 8, padding: 4 }}>
+          <canvas ref={kanvas} data-testid="defter-kanvas" width={taban.w} height={taban.h} onPointerDown={bas} onPointerMove={surukle} onPointerUp={birak} onPointerCancel={birak}
+            style={{ maxWidth: "100%", maxHeight: "58vh", touchAction: "none", cursor: "crosshair", display: "block", margin: "0 auto" }} />
+        </div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginTop: 6 }}>
+          <button data-testid="defter-geri" disabled={!cizgiler.length} onClick={() => setCizgiler(l => l.slice(0, -1))} style={btn(MUTED, false)}>↶ Geri al</button>
+          <button onClick={() => { setTaban(null); setCizgiler([]); }} style={btn(MUTED, false)}>Vazgeç</button>
+          <label style={{ fontSize: 11.5, display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}><input data-testid="defter-isimyok" type="checkbox" checked={isimYok} onChange={e => setIsimYok(e.target.checked)} />Sayfada isim yok</label>
+        </div>
+        <button data-testid="defter-onayla" disabled={!cizgiler.length && !isimYok} onClick={sayfaOnayla} style={{ ...btn(ACCENT, true), width: "100%", marginTop: 7, opacity: !cizgiler.length && !isimYok ? 0.45 : 1 }}>{!cizgiler.length && !isimYok ? "Önce isim yerini karala ya da “isim yok”u işaretle" : "✓ Bu sayfayı kullan"}</button>
+      </>}
+      {durum && !durum.endsWith("…") && <div data-testid="defter-durum" style={{ fontSize: 11.5, color: "#B91C1C", marginTop: 6 }}>{durum}</div>}
+      {sonuc && <div data-testid="defter-sonuc" style={{ fontSize: 11.5, lineHeight: 1.5, marginTop: 7, background: "#ECFDF5", borderRadius: 8, padding: "6px 8px" }}>
+        {sonuc.dolan.length ? <div><b>Dolduruldu:</b> {sonuc.dolan.join(", ")}{sonuc.ek ? " · bölümlere oturmayanlar serbest nota eklendi" : ""}.</div> : <div>Bölümlere yerleştirilecek bilgi bulunamadı{sonuc.ek ? "; okunanlar serbest nota eklendi" : ""}.</div>}
+        {sonuc.belirsiz.length > 0 && <div style={{ color: "#92400E", marginTop: 3 }}><b>Kontrol et:</b> {sonuc.belirsiz.join(" · ")}</div>}
+        <div style={{ color: MUTED, marginTop: 3 }}>Henüz kaydedilmedi. Bölümleri kontrol edip düzelt, sonra kaydet.</div>
+      </div>}
+    </div>
+  );
+}
+
 function BolumluNot({ form, setForm, records }) {
   const set = pdrBolumSeti(form.meetingType);
   const b = form.bolum || {};
@@ -20366,6 +20522,7 @@ function BolumluNot({ form, setForm, records }) {
               </div>; })()}
           </div>
         )}
+        <DefterFotoAktar form={form} setForm={setForm} onDoldu={ids => setAcik(a => { const n = { ...a }; ids.forEach(i => { n[i] = true; }); return n; })} />
         {!konuSet.length && form.meetingType !== "Öğretmen" && <div style={{ fontSize: 10.5, color: MUTED, margin: "6px 0 2px" }}>💡 Konu seçersen (ör. Akran / Zorbalık, Akademik, Aile, Sınav Kaygısı) konuya özel alanlar da açılır.</div>}
         <div style={{ marginTop: son ? 0 : 8 }}>
           {[...set.filter(x => x.id !== "plan"), ...konuSet.map(x => ({ ...x, konu: true })), ...set.filter(x => x.id === "plan")].map((s, i, arr) => { const dolu = pdrBolumDolu(s, b), ac = !!acik[s.id]; const ilkKonu = s.konu && !(arr[i - 1] || {}).konu; return (

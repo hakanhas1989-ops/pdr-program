@@ -20315,18 +20315,39 @@ function pdrDefterJson(metin) {
   const bas = t.indexOf("{"), son = t.lastIndexOf("}");
   return JSON.parse(bas >= 0 ? t.slice(bas, son + 1) : t);
 }
-async function pdrDefterOku(resimler, tur, konu, tarih) {
+function pdrDefterYontemOku() { try { return localStorage.getItem("pdr_defter_yontem") === "gemini" ? "gemini" : "claude"; } catch (e) { return "claude"; } }
+function pdrDefterYontemYaz(v) { try { localStorage.setItem("pdr_defter_yontem", v); } catch (e) {} }
+// yontem: "claude" (ücretli, API) | "gemini" (ücretsiz kota, Google). Her iki yolda da yalnız karalanmış / "isim yok" onaylı sayfalar gider.
+async function pdrDefterOku(resimler, tur, konu, tarih, yontem, ilerle) {
+  const system = "Okul psikolojik danışmanının el yazısı görüşme notlarını okuyup forma aktaran yardımcısın. Türkçe el yazısını dikkatle okursun, yalnız yazılanı aktarırsın ve SADECE istenen JSON'u döndürürsün.";
+  const content = [...resimler.map(u => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: u.split(",")[1] } })), { type: "text", text: pdrDefterIstem(tur, konu, tarih) }];
+  const metinAl = d => (d.content || []).map(b => b.text || "").join("").replace(/<think>[\s\S]*?<\/think>/g, "");
   // Danışman isim yerlerini karalayıp her sayfayı ayrıca onayladı: kalkanın genel fotoğraf uyarısı bir kez geçilir
-  try { window.__pdrKalkanDosyaTekOnay = true; } catch (e) {}
+  const onay = () => { try { window.__pdrKalkanDosyaTekOnay = true; } catch (e) {} };
+  if (yontem === "gemini") {
+    const yon = pdrCozumYontemOku(), url = yon.url || PDR_GEMINI_VARSAYILAN.url, ilk = yon.model || PDR_GEMINI_VARSAYILAN.model;
+    if (typeof pdrAsistanKalkanaEkle === "function") pdrAsistanKalkanaEkle(url);
+    const sira = [ilk, ...PDR_GEMINI_YEDEK.filter(m => m !== ilk)]; let son = "";
+    for (const model of sira) {
+      if (ilerle) ilerle(`${model} okuyor…`);
+      let res, d;
+      try { onay(); res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model, max_tokens: 8000, system, messages: [{ role: "user", content }] }) }); d = await res.json().catch(() => ({})); }
+      catch (e) { son = "bağlantı koptu (okuma sürerken ekranı kapatma)"; continue; }
+      if (res.status === 451 || (d && d.kalkan)) throw new Error((d && d.error) || "Gizlilik kalkanı durdurdu");
+      if (res.ok && d && !d.error) { const m = metinAl(d); if (m.includes("{")) { try { const j = pdrDefterJson(m); j.__model = "Gemini (" + model + ", ücretsiz)"; return j; } catch (e) { son = "yanıt biçimi bozuk"; continue; } } son = "boş yanıt"; continue; }
+      son = String((d && d.error && (d.error.message || d.error)) || `HTTP ${res.status}`);
+    }
+    throw new Error("Ücretsiz Gemini şu an yanıt veremedi (" + son.slice(0, 120) + "). Birkaç dakika sonra tekrar dene ya da Claude'u seç.");
+  }
+  if (ilerle) ilerle("Not okunuyor…");
+  onay();
   const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 3000,
-      system: "Okul psikolojik danışmanının el yazısı görüşme notlarını okuyup forma aktaran yardımcısın. Türkçe el yazısını dikkatle okursun, yalnız yazılanı aktarırsın ve SADECE istenen JSON'u döndürürsün.",
-      messages: [{ role: "user", content: [...resimler.map(u => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: u.split(",")[1] } })), { type: "text", text: pdrDefterIstem(tur, konu, tarih) }] }] }),
+    body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 3000, system, messages: [{ role: "user", content }] }),
   });
   const d = await res.json().catch(() => ({}));
   if (!res.ok || d.error) throw new Error((d.error && (d.error.message || d.error)) || `HTTP ${res.status}`);
-  return pdrDefterJson((d.content || []).map(b => b.text || "").join(""));
+  const j = pdrDefterJson(metinAl(d)); j.__model = "Claude"; return j;
 }
 // AI sonucunu mevcut bölümlerin üzerine ekler (siler değil); hangi bölümlerin dolduğunu döndürür.
 function pdrDefterUygula(form, ai) {
@@ -20362,7 +20383,7 @@ function DefterFotoAktar({ form, setForm, onDoldu }) {
   const [taban, setTaban] = useState(null);     // düzenlenen fotoğraf (Image)
   const [cizgiler, setCizgiler] = useState([]);
   const [isimYok, setIsimYok] = useState(false);
-  const [durum, setDurum] = useState(""), [sonuc, setSonuc] = useState(null);
+  const [durum, setDurum] = useState(""), [sonuc, setSonuc] = useState(null), [yontem, setYontem] = useState(pdrDefterYontemOku);
   const kanvas = useRef(null), cizim = useRef(null), dosya = useRef(null);
   const firca = taban ? Math.max(16, Math.round(Math.max(taban.w, taban.h) * 0.035)) : 20;
   const ciz = (liste) => {
@@ -20387,11 +20408,11 @@ function DefterFotoAktar({ form, setForm, onDoldu }) {
   const oku = async () => {
     setDurum("Not okunuyor…"); setSonuc(null);
     try {
-      const ai = await pdrDefterOku(sayfalar, form.meetingType, form.topic, form.tarih);
+      const ai = await pdrDefterOku(sayfalar, form.meetingType, form.topic, form.tarih, yontem, t => setDurum(t));
       if (ai.okunabilir === false) { setDurum("Fotoğraftaki yazı okunamadı. Daha aydınlık ve düz çekilmiş bir fotoğrafla tekrar dene."); return; }
       const r = pdrDefterUygula(form, ai); setForm(f => pdrDefterUygula(f, ai).form);
       const dolan = r.dolan;
-      setSonuc({ dolan: dolan.map(s => s.baslik), ek: r && r.ek, belirsiz: (Array.isArray(ai.belirsiz) ? ai.belirsiz : []).map(x => String(x)).filter(Boolean).slice(0, 8) });
+      setSonuc({ model: ai.__model || "", dolan: dolan.map(s => s.baslik), ek: r && r.ek, belirsiz: (Array.isArray(ai.belirsiz) ? ai.belirsiz : []).map(x => String(x)).filter(Boolean).slice(0, 8) });
       if (onDoldu) onDoldu(dolan.map(s => s.id));
       setDurum(""); setSayfalar([]);
     } catch (e) { setDurum("Okunamadı: " + (e.message || e)); }
@@ -20408,6 +20429,13 @@ function DefterFotoAktar({ form, setForm, onDoldu }) {
       {!taban && <>
         <div style={{ fontSize: 11.5, color: TEXT, lineHeight: 1.5, marginBottom: 7 }}>Fotoğrafı çek ya da galeriden seç. Sonra isim, numara ve sınıf yazan yerleri parmağınla karala; o kısımlar telefonda siyaha boyanır ve AI'ya yalnız boyanmış hali gider.</div>
         {sayfalar.length > 0 && <div data-testid="defter-sayfalar" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 7 }}>{sayfalar.map((u, i) => <div key={i} style={{ position: "relative" }}><img src={u} alt="" style={{ height: 70, borderRadius: 6, border: `1px solid ${BORDER}` }} /><button onClick={() => setSayfalar(s => s.filter((_, j) => j !== i))} style={{ position: "absolute", top: -6, right: -6, width: 20, height: 20, borderRadius: 10, border: "none", background: "#B91C1C", color: "#fff", fontSize: 11, cursor: "pointer" }}>×</button></div>)}</div>}
+        {sayfalar.length > 0 && <div data-testid="defter-yontem" style={{ marginBottom: 7 }}>
+          <div style={{ fontSize: 11, fontWeight: 800, color: MUTED, marginBottom: 4 }}>Okuyacak yapay zekâ:</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {[["claude", "Claude · ücretli (~1 TL/sayfa)"], ["gemini", "Gemini · ücretsiz"]].map(([k, et]) => <button key={k} data-testid={"defter-yontem-" + k} onClick={() => { setYontem(k); pdrDefterYontemYaz(k); }} style={{ ...btn(k === "gemini" ? "#B45309" : PURPLE, yontem === k), fontSize: 11.5, padding: "5px 10px" }}>{yontem === k ? "✓ " : ""}{et}</button>)}
+          </div>
+          {yontem === "gemini" && <div style={{ fontSize: 10.5, color: "#92400E", marginTop: 4, lineHeight: 1.45 }}>Karalanmış sayfa Google'a (Gemini ücretsiz kota) gider. Öğrenci adı, sınıfı, numarası gönderilmez; yine de sayfada başka isim kalmadığından emin ol. Yoğunsa birkaç dakika sonra tekrar dene.</div>}
+        </div>}
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           {sayfalar.length < 4 && <button data-testid="defter-foto" onClick={() => dosya.current && dosya.current.click()} style={btn(PURPLE, !sayfalar.length)}>{sayfalar.length ? "+ Sayfa ekle" : "📷 Fotoğraf çek / seç"}</button>}
           {sayfalar.length > 0 && <button data-testid="defter-oku" disabled={!!durum && durum.endsWith("…")} onClick={oku} style={btn(ACCENT, true)}>{durum.endsWith("…") ? durum : `Oku ve doldur (${sayfalar.length} sayfa)`}</button>}
@@ -20428,6 +20456,7 @@ function DefterFotoAktar({ form, setForm, onDoldu }) {
       </>}
       {durum && !durum.endsWith("…") && <div data-testid="defter-durum" style={{ fontSize: 11.5, color: "#B91C1C", marginTop: 6 }}>{durum}</div>}
       {sonuc && <div data-testid="defter-sonuc" style={{ fontSize: 11.5, lineHeight: 1.5, marginTop: 7, background: "#ECFDF5", borderRadius: 8, padding: "6px 8px" }}>
+        {sonuc.model && <div style={{ fontSize: 10.5, color: MUTED }}>Okuyan: {sonuc.model}</div>}
         {sonuc.dolan.length ? <div><b>Dolduruldu:</b> {sonuc.dolan.join(", ")}{sonuc.ek ? " · bölümlere oturmayanlar serbest nota eklendi" : ""}.</div> : <div>Bölümlere yerleştirilecek bilgi bulunamadı{sonuc.ek ? "; okunanlar serbest nota eklendi" : ""}.</div>}
         {sonuc.belirsiz.length > 0 && <div style={{ color: "#92400E", marginTop: 3 }}><b>Kontrol et:</b> {sonuc.belirsiz.join(" · ")}</div>}
         <div style={{ color: MUTED, marginTop: 3 }}>Henüz kaydedilmedi. Bölümleri kontrol edip düzelt, sonra kaydet.</div>

@@ -23795,6 +23795,62 @@ function PdrNotVurguCubugu({ rec, metin, acik, setAcik, onUpdate }) {
   );
 }
 // ===== NOT VURGULARI BİTİŞ =====
+// ===== NOTTAN İLGİ VE KARİYER BAŞLANGIÇ =====
+// Öğrencinin görüşme notlarından ilgi alanlarını ve kariyer hedefini cihazda, sözcük kurallarıyla çıkarır (AI kullanılmaz).
+// İlgi sayılması için etkinlik sözcüğü ile olumlu bir ipucu (seviyor, ilgi duyuyor, kursa gidiyor, oynuyor…) aynı cümlecikte olmalı;
+// "sevmiyor, bıraktı" gibi olumsuzlar sayılmaz. Profil yalnız boşsa doldurulur, danışmanın seçimleri değiştirilmez.
+const PDR_ILGI_KELIME = [
+  ["Spor", /(spor|futbol|basketbol|voleybol|yuzme|yuzuyor|tenis|gures|boks|karate|taekwondo|judo|atletizm|kosu|bisiklet|jimnastik|okculuk|hentbol|kick ?boks)/],
+  ["Müzik", /(muzik|sarki|gitar|piyano|baglama|keman|davul|flut|koro|enstruman|ritim)/],
+  ["Resim / Sanat", /(resim|cizim|ciziyor|cizdig|boya|sanat|karikatur|cizgi roman|anime ciz)/],
+  ["Dans", /(dans|halk oyun|bale|folklor|zeybek)/],
+  ["Tiyatro", /(tiyatro|drama|oyunculuk|sahne)/],
+  ["Okuma", /(kitap|roman|okumay|okuma|hikaye oku)/],
+  ["Yazarlık", /(yazmay|hikaye yaz|siir|gunluk tut|yazarlik|kompozisyon|yazi yaz)/],
+  ["Teknoloji / Kodlama", /(kodlama|yazilim|programla|robotik|bilgisayar|oyun tasar|scratch|python|arduino|elektronik devre)/],
+  ["Doğa / Çevre", /(doga|cevre|kamp|bahce|bitki|fidan|yuruyus|dag)/],
+  ["Hayvanlar", /(hayvan|kedi|kopek|kus besl|at binm|balik besl)/],
+  ["Tarih", /(tarih dersi|tarihe|tarih kitab|tarih okum|muze)/],
+  ["Bilim", /(bilim|deney|uzay|astronomi|kimya|fizik|biyoloji|fen dersi|fen bilim)/],
+  ["Matematik / Mantık", /(matematik|mantik|satranc|zeka oyun|bulmaca|sudoku|rubik)/],
+  ["Yabancı Dil", /(ingilizce|almanca|yabanci dil|dil ogren|arapca|ispanyolca|fransizca|korece|japonca|rusca)/],
+  ["İçerik Üretimi", /(youtube|video cek|icerik uret|yayin ac|montaj|tiktok|video hazirl)/],
+  ["El Sanatları", /(el sanat|orgu|ahsap|seramik|taki yap|dikis|origami|maket|lego)/],
+  ["Fotoğrafçılık", /(fotograf)/],
+  ["Liderlik", /(lider|baskan|temsilci|kaptan|organize et|ogrenci meclis)/],
+];
+const PDR_ILGI_OLUMLU = /(sev|ilgi|hoslan|merak|keyif|zevk|hobi|ugras|kurs|takim|lisansli|antrenman|yetenek|basarili|mutlu ediyor|iyi geliyor|iyi geldig|tutku|oynuyor|oynadig|oynamay|caliyor|caldig|calmay|gidiyor|gittig|ciziyor|cizdig|cizmey|okuyor|okudug|yaziyor|yazdig|izliyor|seciyor|katiliyor|katildig|uye)/;
+const PDR_ILGI_OLUMSUZ = /(sevmiyor|sevmedig|sevmez|ilgi duymuyor|ilgisi yok|ilgisiz|hoslanmiyor|hoslanmadig|istemiyor|istemedig|biraktig|birakti|birakmis|sikiliyor|sikildig|nefret|zorlaniyor|zorlandig)/;
+const PDR_KARIYER_DOLGU = /^(ileride|buyuyunce|buyudugunde|gelecekte|bir|iyi|cok|de|da|ve|ya|veya|ogrenci|kendisi|ileri|ki|en|cok iyi|basarili)$/;
+function pdrIlgiNottan(kayitlar) {
+  const ilgi = {}, kariyer = [];
+  (kayitlar || []).slice().sort((a, b) => pdrTarihMs(b.date) - pdrTarihMs(a.date)).forEach(r => {
+    const ham = `${pdrKayitMetni(r) || ""}\n${r.ozelNot || ""}`;
+    const kucuk = ham.toLocaleLowerCase("tr");
+    // Cümlecikler: nokta, noktalı virgül, virgül ve "ama/ancak/fakat" sınırları
+    kucuk.split(/[.!?;\n]+|,\s+|\s+(?:ama|ancak|fakat)\s+/).forEach(c => {
+      const s = pdrSadeKucuk(c);
+      if (!s.trim()) return;
+      if (PDR_ILGI_OLUMLU.test(s) && !PDR_ILGI_OLUMSUZ.test(s) && !/fen lise/.test(s)) {
+        for (const [et, re] of PDR_ILGI_KELIME) if (re.test(s)) {
+          if (!ilgi[et]) ilgi[et] = { etiket: et, kanit: c.trim().replace(/\s+/g, " ").slice(0, 90), tarih: r.date || "", sayi: 0 };
+          ilgi[et].sayi++;
+        }
+      }
+      // Kariyer: "... olmak istiyor / olmayı hedefliyor / olmayı düşünüyor / olmak hayali"
+      const m = c.match(/((?:[a-zçğıöşüâîû]+\s+){0,3}[a-zçğıöşüâîû]+)\s+olma(?:k|yı|yi|ya)\s+(?:ist|hedef|hayal|düşün|planl|arzu)/);
+      if (m && !/olmak istemiyor|olmayı istemiyor/.test(c)) {
+        const sz = m[1].split(/\s+/);
+        while (sz.length && PDR_KARIYER_DOLGU.test(pdrSadeKucuk(sz[0]))) sz.shift();
+        const meslek = sz.slice(-3).join(" ").replace(/^(bir|iyi)\s+/, "");
+        if (meslek && meslek.length > 2 && !/(basarili|mutlu|zengin|iyi biri|daha)/.test(pdrSadeKucuk(meslek)) && !/(^| )(biri|kisi|insan|birey|cocuk|kendisi)$/.test(pdrSadeKucuk(meslek)) && !kariyer.some(k => k.metin === meslek))
+          kariyer.push({ metin: meslek.charAt(0).toLocaleUpperCase("tr") + meslek.slice(1), kanit: c.trim().replace(/\s+/g, " ").slice(0, 90), tarih: r.date || "" });
+      }
+    });
+  });
+  return { ilgiler: Object.values(ilgi).sort((a, b) => b.sayi - a.sayi), kariyer };
+}
+// ===== NOTTAN İLGİ VE KARİYER BİTİŞ =====
 function pdrKayitMetni(r) {
   const oz = String(r.summary || "").trim(), ham = String(r.raw || "").trim();
   if (!oz) return ham;
@@ -53822,6 +53878,7 @@ function ProfilMerkez({
   // Form state
   const [profForm, setProfForm] = useState({ notes:"", scores:{...EMPTY_SCORES}, analysis:"" });
   const [prof2Form, setProf2Form] = useState({...EMPTY_PROF2});
+  const [nottanDolan, setNottanDolan] = useState({ ilgiler: [], kariyer: false });
   const [yaziliDonem, setYaziliDonem] = useState(() => { const ay = new Date().getMonth(); return ay >= 1 && ay <= 7 ? 2 : 1; });
   const [prof2Analiz, setProf2Analiz] = useState("");
   const [scoresLoading, setScoresLoading] = useState(false);
@@ -53840,6 +53897,7 @@ function ProfilMerkez({
   const mevcutP2 = profiles2.find(p => pdrAyniOgrenci(p.studentName, p.className, seciliAd, seciliSinif, p.numara, seciliNumara));
   const ogrRec = records.filter(r => pdrAyniOgrenci(r.studentName, r.className, seciliAd, seciliSinif, r.numara, seciliNumara));
   const ogrRec2 = ogrRec; // alias for P2 context
+  const ilgiNottan = useMemo(() => pdrIlgiNottan(ogrRec), [records, seciliAd, seciliSinif, seciliNumara]);
   const ogrDeneme = pdrSozlukOku(denemeler, seciliAd, seciliSinif, seciliNumara) || {};
   const denemeGirilen = Object.entries(ogrDeneme).filter(([k])=>k!=="7sinif").sort((a,b)=>a[0]-b[0]).map(([no,nets])=>({
     no:parseInt(no), nets, toplam: dersler.reduce((s,d)=>s+(parseFloat(nets[d.key])||0),0)
@@ -53851,11 +53909,19 @@ function ProfilMerkez({
     const p2 = profiles2.find(p => pdrAyniOgrenci(p.studentName, p.className, seciliAd, seciliSinif, p.numara, seciliNumara));
     if (p1) setProfForm({ notes:p1.notes||"", scores:{...EMPTY_SCORES,...p1.scores}, analysis:p1.analysis||"" });
     else setProfForm({ notes:"", scores:{...EMPTY_SCORES}, analysis:"" });
+    // İlgi alanları ve kariyer hedefi boşsa görüşme notlarından doldurulur (danışmanın girdiği değerlere dokunulmaz; kaydetmeden önce görülebilir)
+    const nt = pdrIlgiNottan(records.filter(r => pdrAyniOgrenci(r.studentName, r.className, seciliAd, seciliSinif, r.numara, seciliNumara)));
+    const doldur = (f) => {
+      const d = { ilgiler: [], kariyer: false };
+      if (!(f.ilgiler || []).length && nt.ilgiler.length) { f.ilgiler = nt.ilgiler.map(x => x.etiket); d.ilgiler = f.ilgiler.slice(); }
+      if (!String(f.kariyer_hedef || "").trim() && nt.kariyer.length) { f.kariyer_hedef = nt.kariyer[0].metin; d.kariyer = true; }
+      setNottanDolan(d); return f;
+    };
     if (p2) {
-      setProf2Form({...EMPTY_PROF2,...p2, sinavlar:{...EMPTY_SINAV,...(p2.sinavlar||{})}, d2:{...EMPTY_D2,...(p2.d2||{})}, gecmisYillar:{...(p2.gecmisYillar||{})}, ilgiler:p2.ilgiler||[]});
+      setProf2Form(doldur({...EMPTY_PROF2,...p2, sinavlar:{...EMPTY_SINAV,...(p2.sinavlar||{})}, d2:{...EMPTY_D2,...(p2.d2||{})}, gecmisYillar:{...(p2.gecmisYillar||{})}, ilgiler:p2.ilgiler||[]}));
       setProf2Analiz(p2.d2_analiz||"");
     } else {
-      setProf2Form({...EMPTY_PROF2});
+      setProf2Form(doldur({...EMPTY_PROF2}));
       setProf2Analiz("");
     }
     setScoresSet(false);
@@ -54304,15 +54370,28 @@ function ProfilMerkez({
                   {/* İlgi alanları */}
                   <div style={{background:CARD,border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)",borderRadius:12,padding:14,marginBottom:12}}>
                     <div style={{fontSize:12,fontWeight:700,color:"#92400E",textTransform:"uppercase",letterSpacing:0.5,marginBottom:10}}>Kişisel Gelişim & İlgi Profili</div>
+                    {ilgiNottan.ilgiler.length > 0 && (() => {
+                      const eksik = ilgiNottan.ilgiler.filter(x => !(prof2Form.ilgiler || []).includes(x.etiket));
+                      return <div data-ilgi-nottan style={{ background: "#FFFBEB", border: "1px solid #FDE68A", borderRadius: 10, padding: "7px 10px", marginBottom: 10, fontSize: 11.5, color: "#78350F", lineHeight: 1.5 }}>
+                        <b>📝 Görüşme notlarında geçenler:</b> {ilgiNottan.ilgiler.map(x => <span key={x.etiket} title={`${x.tarih}: ${x.kanit}`}><b>{x.etiket}</b> <i style={{ color: "#92400E" }}>(“{x.kanit}”{x.tarih ? ", " + x.tarih : ""})</i>; </span>)}
+                        {nottanDolan.ilgiler.length > 0 && <div style={{ marginTop: 3 }}>Profil boş olduğu için bunlar notlardan seçildi; kaydetmeden önce kontrol edin.</div>}
+                        {eksik.length > 0 && <button data-ilgi-nottan-ekle onClick={() => setProf2Form(f => ({ ...f, ilgiler: [...(f.ilgiler || []), ...eksik.map(x => x.etiket).filter(e => !(f.ilgiler || []).includes(e))] }))} style={{ marginTop: 5, padding: "4px 10px", borderRadius: 8, border: "none", background: "#92400E", color: "#fff", fontSize: 11, fontWeight: 800, cursor: "pointer" }}>Notta geçenleri ekle ({eksik.length})</button>}
+                      </div>;
+                    })()}
                     <div style={{display:"flex",flexWrap:"wrap",gap:6,marginBottom:10}}>
                       {ILGI_ETIKETLERI.map(ilgi=>{
                         const sec=(prof2Form.ilgiler||[]).includes(ilgi);
-                        return <button key={ilgi} onClick={()=>setProf2Form(f=>({...f,ilgiler:sec?f.ilgiler.filter(x=>x!==ilgi):[...(f.ilgiler||[]),ilgi]}))} style={{padding:"4px 10px",borderRadius:16,border:`2px solid ${sec?"#92400E":BORDER}`,background:sec?"#FEF9C3":CARD,color:sec?"#92400E":MUTED,fontSize:12,fontWeight:sec?700:500,cursor:"pointer"}}>{ilgi}</button>;
+                        const notta = ilgiNottan.ilgiler.some(x => x.etiket === ilgi);
+                        return <button key={ilgi} onClick={()=>setProf2Form(f=>({...f,ilgiler:sec?f.ilgiler.filter(x=>x!==ilgi):[...(f.ilgiler||[]),ilgi]}))} data-ilgi-cip={ilgi} data-notta={notta ? "1" : undefined} title={notta ? "Görüşme notlarında geçiyor" : undefined} style={{padding:"4px 10px",borderRadius:16,border:`2px ${notta && !sec ? "dashed" : "solid"} ${sec?"#92400E":notta?"#D97706":BORDER}`,background:sec?"#FEF9C3":CARD,color:sec?"#92400E":notta?"#B45309":MUTED,fontSize:12,fontWeight:sec||notta?700:500,cursor:"pointer"}}>{notta ? "📝 " : ""}{ilgi}</button>;
                       })}
                     </div>
                     <label style={lbl}>KARİYER HEDEFİ</label>
                     <input placeholder="Olmak istediği meslek…" value={prof2Form.kariyer_hedef||""}
-                      onChange={e=>setProf2Form(f=>({...f,kariyer_hedef:e.target.value}))} style={{...inp,marginBottom:8}} />
+                      onChange={e=>{ setNottanDolan(d => ({ ...d, kariyer: false })); setProf2Form(f=>({...f,kariyer_hedef:e.target.value})); }} style={{...inp,marginBottom:ilgiNottan.kariyer.length?4:8}} />
+                    {ilgiNottan.kariyer.length > 0 && <div data-kariyer-nottan style={{ fontSize: 11.5, color: "#78350F", marginBottom: 8, lineHeight: 1.5 }}>
+                      <b>📝 Notlarda:</b> {ilgiNottan.kariyer.map(k => <span key={k.metin} title={`${k.tarih}: ${k.kanit}`} style={{ marginRight: 6 }}>{k.metin} <i>({k.tarih})</i>{String(prof2Form.kariyer_hedef || "").trim() !== k.metin && <button data-kariyer-kullan onClick={() => { setNottanDolan(d => ({ ...d, kariyer: false })); setProf2Form(f => ({ ...f, kariyer_hedef: k.metin })); }} style={{ marginLeft: 4, padding: "1px 7px", borderRadius: 6, border: "1px solid #D97706", background: "#fff", color: "#B45309", fontSize: 10.5, fontWeight: 800, cursor: "pointer" }}>Kullan</button>}</span>)}
+                      {nottanDolan.kariyer && <div>Alan boş olduğu için notlardan dolduruldu; kaydetmeden önce kontrol edin.</div>}
+                    </div>}
                     <label style={lbl}>AİLE NOTU</label>
                     <textarea placeholder="Aile tutumu, beklentiler…" value={prof2Form.aile_notu||""}
                       onChange={e=>setProf2Form(f=>({...f,aile_notu:e.target.value}))}

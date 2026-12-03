@@ -23946,6 +23946,117 @@ function PdrHedefOkulKarti({ hedefler, denemeGirilen, notNetleri, onKaydet }) {
   );
 }
 // Öğrenci özet kartı: 🌙 Yaşam düzeni uyarısı
+// ===== İÇSEL HARİTA (HANGİ KATTA?) BAŞLANGIÇ =====
+// Öğrencinin görüşme notlarındaki ifade ve davranış betimlemelerinden "Hangi Kattayım?" benzetmesindeki katı TAHMİN eder.
+// Yalnız cihazda, sözcük eşleştirmeyle çalışır: yapay zekâ kullanılmaz, not metni hiçbir yere gönderilmez.
+// Tanı değildir; danışmanın gözlemine yardımcı bir özettir. Benzetme polivagal kuramdan esinlenir; kuramın biyolojik iddiaları tartışmalıdır.
+const PDR_KAT = {
+  gunes: { ad: "Güneş katı", alt: "güvende ve bağlantıda", renk: "#3F7F62", zemin: "#DCEFE3", acik: "Rahat, ilişkiye açık; konuşmak, dinlemek, öğrenmek kolay.", dugme: "Bu anları fark ettirin; beceri çalışmaları ve zor konular için uygun zaman." },
+  firtina: { ad: "Fırtına katı", alt: "alarm: savaş ya da kaç", renk: "#C2412D", zemin: "#FBE0D8", acik: "Alarm hâli: öfke, kaygı ya da huzursuzluk; beden savaşmaya ya da kaçmaya hazır.", dugme: "Önce yavaşlatma: uzun nefes verme, kas sık-bırak, kısa yürüyüş, sakin ve alçak ses. Konuşma sonra." },
+  sis: { ad: "Sis katı", alt: "kapanma, donma, uzaklaşma", renk: "#5C7896", zemin: "#E1E8F1", acik: "Kapanma hâli: içe çekilme, sessizlik, isteksizlik ya da donup kalma.", dugme: "Zorlamadan nazik hareket ve yakınlık: yanında olmak, küçük davet, ayağa kalkma, 5-4-3-2-1 duyular." },
+};
+// Sözcük kökleri ksSade biçiminde (küçük harf, Türkçe harfler sadeleşmiş)
+const PDR_KAT_SOZ = {
+  firtina: ["ofke", "ofkel", "sinirlen", "sinirli", "bagir", "kavga", "vurdu", "itti", "tekme", "kufur", "karsi gel", "karsilik ver", "tartis", "agla", "kaygi", "endise", "panik", "korku", "korkt", "carpinti", "titre", "gergin", "huzursuz", "yerinde duram", "kizgin", "kizdi", "patla", "kapiyi carp", "stres", "tedirgin", "ofkeyle"],
+  sis: ["icine kapan", "sessiz", "konusmadi", "konusmak istemedi", "cevap vermedi", "yanit vermedi", "isteksiz", "ilgisiz", "umursam", "umutsuz", "mutsuz", "bos bak", "donup", "dona kal", "donakal", "yorgun", "halsiz", "uykulu", "goz temasi kurmadi", "goz temasi kurmuyor", "gozlerini kacir", "omuz silk", "bilmiyorum dedi", "fark etmez", "yalniz kal", "cekingen", "kendini kapat", "hicbir sey hissetm", "bosver", "kopuk", "dalgin"],
+  gunes: ["rahat", "sakin", "gulumse", "guldu", "neseli", "istekli", "katildi", "isbirlig", "goz temasi kurdu", "anlatti", "paylasti", "guvende", "mutlu", "olumlu", "motive", "umutlu", "merakli", "kendini ifade", "acik sekilde", "hedef belirle", "keyifli"],
+};
+// Olumsuzluk: kökten sonra "-madı/-medi/-maz/-mıyor" ya da ardından "yok/değil/gözlenmedi" gelirse sayılmaz
+// "rahatsız", "sakınca" gibi anlamı tersine çeviren ekler de sayılmaz
+const PDR_KAT_OLUMSUZ = /^([a-z]*?(m[ae](d|z|y|mis)|m[iu]yor)|siz|suz|ca)/;
+// Ardından gelen "zorlandı", "güçlük" de anlamı tersine çevirir ("sakinleşmekte zorlandı")
+const PDR_KAT_SONRA = /^(yok|yoktu|degil|gorulmedi|gozlenmedi|gozlemlenmedi|olmadi|olamadi|edemedi|yasanmadi|zorlan|gucluk|guclukle)/;
+function pdrKatNotAnaliz(metin) {
+  // Eşleşme sadeleşmiş metinde aranır, kanıt olarak notun kendi yazımı gösterilir (iki metin harf harf aynı uzunlukta)
+  const kucuk = " " + String(metin || "").toLocaleLowerCase("tr").replace(/[^a-zçğıöşüâîû0-9]/g, " ") + " ";
+  const s = [...kucuk].map(ch => KS_HARF[ch] !== undefined ? KS_HARF[ch] : ch).join("");
+  const sonuc = { firtina: [], sis: [], gunes: [] };
+  for (const kat of Object.keys(PDR_KAT_SOZ)) for (const k of PDR_KAT_SOZ[kat]) {
+    let i = s.indexOf(" " + k);
+    while (i >= 0) {
+      const bas = i + 1, son = s.indexOf(" ", bas + k.length);
+      const kalan = s.slice(bas + k.length, son), sonraki = s.slice(son + 1).split(" ").slice(0, 2);
+      if (!PDR_KAT_OLUMSUZ.test(kalan) && !sonraki.some(w => PDR_KAT_SONRA.test(w))) { const w = kucuk.slice(bas, son); if (!sonuc[kat].includes(w)) sonuc[kat].push(w); break; }
+      i = s.indexOf(" " + k, i + 1);
+    }
+  }
+  const p = { firtina: sonuc.firtina.length, sis: sonuc.sis.length, gunes: sonuc.gunes.length };
+  const enc = Math.max(p.firtina, p.sis, p.gunes);
+  // Eşitlikte zorlanma katları öne alınır (fırtına > sis > güneş): danışmanın dikkatini zor ana çekmek için
+  const kat = !enc ? null : (p.firtina === enc ? "firtina" : p.sis === enc ? "sis" : "gunes");
+  return { kat, puan: p, ifadeler: sonuc };
+}
+function pdrIcHarita(kayitlar) {
+  const l = (kayitlar || []).slice().sort((a, b) => pdrTarihMs(b.date) - pdrTarihMs(a.date))
+    .map(r => ({ r, a: pdrKatNotAnaliz(`${pdrKayitMetni(r) || ""} ${r.ozelNot || ""}`) }));
+  const isaretli = l.filter(x => x.a.kat);
+  return { toplam: l.length, son: isaretli[0] || null, seri: isaretli.slice(0, 6).reverse() };
+}
+function PdrKatFigur({ kat }) {
+  const k = PDR_KAT[kat], renk = k ? k.renk : "#94A3B8", zemin = k ? k.zemin : "#F1F5F9";
+  const agiz = kat === "gunes" ? "M44 40 Q50 46 56 40" : kat === "firtina" ? "M43 44 Q50 38 57 44" : "M44 42 L56 42";
+  const kas = kat === "firtina" ? <path d="M40 28 L47 31 M60 28 L53 31" stroke="#2B2A33" strokeWidth="2" strokeLinecap="round" /> : null;
+  const goz = kat === "sis" ? <path d="M42 32 L47 32 M53 32 L58 32" stroke="#2B2A33" strokeWidth="2" strokeLinecap="round" /> : <g fill="#2B2A33"><circle cx="45" cy="32" r="2.2" /><circle cx="55" cy="32" r="2.2" /></g>;
+  return (
+    <svg viewBox="0 0 100 150" style={{ width: 92, height: 138, flexShrink: 0 }} aria-hidden="true">
+      <ellipse cx="50" cy="78" rx="46" ry="72" fill={zemin} />
+      {kat === "firtina" && <path d="M14 30 L22 38 M86 30 L78 38 M10 66 L20 66 M90 66 L80 66" stroke={renk} strokeWidth="2.5" strokeLinecap="round" />}
+      {kat === "sis" && <path d="M8 52 Q20 46 32 52 M68 52 Q80 46 92 52 M10 98 Q24 92 38 98" stroke={renk} strokeWidth="2" fill="none" opacity=".7" />}
+      <g stroke="#2B2A33" strokeWidth="2.2" strokeLinejoin="round">
+        <circle cx="50" cy="34" r="17" fill="#FFF8F0" />
+        <path d="M40 52 L60 52 L61 60 C76 62 84 70 85 88 L88 118 L80 119 L76 92 L74 124 L68 146 L56 146 L53 126 L47 126 L44 146 L32 146 L26 124 L24 92 L20 119 L12 118 L15 88 C16 70 24 62 39 60 Z" fill={kat === "sis" ? "#EEF2F7" : "#FFF8F0"} />
+        <path d="M50 52 L50 120" stroke={renk} strokeWidth="3" />
+        <path d="M50 76 C46 70 38 72 40 79 C41 84 48 88 50 91 C52 88 59 84 60 79 C62 72 54 70 50 76 Z" fill={kat ? renk : "#CBD5E1"} strokeWidth="1.6" />
+      </g>
+      {goz}{kas}<path d={agiz} stroke="#2B2A33" strokeWidth="2" fill="none" strokeLinecap="round" />
+    </svg>
+  );
+}
+function PdrIcHaritaKarti({ kayitlar }) {
+  const [acik, setAcik] = useState(false);
+  const h = useMemo(() => pdrIcHarita(kayitlar), [kayitlar]);
+  if (!h.toplam) return null;
+  const s = h.son, kat = s && s.a.kat, k = kat && PDR_KAT[kat];
+  const kisa = (t) => t.length > 22 ? t.slice(0, 21) + "…" : t;
+  return (
+    <div data-testid="ic-harita-karti" style={{ background: k ? k.zemin + "99" : "#F8FAFC", border: `1px solid ${k ? k.renk + "55" : BORDER}`, borderRadius: 14, padding: "12px 14px", marginBottom: 12 }}>
+      <div onClick={() => setAcik(x => !x)} style={{ cursor: "pointer" }}>
+        <div style={{ fontSize: 10, color: MUTED, fontWeight: 700, letterSpacing: 0.3 }}>🦔 İÇSEL HARİTA · HANGİ KATTA? · notlardan tahmin {acik ? "▲" : "▼"}</div>
+        <div style={{ display: "flex", gap: 12, alignItems: "center", marginTop: 6 }}>
+          <PdrKatFigur kat={kat} />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            {/* Asansör: üç kat, etkin olan vurgulu */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 3, marginBottom: 6 }}>
+              {["gunes", "firtina", "sis"].map(x => (
+                <div key={x} data-kat={x} data-etkin={x === kat ? "1" : "0"} style={{ display: "flex", alignItems: "center", gap: 6, padding: "3px 8px", borderRadius: 8, background: x === kat ? PDR_KAT[x].renk : "#fff", color: x === kat ? "#fff" : PDR_KAT[x].renk, border: `1.5px solid ${PDR_KAT[x].renk}`, fontSize: 11.5, fontWeight: 800 }}>
+                  <span>{x === "gunes" ? "3" : x === "firtina" ? "2" : "1"}</span><span>{PDR_KAT[x].ad}</span><span style={{ fontWeight: 600, opacity: .85, fontSize: 10.5 }}>· {PDR_KAT[x].alt}</span>
+                </div>))}
+            </div>
+            {k ? <div style={{ fontSize: 12, color: TEXT, lineHeight: 1.45 }}><b style={{ color: k.renk }}>Son işaretli görüşme ({s.r.date}):</b> {k.acik}</div>
+              : <div data-ic-harita-bos style={{ fontSize: 12, color: MUTED, lineHeight: 1.45 }}>Notlarda kat ifadesi bulunamadı. Notlara öğrencinin yüz ifadesi, beden dili ve davranışına dair gözlemler (gergin, sessiz, rahat, ağladı, gülümsedi gibi) eklendikçe harita belirginleşir.</div>}
+          </div>
+        </div>
+      </div>
+      {acik && <div style={{ marginTop: 10 }}>
+        {k && <div style={{ fontSize: 11.5, color: TEXT, lineHeight: 1.5 }}>
+          <b>Notta geçen ifadeler:</b> {["firtina", "sis", "gunes"].filter(x => s.a.ifadeler[x].length).map(x => <span key={x} style={{ color: PDR_KAT[x].renk, fontWeight: 700 }}>{PDR_KAT[x].ad.split(" ")[0]}: {s.a.ifadeler[x].join(", ")}. </span>)}
+          <div style={{ marginTop: 4 }}><b>Ne yapılabilir?</b> {k.dugme}</div>
+        </div>}
+        {h.seri.length > 1 && <div style={{ marginTop: 8 }}>
+          <div style={{ fontSize: 10.5, fontWeight: 800, color: MUTED, marginBottom: 4 }}>SON GÖRÜŞMELERDE KAT (eskiden yeniye)</div>
+          <div data-ic-harita-seri style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {h.seri.map((x, i) => <div key={i} title={x.a.kat ? PDR_KAT[x.a.kat].ad : ""} style={{ textAlign: "center", minWidth: 44 }}>
+              <div style={{ width: 16, height: 16, borderRadius: 8, margin: "0 auto", background: PDR_KAT[x.a.kat].renk }} />
+              <div style={{ fontSize: 9.5, color: MUTED, marginTop: 2 }}>{kisa(String(x.r.date || "").slice(0, 5))}</div>
+            </div>)}
+          </div>
+        </div>}
+        <div style={{ marginTop: 8, fontSize: 10.5, color: MUTED, lineHeight: 1.45 }}>Bu bir <b>tahmindir</b>: yalnız not metnindeki ifadelerden, cihazda sözcük eşleştirmeyle çıkarılır; yapay zekâ kullanılmaz, hiçbir şey dışarı gönderilmez. Notta veliden ya da başkasından söz eden ifadeler de sayılabilir; son karar danışmanındır. Üç kat benzetmesi polivagal kuramdan esinlenir; kuramın biyolojik iddiaları bilimsel olarak tartışmalıdır.</div>
+      </div>}
+    </div>
+  );
+}
+// ===== İÇSEL HARİTA (HANGİ KATTA?) BİTİŞ =====
 function PdrYasamKarti({ kayitlar, ogrenci, formKayit }) {
   const [acik, setAcik] = useState(false);
   const l = pdrYasamDuzeni(kayitlar, { name: ogrenci }, formKayit);
@@ -44263,6 +44374,7 @@ Kısa ve pratik yaz, Markdown kullanma.`}]
           {/* 🎯 Hedef okul (LGS) ve 🌙 yaşam düzeni uyarısı */}
           {kademe === "ortaokul" && onHedefKaydet && <PdrHedefOkulKarti hedefler={hedefOkullar || []} denemeGirilen={denemeGirilen} notNetleri={notNetleri || []} onKaydet={onHedefKaydet} />}
           <PdrOlcumKarti kayitlar={ogrRec} />
+          <PdrIcHaritaKarti kayitlar={ogrRec} />
           {kademe === "ortaokul" && setTestKayitlari && <LgsOnFormKarti ogrAd={ogrenci} ogrSinif={ogrenciSinif} ogrNumara={ogrNumara} testKayitlari={testKayitlari || {}} setTestKayitlari={setTestKayitlari} hedefOkullar={hedefOkullar || []} onHedefKaydet={onHedefKaydet} profiles2={profiles2} setProfiles2={setProfiles2} />}
           {setTestKayitlari && <VeliFormKarti ogrAd={ogrenci} ogrSinif={ogrenciSinif} ogrNumara={ogrNumara} testKayitlari={testKayitlari || {}} setTestKayitlari={setTestKayitlari} bireyiTanima={bireyiTanima} setBireyiTanima={setBireyiTanima} />}
           {setTestKayitlari && (kaynastirma || []).length > 0 && <KaynastirmaFormKarti ogrAd={ogrenci} ogrSinif={ogrenciSinif} ogrNumara={ogrNumara} testKayitlari={testKayitlari || {}} setTestKayitlari={setTestKayitlari} bireyiTanima={bireyiTanima} setBireyiTanima={setBireyiTanima} />}

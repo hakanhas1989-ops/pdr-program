@@ -24012,16 +24012,52 @@ function PdrKatFigur({ kat }) {
     </svg>
   );
 }
+// AI değerlendirmesi: yalnız danışman düğmeye basınca, son 6 görüşme notu (tarih + metin) gönderilir.
+// Öğrenci adı istekte yer almaz; notların içindeki adlar ve kişisel bilgiler AI GİZLİLİK KALKANI'ndan geçerek kodlanır.
+// Sonuç kaydedilmez, yalnız ekranda gösterilir.
+const PDR_KAT_AI_SISTEM = `Sen deneyimli bir okul psikolojik danışmanına yardım eden bir uzmansın. Görevin, bir ortaokul öğrencisiyle yapılmış görüşme notlarından öğrencinin "Hangi Kattayım?" benzetmesindeki hâlini değerlendirmek.
+Üç kat: "gunes" (güvende ve bağlantıda: rahat, ilişkiye açık, konuşabiliyor), "firtina" (alarm: öfke, kaygı, huzursuzluk, savaş ya da kaç), "sis" (kapanma: içe çekilme, sessizlik, isteksizlik, donma, uzaklaşma).
+Kurallar:
+- Yalnız ÖĞRENCİNİN kendi ifadesi, beden dili ve davranışına dair gözlemleri kullan; veli, öğretmen ya da başkalarının duygularını öğrenciye yükleme.
+- Olumsuz ifadeleri doğru oku ("öfke gözlenmedi", "sakinleşmekte zorlandı").
+- Tanı koyma, etiketleme. Biyolojik iddiada bulunma (vagus siniri vb.); bu bir benzetmedir.
+- Kanıt yetersizse kat "belirsiz" olsun.
+- Kendine zarar, istismar, şiddet gibi risk işareti görürsen "risk" alanına kısaca yaz.
+- Türkçe, kısa ve sade yaz.
+YALNIZ şu JSON'u döndür:
+{"kat":"gunes|firtina|sis|belirsiz","guven":"dusuk|orta|yuksek","gerekce":"en fazla 2 cümle","ifadeler":["nottan kısa alıntılar"],"seyir":[{"tarih":"GG.AA.YYYY","kat":"gunes|firtina|sis|belirsiz"}],"oneri":"danışmana 1-2 cümle öneri","risk":""}`;
+async function pdrKatAiDegerlendir(kayitlar) {
+  const l = (kayitlar || []).slice().sort((a, b) => pdrTarihMs(b.date) - pdrTarihMs(a.date)).slice(0, 6).reverse()
+    .map(r => `(${r.date || "tarih yok"}${r.meetingType ? " · " + r.meetingType + " görüşmesi" : ""}) ${String(pdrKayitMetni(r) || "").trim()}${r.ozelNot ? " " + r.ozelNot : ""}`).filter(x => x.length > 20);
+  if (!l.length) throw new Error("Değerlendirilecek görüşme notu yok.");
+  const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 1200, system: PDR_KAT_AI_SISTEM,
+      messages: [{ role: "user", content: "GÖRÜŞME NOTLARI (eskiden yeniye):\n\n" + l.join("\n\n") }] }),
+  });
+  let data = {}; try { data = await res.json(); } catch (e) {}
+  if (!res.ok || data.error) { const m = typeof data.error === "string" ? data.error : (data.error && data.error.message) || ("HTTP " + res.status); throw new Error(m); }
+  const tx = (data.content && data.content[0] && data.content[0].text) || "";
+  const m = tx.match(/\{[\s\S]*\}/); let j = null;
+  try { j = m && JSON.parse(m[0]); } catch (e) {}
+  if (!j) throw new Error("Yapay zekânın yanıtı okunamadı. Tekrar dene.");
+  const kat = ["gunes", "firtina", "sis"].includes(j.kat) ? j.kat : null;
+  return { kat, guven: j.guven || "", gerekce: String(j.gerekce || ""), ifadeler: Array.isArray(j.ifadeler) ? j.ifadeler.slice(0, 6).map(String) : [],
+    seyir: Array.isArray(j.seyir) ? j.seyir.filter(x => x && ["gunes", "firtina", "sis"].includes(x.kat)).slice(-6) : [], oneri: String(j.oneri || ""), risk: String(j.risk || "") };
+}
 function PdrIcHaritaKarti({ kayitlar }) {
   const [acik, setAcik] = useState(false);
+  const [ai, setAi] = useState(null), [aiDurum, setAiDurum] = useState("");
+  useEffect(() => { setAi(null); setAiDurum(""); }, [kayitlar]);
+  const aiYap = async () => { setAiDurum("yukleniyor"); try { setAi(await pdrKatAiDegerlendir(kayitlar)); setAiDurum(""); } catch (e) { setAiDurum("Hata: " + (e.message || e)); } };
   const h = useMemo(() => pdrIcHarita(kayitlar), [kayitlar]);
   if (!h.toplam) return null;
-  const s = h.son, kat = s && s.a.kat, k = kat && PDR_KAT[kat];
+  const s = h.son, yerelKat = s && s.a.kat, kat = ai ? ai.kat : yerelKat, k = kat && PDR_KAT[kat];
   const kisa = (t) => t.length > 22 ? t.slice(0, 21) + "…" : t;
   return (
     <div data-testid="ic-harita-karti" style={{ background: k ? k.zemin + "99" : "#F8FAFC", border: `1px solid ${k ? k.renk + "55" : BORDER}`, borderRadius: 14, padding: "12px 14px", marginBottom: 12 }}>
       <div onClick={() => setAcik(x => !x)} style={{ cursor: "pointer" }}>
-        <div style={{ fontSize: 10, color: MUTED, fontWeight: 700, letterSpacing: 0.3 }}>🦔 İÇSEL HARİTA · HANGİ KATTA? · notlardan tahmin {acik ? "▲" : "▼"}</div>
+        <div style={{ fontSize: 10, color: MUTED, fontWeight: 700, letterSpacing: 0.3 }}>🦔 İÇSEL HARİTA · HANGİ KATTA? · {ai ? "AI değerlendirmesi (kalkanlı)" : "notlardan tahmin"} {acik ? "▲" : "▼"}</div>
         <div style={{ display: "flex", gap: 12, alignItems: "center", marginTop: 6 }}>
           <PdrKatFigur kat={kat} />
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -24032,17 +24068,27 @@ function PdrIcHaritaKarti({ kayitlar }) {
                   <span>{x === "gunes" ? "3" : x === "firtina" ? "2" : "1"}</span><span>{PDR_KAT[x].ad}</span><span style={{ fontWeight: 600, opacity: .85, fontSize: 10.5 }}>· {PDR_KAT[x].alt}</span>
                 </div>))}
             </div>
-            {k ? <div style={{ fontSize: 12, color: TEXT, lineHeight: 1.45 }}><b style={{ color: k.renk }}>Son işaretli görüşme ({s.r.date}):</b> {k.acik}</div>
+            {ai ? <div data-ic-harita-ai style={{ fontSize: 12, color: TEXT, lineHeight: 1.45 }}><b style={{ color: k ? k.renk : MUTED }}>✨ AI{ai.guven ? ` · güven: ${{ dusuk: "düşük", orta: "orta", yuksek: "yüksek" }[ai.guven] || ai.guven}` : ""}:</b> {ai.kat ? ai.gerekce : "Notlar bir kat belirlemek için yeterli değil. " + ai.gerekce}</div>
+            : k ? <div style={{ fontSize: 12, color: TEXT, lineHeight: 1.45 }}><b style={{ color: k.renk }}>Son işaretli görüşme ({s.r.date}):</b> {k.acik}</div>
               : <div data-ic-harita-bos style={{ fontSize: 12, color: MUTED, lineHeight: 1.45 }}>Notlarda kat ifadesi bulunamadı. Notlara öğrencinin yüz ifadesi, beden dili ve davranışına dair gözlemler (gergin, sessiz, rahat, ağladı, gülümsedi gibi) eklendikçe harita belirginleşir.</div>}
           </div>
         </div>
       </div>
       {acik && <div style={{ marginTop: 10 }}>
-        {k && <div style={{ fontSize: 11.5, color: TEXT, lineHeight: 1.5 }}>
+        {ai && <div style={{ fontSize: 11.5, color: TEXT, lineHeight: 1.5, marginBottom: 8, background: "#fff", border: `1px solid ${BORDER}`, borderRadius: 10, padding: "8px 10px" }}>
+          {ai.risk && <div data-ic-harita-risk style={{ color: "#B91C1C", fontWeight: 800, marginBottom: 4 }}>⚠ Risk notu: {ai.risk}</div>}
+          {ai.ifadeler.length > 0 && <div><b>Dayandığı ifadeler:</b> {ai.ifadeler.map(x => `“${x}”`).join(", ")}</div>}
+          {ai.oneri && <div style={{ marginTop: 4 }}><b>Öneri:</b> {ai.oneri}</div>}
+          {ai.seyir.length > 1 && <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>{ai.seyir.map((x, i) => <div key={i} style={{ textAlign: "center", minWidth: 44 }}><div style={{ width: 16, height: 16, borderRadius: 8, margin: "0 auto", background: PDR_KAT[x.kat].renk }} /><div style={{ fontSize: 9.5, color: MUTED, marginTop: 2 }}>{String(x.tarih || "").slice(0, 5)}</div></div>)}</div>}
+          <div style={{ marginTop: 6, fontSize: 10.5, color: MUTED }}>Yerel tahmin: {yerelKat ? PDR_KAT[yerelKat].ad : "belirsiz"} · <span onClick={() => setAi(null)} style={{ textDecoration: "underline", cursor: "pointer" }}>yerel tahmine dön</span></div>
+        </div>}
+        {!ai && <button data-ic-harita-ai-dugme onClick={aiYap} disabled={aiDurum === "yukleniyor"} style={{ marginBottom: 8, padding: "7px 12px", borderRadius: 9, border: "none", background: PURPLE, color: "#fff", fontSize: 12, fontWeight: 800, cursor: aiDurum === "yukleniyor" ? "wait" : "pointer" }}>{aiDurum === "yukleniyor" ? "Değerlendiriliyor…" : "✨ AI ile değerlendir (kalkanlı)"}</button>}
+        {aiDurum && aiDurum !== "yukleniyor" && <div style={{ fontSize: 11.5, color: "#B91C1C", marginBottom: 6 }}>{aiDurum}</div>}
+        {!ai && k && <div style={{ fontSize: 11.5, color: TEXT, lineHeight: 1.5 }}>
           <b>Notta geçen ifadeler:</b> {["firtina", "sis", "gunes"].filter(x => s.a.ifadeler[x].length).map(x => <span key={x} style={{ color: PDR_KAT[x].renk, fontWeight: 700 }}>{PDR_KAT[x].ad.split(" ")[0]}: {s.a.ifadeler[x].join(", ")}. </span>)}
           <div style={{ marginTop: 4 }}><b>Ne yapılabilir?</b> {k.dugme}</div>
         </div>}
-        {h.seri.length > 1 && <div style={{ marginTop: 8 }}>
+        {!ai && h.seri.length > 1 && <div style={{ marginTop: 8 }}>
           <div style={{ fontSize: 10.5, fontWeight: 800, color: MUTED, marginBottom: 4 }}>SON GÖRÜŞMELERDE KAT (eskiden yeniye)</div>
           <div data-ic-harita-seri style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {h.seri.map((x, i) => <div key={i} title={x.a.kat ? PDR_KAT[x.a.kat].ad : ""} style={{ textAlign: "center", minWidth: 44 }}>
@@ -24051,7 +24097,7 @@ function PdrIcHaritaKarti({ kayitlar }) {
             </div>)}
           </div>
         </div>}
-        <div style={{ marginTop: 8, fontSize: 10.5, color: MUTED, lineHeight: 1.45 }}>Bu bir <b>tahmindir</b>: yalnız not metnindeki ifadelerden, cihazda sözcük eşleştirmeyle çıkarılır; yapay zekâ kullanılmaz, hiçbir şey dışarı gönderilmez. Notta veliden ya da başkasından söz eden ifadeler de sayılabilir; son karar danışmanındır. Üç kat benzetmesi polivagal kuramdan esinlenir; kuramın biyolojik iddiaları bilimsel olarak tartışmalıdır.</div>
+        <div style={{ marginTop: 8, fontSize: 10.5, color: MUTED, lineHeight: 1.45 }}>Bu bir <b>tahmindir</b>. Yerel tahmin cihazda sözcük eşleştirmeyle yapılır, dışarı bir şey gitmez. “AI ile değerlendir” yalnız basınca son 6 görüşme notunu gönderir: öğrenci adı istekte yoktur, notlardaki adlar ve kişisel bilgiler gizlilik kalkanıyla kodlanır; sonuç kaydedilmez. Notta veliden ya da başkasından söz eden ifadeler de sayılabilir; son karar danışmanındır. Üç kat benzetmesi polivagal kuramdan esinlenir; kuramın biyolojik iddiaları bilimsel olarak tartışmalıdır.</div>
       </div>}
     </div>
   );

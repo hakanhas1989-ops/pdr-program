@@ -8138,7 +8138,7 @@ function SinifHaritasiRaporu({ sinifAdi, veri }) {
                     {veri.ayAdlari[ayNo] && <span> — {veri.ayAdlari[ayNo]}{g.haftaNo ? `, ${g.haftaNo}. hafta` : ""}</span>}
                     {g.topic && <span style={{ marginLeft:6, background:"#f0f0f0", borderRadius:8, padding:"1px 7px", fontSize:9 }}>{konuGoster(g)}</span>}
                   </div>
-                  {(g.summary || g.raw) && <div style={{ fontSize:10.5, color:"#333", lineHeight:1.6, textAlign:"justify", whiteSpace:"pre-wrap", hyphens:"auto", WebkitHyphens:"auto" }}>{pdrBaslikliMetin(g.summary || g.raw)}</div>}
+                  {(g.summary || g.raw) && <div style={{ fontSize:10.5, color:"#333", lineHeight:1.6, textAlign:"justify", whiteSpace:"pre-wrap", hyphens:"auto", WebkitHyphens:"auto" }}>{pdrNotGorunum(g, g.summary || g.raw, pdrVurguAcikMi())}</div>}
                 </div>
               );
             })}
@@ -21132,7 +21132,7 @@ ONEMLI - IMLA: Bu talimat metni pratik nedenlerle Turkce ozel karakterler (c,s,g
 
 ${PDR_KISALTMALAR}
 
-GOREV - GORUSME NOTU OZETI: Danismanin anlattigi gorusme notunu kisa ve net ozete donustur. Basliklar (sadece ilgililer): Ogrenci durumu (BDT: bilissel-duygusal-davranissal oruntu), Gorusmede one cikan (baglanma, otomatik dusunceler, stres-basa cikma, sosyal dinamikler, varolussel temalar), Yapilan/planlanan, Takip notu. Max 5-6 cumle. Sade PDR dili. JSON veya markdown kullanma.
+GOREV - GORUSME NOTU OZETI: Danismanin anlattigi gorusme notunu kisa ve net ozete donustur. Basliklar (sadece ilgililer): Ogrenci durumu (BDT: bilissel-duygusal-davranissal oruntu), Gorusmede one cikan (baglanma, otomatik dusunceler, stres-basa cikma, sosyal dinamikler, varolussel temalar), Yapilan/planlanan, Takip notu. Max 5-6 cumle. Sade PDR dili. JSON veya markdown kullanma. VURGU: Her baslik ayri satirda "Baslik: " ile baslasin. Ozet govdesinde en onemli hedef/karar/olumlu ilerleme bildiren KISA ifadeleri ==ifade== icine, dikkat gerektiren (risk, olumsuz davranis, zorlanma) KISA ifadeleri !!ifade!! icine al; az kullan (toplam en cok 5). Degerlendirme paragrafinda ve asagidaki tespit bolumlerinde bu isaretleri KULLANMA.
 
 BUGUNUN TARIHI: ${pdrBugunBaglam()}
 
@@ -23623,6 +23623,178 @@ function pdrBaslikliMetin(metin) {
   if (son < s.length) out.push(s.slice(son));
   return out;
 }
+// ===== NOT VURGULARI BAŞLANGIÇ =====
+// Görüşme notlarını okurken önemli yerler öne çıksın diye yalnız GÖRÜNÜM katmanı: kayıtlı metin değişmez.
+// İşaret biçimi: ==ifade== → yeşil alt çizgi (hedef, karar, ilerleme) · !!ifade!! → kırmızı (dikkat gerektiren)
+// Satır başındaki "Başlık:" yan başlık olur (pdrBaslikliMetin); sayılar (30 net, 380–420 puan) koyu yazılır.
+// İki kaynak: (1) AI biçimi — kayıtta rec.bicimli = { kaynak, metin }; yalnız kaynak metin hâlâ aynıysa kullanılır.
+// (2) Yerel otomatik biçim — AI biçimi yoksa cihazda sözcük kurallarıyla üretilir. "Düz metin" seçeneği hepsini kapatır.
+const PDR_VURGU_ALT = { textDecoration: "underline", textDecorationColor: "#127C56", textDecorationThickness: 2, textUnderlineOffset: 3 };
+const PDR_VURGU_KIRMIZI = { color: "#C0392B", fontWeight: 700 };
+const PDR_VURGU_ANAHTAR = "pdr-not-vurgu";
+function pdrVurguAcikMi() { try { return localStorage.getItem(PDR_VURGU_ANAHTAR) !== "0"; } catch (e) { return true; } }
+function pdrVurguAyarla(acik) { try { localStorage.setItem(PDR_VURGU_ANAHTAR, acik ? "1" : "0"); } catch (e) {} try { window.dispatchEvent(new CustomEvent("pdr-not-vurgu", { detail: acik })); } catch (e) {} }
+// Ayar bir yerde değişince açık olan tüm not görünümleri birlikte güncellensin
+function usePdrVurgu() {
+  const [acik, setAcik] = useState(pdrVurguAcikMi);
+  useEffect(() => { const h = (e) => setAcik(!!e.detail); window.addEventListener("pdr-not-vurgu", h); return () => window.removeEventListener("pdr-not-vurgu", h); }, []);
+  return [acik, (v) => { setAcik(v); pdrVurguAyarla(v); }];
+}
+function pdrVurguTemizle(s) { return String(s == null ? "" : s).replace(/==([^=\n]+?)==/g, "$1").replace(/!!([^!\n]+?)!!/g, "$1"); }
+const PDR_VURGU_DESEN = /==([^=\n]+?)==|!!([^!\n]+?)!!|(\d+(?:[.,]\d+)?(?:\s*[–-]\s*\d+(?:[.,]\d+)?)?\s*(?:net|puan|dakika|dk|saat|gün|hafta|soru|kitap|%)[a-zçğıöşüâîû'’]*)|(%\s?\d+(?:[.,]\d+)?)/gi;
+function pdrVurguSatirIci(s, k) {
+  const out = []; let son = 0, m, i = 0; PDR_VURGU_DESEN.lastIndex = 0;
+  while ((m = PDR_VURGU_DESEN.exec(s))) {
+    if (m.index > son) out.push(s.slice(son, m.index));
+    if (m[1]) out.push(<span key={k + "a" + i++} data-vurgu="alt" style={PDR_VURGU_ALT}>{m[1]}</span>);
+    else if (m[2]) out.push(<span key={k + "k" + i++} data-vurgu="kirmizi" style={PDR_VURGU_KIRMIZI}>{m[2]}</span>);
+    else out.push(<b key={k + "s" + i++} data-vurgu="sayi">{m[0]}</b>);
+    son = m.index + m[0].length;
+  }
+  if (son < s.length) out.push(s.slice(son));
+  return out;
+}
+// İşaretli metni React düğümlerine çevirir (satır sonları korunur; kapsayıcı whiteSpace: pre-wrap olmalı)
+function pdrVurguluMetin(isaretli) {
+  const satirlar = String(isaretli == null ? "" : isaretli).split("\n");
+  return satirlar.flatMap((satir, si) => {
+    const b = pdrBaslikliMetin(satir);
+    const parca = (Array.isArray(b) ? b : [b]).flatMap((x, pi) => typeof x === "string" ? pdrVurguSatirIci(x, `${si}-${pi}-`) : [x]);
+    // Her satır kendi Fragment'ında: başlık span'larının anahtarları (b0, b1…) satırlar arasında çakışmasın
+    return [<React.Fragment key={"s" + si}>{parca}{si < satirlar.length - 1 ? "\n" : null}</React.Fragment>];
+  });
+}
+// ── Yerel otomatik biçim ──
+const PDR_VURGU_KONU = [
+  ["Akademik durum", /\b(net|puan|deneme|sinav|lgs|lise|karne|not ortalama|basari|ders notu|hedef)/],
+  ["Çalışma düzeni", /(calis|odev|etut|dershane|kaynak|soru coz|paragraf|tekrar yap|ders program|kurs)/],
+  ["Uyku ve ekran", /(uyku|uyu[dmy]|uyan|yatag|yatt|telefon|ekran|tablet|bilgisayar|sosyal medya|televizyon|elektronik|oyun oyna)/],
+  ["Duygusal durum", /(hissed|hissett|duygu|uzul|uzgun|uzen|kayg|mutlu|ofke|sinir|kork|stres|istekli|motive|gergin|agla|merakli|kararli|guvensiz)/],
+  ["Aile ve ilişkiler", /(anne|baba|aile|arkadas|kardes|abla|abi|agabey|dede|nine)/],
+  ["Görüşmede yapılanlar", /(gorusmede|yapildi|verildi|onerildi|bilgilendir|planlan|bir sonraki|gorev|takip edil|yonlendir|gorusulecek|kararlastir)/],
+];
+const PDR_VURGU_DIKKAT = /(calismay|calismiyor|vakit gecir|sikildi|zorlan|devamsiz|gec kal|kavga|zorbal|dislan|alay ed|agla|kaygi|endise|panik|ofke|sinirlen|uyuyama|uykusuz|isteksiz|mutsuz|umutsuz|kendine zarar|dusus|dustu|basarisiz|yapmiyor|yapmad|unutuyor|odaklanam|dikkat dagin)/;
+const PDR_VURGU_OLUMSUZLUK = /( yok| degil|olmadig|yasamadig|gozlenmedi|duzeldi)/;
+const PDR_VURGU_HEDEF = /(hedef|karar(?!li)|duzel|iyiles|basardi|ilerle|olumlu|gelisme|gelisti|planla|uyguladig|uygulayacak|gorevi)/;
+function pdrSadeKucuk(s) { return [...String(s || "").toLocaleLowerCase("tr")].map(ch => KS_HARF[ch] !== undefined ? KS_HARF[ch] : ch).join(""); }
+// Bir cümleciğin içindeki eşleşmeyi, çevresindeki birkaç sözcükle birlikte işaretler
+function pdrVurguPencere(c, re, isaret, once, sonra) {
+  const sz = c.split(/(\s+)/), sade = sz.map(pdrSadeKucuk);
+  const i = sade.findIndex(w => re.test(w));
+  if (i < 0) return null;
+  const basl = Math.max(0, i - once * 2), bit = Math.min(sz.length - 1, i + sonra * 2);
+  let a = basl; while (a < i && /^[\s,;:(]+$/.test(sz[a])) a++;
+  const parca = sz.slice(a, bit + 1).join("").replace(/[,;:.]+$/, "");
+  if (!parca.trim()) return null;
+  const ki = c.indexOf(parca);
+  return ki < 0 ? null : c.slice(0, ki) + isaret + parca + isaret + c.slice(ki + parca.length);
+}
+function pdrVurguCumle(cumle, sayac) {
+  // Cümlecikler: virgül, noktalı virgül ve "ancak/fakat/ama" sınırları
+  return cumle.split(/(,\s+|;\s+|\s+(?=ancak|fakat|ama\s))/).map(c => {
+    if (/^[,;\s]*$/.test(c) || /==|!!/.test(c)) return c;
+    const s = pdrSadeKucuk(c), sozcuk = c.trim().split(/\s+/).length;
+    if (sayac.k < 3 && PDR_VURGU_DIKKAT.test(s) && !PDR_VURGU_OLUMSUZLUK.test(s)) {
+      sayac.k++;
+      if (sozcuk <= 8) { const t = c.trim().replace(/[.]+$/, ""), ki = c.indexOf(t); return c.slice(0, ki) + "!!" + t + "!!" + c.slice(ki + t.length); }
+      return pdrVurguPencere(c, PDR_VURGU_DIKKAT, "!!", 2, 3) || c;
+    }
+    // "hedef belirleme yapıldı" gibi yöntem adları hedef sayılmaz; görev verildiyse görev ifadesi işaretlenir
+    const hs = s.replace(/hedef belirle\S*/g, "");
+    if (sayac.a < 4 && PDR_VURGU_HEDEF.test(hs)) {
+      sayac.a++;
+      if (/gorevi/.test(hs)) { const m = c.match(/(\S+\s+){0,4}\S*görev\S*(\s+verildi)?/i); if (m) return c.replace(m[0], "==" + m[0].replace(/^[,;\s]+/, "") + "=="); }
+      return pdrVurguPencere(c, /(hedef|karar|duzel|iyiles|basardi|ilerle|olumlu|gelisme|gelisti|planla|uyguladig|uygulayacak)/, "==", 2, 0) || c;
+    }
+    return c;
+  }).join("");
+}
+function pdrVurguYerel(metin) {
+  const t = String(metin == null ? "" : metin).trim();
+  if (!t) return t;
+  // "Değerlendirme:" ve sonrası olduğu gibi kalır; zaten başlıklı (satır başı "X:") metin yeniden gruplanmaz
+  const di = t.search(/(^|\n)\s*Değerlendirme\s*:/);
+  const govde = di >= 0 ? t.slice(0, di).trim() : t, kuyruk = di >= 0 ? t.slice(di).trim() : "";
+  const sayac = { k: 0, a: 0 };
+  const basliklar = (govde.match(/(^|\n)[A-ZÇĞİÖŞÜ][^\n:]{1,31}:\s/g) || []).length;
+  const cumleler = govde.replace(/\s*\n+\s*/g, basliklar >= 2 ? "\n" : " ").split(/(?<=[.!?])\s+(?=[A-ZÇĞİÖŞÜ0-9"“(])/).filter(x => x.trim());
+  let sonuc;
+  if (basliklar >= 2 || cumleler.length < 3 || govde.length < 160) {
+    sonuc = govde.split("\n").map(sat => sat.split(/(?<=[.!?])\s+/).map(c => pdrVurguCumle(c, sayac)).join(" ")).join("\n");
+  } else {
+    const gruplar = []; let onceki = null;
+    cumleler.forEach(c => {
+      const s = pdrSadeKucuk(c);
+      // Her cümle, en çok eşleşme veren konuya; hiç yoksa bir önceki cümlenin konusuna gider
+      let en = null, enP = 0;
+      PDR_VURGU_KONU.forEach(([ad, re]) => { const p = (s.match(new RegExp(re.source, "g")) || []).length; if (p > enP) { en = ad; enP = p; } });
+      const konu = en || onceki || PDR_VURGU_KONU[0][0];
+      let g = gruplar.find(x => x.ad === konu); if (!g) { g = { ad: konu, l: [] }; gruplar.push(g); }
+      g.l.push(pdrVurguCumle(c, sayac)); onceki = konu;
+    });
+    sonuc = gruplar.length >= 2 ? gruplar.map(g => `${g.ad}: ${g.l.join(" ")}`).join("\n") : cumleler.map(c => pdrVurguCumle(c, sayac)).join(" ");
+  }
+  return kuyruk ? sonuc + "\n\n" + kuyruk : sonuc;
+}
+// Bir kaydın görünen metnini (vurgu açıksa) biçimli, kapalıysa yalnız başlıklı verir
+function pdrNotGorunum(rec, metin, acik) {
+  const t = String(metin == null ? "" : metin);
+  if (!acik) return pdrBaslikliMetin(t);
+  const b = rec && rec.bicimli;
+  if (b && typeof b.metin === "string" && String(b.kaynak || "").trim() === t.trim()) return pdrVurguluMetin(b.metin);
+  return pdrVurguluMetin(pdrVurguYerel(t));
+}
+function pdrNotAiBicimGecerli(rec, metin) { const b = rec && rec.bicimli; return !!(b && String(b.kaynak || "").trim() === String(metin || "").trim()); }
+// ── AI biçimlendirme (kalkanlı): metni DEĞİŞTİRMEDEN başlıklar ve işaretler ekler ──
+const PDR_VURGU_AI_SISTEM = `Sen bir okul psikolojik danışmanının görüşme notlarını okunaklı hâle getiren bir editörsün.
+Görevin, verilen görüşme notunu İÇERİĞİNİ VE SÖZCÜKLERİNİ DEĞİŞTİRMEDEN biçimlendirmek:
+1) Cümleleri anlamlı yan başlıklar altında grupla. Her başlık ayrı satırda "Başlık: " ile başlasın. Örnek başlıklar: Akademik durum, Çalışma düzeni, Uyku ve ekran, Duygusal durum, Aile ve ilişkiler, Görüşmede yapılanlar. Yalnız gerekenleri kullan, en çok 6 başlık. Cümle sırasını mümkün olduğunca koru.
+2) Hedef, karar ve olumlu ilerleme bildiren kısa ifadeleri ==ifade== içine al.
+3) Dikkat gerektiren (risk, olumsuz davranış, zorlanma) kısa ifadeleri !!ifade!! içine al.
+4) Vurguları az kullan: toplamda en çok 4 == ve 3 !!. Uzun cümlenin tamamını değil, kısa ifadeyi işaretle.
+5) Hiçbir sözcüğü değiştirme, ekleme ya da silme; yalnız başlık ekle, satır böl ve işaret koy. "Değerlendirme:" paragrafı varsa sona olduğu gibi koy ve içinde işaret kullanma.
+6) Metindeki [KİŞİ-1], Öğrenci-1 gibi kodları aynen bırak.
+Yalnız biçimlendirilmiş metni döndür; açıklama yazma.`;
+function pdrVurguSozcukler(s) { return pdrSadeKucuk(s).replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean); }
+async function pdrNotBicimlendirAI(metin) {
+  const t = String(metin || "").trim();
+  if (t.length < 40) throw new Error("Biçimlendirmek için not çok kısa.");
+  const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 3000, temperature: 0, system: PDR_VURGU_AI_SISTEM, messages: [{ role: "user", content: t }] }),
+  });
+  let data = {}; try { data = await res.json(); } catch (e) {}
+  if (!res.ok || data.error) { const m = typeof data.error === "string" ? data.error : (data.error && data.error.message) || ("HTTP " + res.status); throw new Error(m); }
+  const cikti = String((data.content && data.content[0] && data.content[0].text) || "").trim();
+  if (!cikti) throw new Error("Yapay zekâ boş yanıt verdi.");
+  // Güvenlik: başlıklar dışında metin değiştiyse (sözcük düştü ya da eklendiyse) biçim kabul edilmez
+  const asil = pdrVurguSozcukler(t), yeni = pdrVurguSozcukler(pdrVurguTemizle(cikti).replace(/(^|\n)[A-ZÇĞİÖŞÜ][^\n:]{1,31}:\s/g, "$1"));
+  const say = (l) => l.reduce((m, w) => (m[w] = (m[w] || 0) + 1, m), {});
+  const A = say(asil), Y = say(yeni);
+  const eksik = Object.keys(A).reduce((n, w) => n + Math.max(0, A[w] - (Y[w] || 0)), 0), fazla = Object.keys(Y).reduce((n, w) => n + Math.max(0, Y[w] - (A[w] || 0)), 0);
+  if (eksik > Math.max(2, asil.length * 0.03) || fazla > Math.max(4, asil.length * 0.06)) throw new Error("Yapay zekâ metni değiştirdi; biçim kaydedilmedi. Tekrar deneyin.");
+  return cikti;
+}
+// Kayıt kartı ve diğer görünümlerde kullanılan küçük araç çubuğu: vurgu aç/kapat + AI ile biçimlendir
+function PdrNotVurguCubugu({ rec, metin, acik, setAcik, onUpdate }) {
+  const [durum, setDurum] = useState("");
+  const aiVar = pdrNotAiBicimGecerli(rec, metin);
+  const bicimle = async () => {
+    setDurum("yukleniyor");
+    try { const m = await pdrNotBicimlendirAI(metin); await onUpdate(rec.id, { bicimli: { kaynak: String(metin).trim(), metin: m, tarih: today() } }); setDurum(""); if (!acik) setAcik(true); }
+    catch (e) { setDurum("Hata: " + (e.message || e)); }
+  };
+  const d = { padding: "3px 9px", borderRadius: 8, fontSize: 11, fontWeight: 700, cursor: "pointer", border: `1px solid ${BORDER}`, background: "#fff", color: TEXT };
+  return (
+    <div data-not-vurgu-cubuk style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", margin: "-4px 0 8px" }}>
+      <button data-not-vurgu-ac onClick={() => setAcik(!acik)} style={d}>{acik ? "Düz metin" : "✨ Vurgulu göster"}</button>
+      {acik && onUpdate && <button data-not-vurgu-ai onClick={bicimle} disabled={durum === "yukleniyor"} style={{ ...d, border: "none", background: PURPLE, color: "#fff" }}>{durum === "yukleniyor" ? "Biçimlendiriliyor…" : aiVar ? "✨ AI ile yeniden biçimlendir" : "✨ AI ile biçimlendir"}</button>}
+      {acik && <span style={{ fontSize: 10, color: MUTED }}>{aiVar ? `AI biçimi${rec.bicimli.tarih ? " · " + rec.bicimli.tarih : ""}` : "otomatik biçim"}</span>}
+      {durum && durum !== "yukleniyor" && <span style={{ fontSize: 11, color: "#B91C1C", width: "100%" }}>{durum}</span>}
+    </div>
+  );
+}
+// ===== NOT VURGULARI BİTİŞ =====
 function pdrKayitMetni(r) {
   const oz = String(r.summary || "").trim(), ham = String(r.raw || "").trim();
   if (!oz) return ham;
@@ -27353,7 +27525,7 @@ function RaporModalIc({ rapor, onKapat }) {
                           return (
                             <div>
                               <div style={{ fontSize:9, fontWeight:700, color:"#127C56", textTransform:"uppercase", marginBottom:3 }}>Görüşme Notu</div>
-                              <div style={{ fontSize:11, color:"#333", lineHeight:1.7, textAlign:"justify", whiteSpace:"pre-wrap", hyphens:"auto", WebkitHyphens:"auto" }}>{pdrBaslikliMetin(r.summary)}</div>
+                              <div style={{ fontSize:11, color:"#333", lineHeight:1.7, textAlign:"justify", whiteSpace:"pre-wrap", hyphens:"auto", WebkitHyphens:"auto" }}>{pdrNotGorunum(r, r.summary, pdrVurguAcikMi())}</div>
                             </div>
                           );
                         }
@@ -27368,7 +27540,7 @@ function RaporModalIc({ rapor, onKapat }) {
                             {ozet && (
                               <div>
                                 <div style={{ fontSize:9, fontWeight:700, color:"#127C56", textTransform:"uppercase", marginBottom:3 }}>Görüşme Özeti</div>
-                                <div style={{ fontSize:11, color:"#333", lineHeight:1.7, textAlign:"justify", whiteSpace:"pre-wrap", hyphens:"auto", WebkitHyphens:"auto" }}>{pdrBaslikliMetin(r.summary)}</div>
+                                <div style={{ fontSize:11, color:"#333", lineHeight:1.7, textAlign:"justify", whiteSpace:"pre-wrap", hyphens:"auto", WebkitHyphens:"auto" }}>{pdrNotGorunum(r, r.summary, pdrVurguAcikMi())}</div>
                               </div>
                             )}
                           </div>
@@ -44645,7 +44817,7 @@ Kısa ve pratik yaz, Markdown kullanma.`}]
           {sonGorusme && (
             <div style={{background:CARD,border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)",borderLeft:`4px solid ${ACCENT}`,borderRadius:10,padding:12,marginBottom:10}}>
               <div style={{fontSize:10,fontWeight:700,color:MUTED,textTransform:"uppercase",marginBottom:4}}>Son Görüşme · {sonGorusme.date}</div>
-              <div style={{fontSize:13,color:TEXT,lineHeight:1.7,whiteSpace:"pre-wrap",textAlign:"justify",hyphens:"auto",WebkitHyphens:"auto"}}>{pdrBaslikliMetin(pdrKayitMetni(sonGorusme))}</div>
+              <div style={{fontSize:13,color:TEXT,lineHeight:1.7,whiteSpace:"pre-wrap",textAlign:"justify",hyphens:"auto",WebkitHyphens:"auto"}}>{pdrNotGorunum(sonGorusme, pdrKayitMetni(sonGorusme), pdrVurguAcikMi())}</div>
             </div>
           )}
 
@@ -54363,7 +54535,7 @@ function ProfilMerkez({
                     <div key={r.id} style={{marginBottom:8,padding:8,background:BG,borderRadius:6,borderLeft:`3px solid ${ACCENT}`}}>
                       <div style={{fontSize:10,color:MUTED}}>{r.date}{r.saat ? ` · ${r.saat}` : ""} · {r.topic||"Genel"}</div>
                       <div style={{fontSize:8.5,color:MUTED,opacity:0.75,marginBottom:3}}>{pdrGunAdi(r.date)}</div>
-                      <div style={{fontSize:12,color:TEXT,lineHeight:1.6,textAlign:"justify", whiteSpace:"pre-wrap", hyphens:"auto", WebkitHyphens:"auto"}}>{pdrBaslikliMetin(r.summary)}</div>
+                      <div style={{fontSize:12,color:TEXT,lineHeight:1.6,textAlign:"justify", whiteSpace:"pre-wrap", hyphens:"auto", WebkitHyphens:"auto"}}>{pdrNotGorunum(r, r.summary, pdrVurguAcikMi())}</div>
                     </div>
                   ))}
                   {ogrRec.length>3 && <div style={{fontSize:11,color:MUTED,textAlign:"center"}}>+{ogrRec.length-3} görüşme daha</div>}
@@ -56850,6 +57022,7 @@ function pdrGorusmeTarihTasi(rec, eskiTarih, yeniTarih, guncelRecords, listeler)
 function RecordCard({ rec, records, onDelete, onUpdate, bdtAnaliz, setBdtAnaliz, bireyiTanima, setBireyiTanima, uyumIzleme, setUyumIzleme, aktifYil, kayitliListesi, riskListesi, denemeler, konuHaritasiVerisi }) {
   const [open, setOpen] = useState(false);
   const [duzenle, setDuzenle] = useState(false);
+  const [vurgu, setVurgu] = usePdrVurgu();
   const [editForm, setEditForm] = useState({ summary: rec.summary, topic: rec.topic || "", altKonu: rec.altKonu || "", raw: rec.raw || "", date: rec.date || "", ozelNot: rec.ozelNot || "" });
   const [ozelNotUyari, setOzelNotUyari] = useState("");
   const [digerOzelNotlar, setDigerOzelNotlar] = useState(null); // [{id, ad, metin, secili}] — grubun diğer öğrencilerine eklenecek cümleler
@@ -56889,9 +57062,11 @@ function RecordCard({ rec, records, onDelete, onUpdate, bdtAnaliz, setBdtAnaliz,
     setAiLoading(true);
     const tamCevap = await getAISummary(pdrOzetMetniKur(editForm.raw,
       pdrGorusmeGecmisiMetni(records, rec.studentName, rec.className, rec.numara, rec.id)), rec.studentName);
+    // Özet ==alt çizgi== ve !!kırmızı!! işaretleriyle gelir: metin temiz kaydedilir, işaretli hâli "bicimli" alanında tutulur
     const parcalar = tamCevap.split(/---HATIRLATMA---/i);
-    const summary = parcalar[0].trim();
-    const kalan = parcalar[1] || "";
+    const ozetIsaretli = parcalar[0].trim();
+    const summary = pdrVurguTemizle(ozetIsaretli);
+    const kalan = pdrVurguTemizle(parcalar[1] || "");
     const bdtParcalari = kalan.split(/---BDT_CARPITMA---/i);
     const kalan2 = bdtParcalari[1] || "";
     const btParcalari = kalan2.split(/---BIREYI_TANIMA---/i);
@@ -56899,7 +57074,7 @@ function RecordCard({ rec, records, onDelete, onUpdate, bdtAnaliz, setBdtAnaliz,
     const uyParcalari = (btParcalari[1] || "").split(/---UYUM_IZLEME---/i);
     const bireyiTanimaBlok = (uyParcalari[0] || "").trim();
     const uyumBlok = (uyParcalari[1] || "").split(/---GECMIS_YIL_ORT---/i)[0].trim();
-    setEditForm(f => ({ ...f, summary }));
+    setEditForm(f => ({ ...f, summary, bicimli: { kaynak: summary.trim(), metin: ozetIsaretli, tarih: today() } }));
     if (bdtBlok && !/^yok/i.test(bdtBlok)) {
       const gecerliBdtKategoriler = BDT_CARPITMA_KATEGORILERI.map(k => k.key);
       const guvenlikMatch = bdtBlok.match(/GUVENLIK_UYARISI:\s*(.+)/i);
@@ -57025,7 +57200,7 @@ function RecordCard({ rec, records, onDelete, onUpdate, bdtAnaliz, setBdtAnaliz,
           if (var_) Object.assign(var_.patch, yama); else ekler.push({ id: r.id, patch: yama }); });
       }
     }
-    onUpdate(rec.id, { summary: ozet, topic: editForm.topic, altKonu: editForm.topic ? editForm.altKonu : "", raw: editForm.raw, date: yeniTarih, ozelNot: String(editForm.ozelNot || "").trim() }, ekler);
+    onUpdate(rec.id, { summary: ozet, bicimli: [editForm.bicimli, rec.bicimli].find(b => b && String(b.kaynak || "").trim() === String(ozet || "").trim()), topic: editForm.topic, altKonu: editForm.topic ? editForm.altKonu : "", raw: editForm.raw, date: yeniTarih, ozelNot: String(editForm.ozelNot || "").trim() }, ekler);
     setDigerOzelNotlar(null);
     setDuzenle(false);
     setKaydedildi(true);
@@ -57063,7 +57238,8 @@ function RecordCard({ rec, records, onDelete, onUpdate, bdtAnaliz, setBdtAnaliz,
 
       {open && !duzenle && (
         <div style={{ padding: "14px 16px" }}>
-          <div style={{ fontSize: 13, color: TEXT, lineHeight: 1.7, whiteSpace: "pre-wrap", textAlign: "justify", hyphens: "auto", WebkitHyphens: "auto", marginBottom: 12 }}>{pdrBaslikliMetin(pdrKayitMetni(rec))}</div>
+          <PdrNotVurguCubugu rec={rec} metin={pdrKayitMetni(rec)} acik={vurgu} setAcik={setVurgu} onUpdate={onUpdate} />
+          <div style={{ fontSize: 13, color: TEXT, lineHeight: 1.7, whiteSpace: "pre-wrap", textAlign: "justify", hyphens: "auto", WebkitHyphens: "auto", marginBottom: 12 }}>{pdrNotGorunum(rec, pdrKayitMetni(rec), vurgu)}</div>
           {rec.ozelNot && (
             <div data-testid="kayit-ozel-not" style={{ background: "#F3F0FF", border: `1px solid ${PURPLE}`, borderRadius: 9, padding: "8px 10px", marginBottom: 12 }}>
               <div style={{ fontSize: 10.5, fontWeight: 800, color: PURPLE, marginBottom: 3 }}>👤 BU ÖĞRENCİYE ÖZEL NOT</div>
@@ -59017,9 +59193,11 @@ export default function App() {
     // ayraçlarıyla iki ayrı tespit ekliyor — özeti temizleyip, ikisini de
     // ayrı ayrı gösteriyoruz. İkisi de sadece ÖNERİ; danışman onaylamadan
     // hiçbir şey kaydedilmez.
+    // Özet ==alt çizgi== ve !!kırmızı!! işaretleriyle gelir: metin temiz kaydedilir, işaretli hâli "bicimli" alanında tutulur
     const parcalar = tamCevap.split(/---HATIRLATMA---/i);
-    const summary = parcalar[0].trim();
-    const kalan = parcalar[1] || "";
+    const ozetIsaretli = parcalar[0].trim();
+    const summary = pdrVurguTemizle(ozetIsaretli);
+    const kalan = pdrVurguTemizle(parcalar[1] || "");
     const bdtParcalari = kalan.split(/---BDT_CARPITMA---/i);
     const hatirlatmaBlok = (bdtParcalari[0] || "").trim();
     const kalan2 = bdtParcalari[1] || "";
@@ -59032,7 +59210,7 @@ export default function App() {
     const ekParcalari = (gyParcalari[1] || "").split(/---EKSIK_KALANLAR---/i);
     const gecmisYilBlok = (ekParcalari[0] || "").trim();
     setOnerilenEksik(gorusmeRehberEksikParcala(ekParcalari[1] || ""));
-    setForm(f => ({ ...f, summary: hedefFark ? summary + "\n\n" + hedefFark : summary }));
+    setForm(f => ({ ...f, summary: hedefFark ? summary + "\n\n" + hedefFark : summary, bicimli: { kaynak: (hedefFark ? summary + "\n\n" + hedefFark : summary).trim(), metin: hedefFark ? ozetIsaretli + "\n\n" + hedefFark : ozetIsaretli, tarih: today() } }));
     setOnerilenHatirlatma(pdrHatirlatmaBlokParcala(hatirlatmaBlok));
     // Bilişsel çarpıtma önerisi — güvenlik uyarısı varsa ayrı ve belirgin şekilde göster.
     if (bdtBlok && !/^yok/i.test(bdtBlok)) {
@@ -59309,7 +59487,7 @@ export default function App() {
     // görüşme notu eklenebilsin diye (sadece not içeriği temizleniyor).
     // Not: aktifOgrenci değişmediği için yukarıdaki useEffect burada tekrar
     // tetiklenmez, bu yüzden öğrenci bilgisini elle korumak gerekiyor.
-    setForm(f => ({ ...f, topic: "", altKonu: "", raw: "", summary: "", bolum: {} })); setOlcum({}); pdrTaslakTemizle();
+    setForm(f => ({ ...f, topic: "", altKonu: "", raw: "", summary: "", bolum: {}, bicimli: undefined })); setOlcum({}); pdrTaslakTemizle();
     setDigerKatilimcilar([]); setRehberDurum({}); setOnerilenEksik(null);
     setSaved(true); setTimeout(() => setSaved(false), 2000); setTab("ogrenciler");
   }

@@ -16327,6 +16327,9 @@ const KS_ASISTAN_ARACLAR = {
       if (G.profil1 && G.profil1.scores) s.push(`Profil 1: ${KS_BOYUTLAR.map(b => `${KS_BOYUT_BILGI[b].ad} ${G.profil1.scores[b] || "-"}`).join(", ")}.`);
       if (X.denemeOzet) s.push(`Deneme: ${G.denemeGirilen.length} deneme, ortalama ${X.denemeOzet.ortalama}/${X.denemeOzet.toplam}${X.toplamlar.length >= 2 ? `, eğilim deneme başına ${X.denemeEgim >= 0 ? "+" : ""}${X.denemeEgim.toFixed(1)} net` : ""}.`);
       if (G.profil2 && G.profil2.kariyer_hedef) s.push(`Kariyer hedefi: ${G.profil2.kariyer_hedef}.`);
+      if (G.profil2 && Array.isArray(G.profil2.ilgiler) && G.profil2.ilgiler.length) s.push(`İlgi alanları: ${G.profil2.ilgiler.join(", ")}.`);
+      { const ni = pdrAsistanNottanIlgi(ctx, o, G.profil2); if (ni) s.push(ni); }
+      { const ih = pdrAsistanIcHarita(ctx, o); if (ih) s.push(ih); }
       const hat = (ctx.hatirlatmalar || []).filter(h => !h.tamamlandi && pdrAyniOgrenci(h.studentName, h.className, o.name, o.className));
       if (hat.length) s.push(`Açık hatırlatmalar: ${hat.map(h => `${h.tarih} ${ksAsistanKisalt(h.metin, 60)}`).join(" | ")}.`);
       const bek = G.sevkler.filter(x => x.sonucBekleniyor);
@@ -17544,6 +17547,8 @@ function ksAsistanOgrenciDosyasi(ctx, o) {
     if (Array.isArray(p2.ilgiler) && p2.ilgiler.length) alan.unshift(`ilgiler: ${p2.ilgiler.slice(0, 6).join(", ")}`);
     if (alan.length) b.push(`PROFİL 2: ${alan.join("; ")}`);
   }
+  { const ni = pdrAsistanNottanIlgi(ctx, { name: ad, className: sinif }, p2); if (ni) b.push(`NOTLARDAN İLGİ/KARİYER: ${ni}`); }
+  { const ih = pdrAsistanIcHarita(ctx, { name: ad, className: sinif }); if (ih) b.push(`\nİÇSEL HARİTA: ${ih}`); }
   // BDT ve bireyi tanıma
   const bdt = (ctx.bdtAnaliz || []).filter(ayni);
   if (bdt.length) {
@@ -19110,6 +19115,7 @@ Sonuçlar sana <sonuc ad="..."> blokları olarak gelir. Sonra ya yeni araç ça�
 - Öğrencinin hangi konu ve becerilerde eksiği olduğu, gelişip gelişmediği, neye çalışması gerektiği ya da akademik durumu sorulduğunda akademik_takip kullan (denemeler zaman içinde karşılaştırılır; gelişeni de söyle).
 - Geçmiş LGS / MEBİ sorusunun çözümü, öğrencinin yanlış yaptığı soruların nasıl çalışılacağı ya da çözüm yolu sorulduğunda soru_cozum_yolu kullan; cevabı doğrudan vermek yerine öğrenciye adım adım düşündürmeyi öner.
 - Öğrenci bir konuyu anlamadığında/yapamadığında, 'temel eksik' ya da 'önceki sınıf konusu' konuşulduğunda onkosul_plani kullan: eksik ön koşul becerilerini ve köprü planını (önce 20 dk temel, sonra güncel konu) öğrenciyi etiketlemeden anlat.
+- İçsel harita ("Hangi Kattayım?": güneş / fırtına / sis katı) not ifadelerinden çıkarılmış bir TAHMİN ve benzetmedir; tanı gibi sunma, kesin yargı kurma, vagus siniri gibi biyolojik iddialarda bulunma (polivagal kuramın bu iddiaları tartışmalıdır). Kullanırken gerekçesini ve notları birlikte an; risk ifadesi varsa ayrıca vurgula.
 - Görüşmede danışmanın anlatacağı bir öykü, fıkra ya da kıssa istendiğinde (umut, öfke, kaygı, dışlanma, hata, ilişkiler gibi) önce oyku_fikra kullan; hazır metni değiştirmeden ver.
 - Görüşmede birlikte okunacak bir metin, öykü ya da şiir istendiğinde ya da bir duyguyu/konuyu açmak için kaynak arandığında metin_oner kullan (Türkçe ders kitaplarındaki metinler, danışmanlık temalarına göre dizinli). Önerinde kitabın adını ve sayfasını belirt; danışman sayfayı 📖 Metinle Çalışma ekranından açabilir.
 - LGS'ye hazırlık, "hangi konuya öncelik vermeli", "LGS'de en çok hangi konudan soru çıkıyor", "kaç net artırabilir" gibi sorularda lgs_konu_onceligi kullan; kazanılabilir neti "en fazla/yaklaşık" diye temkinli söyle.
@@ -23851,6 +23857,43 @@ function pdrIlgiNottan(kayitlar) {
   return { ilgiler: Object.values(ilgi).sort((a, b) => b.sayi - a.sayi), kariyer };
 }
 // ===== NOTTAN İLGİ VE KARİYER BİTİŞ =====
+// Asistan için: içsel harita (kayıtlı en yeni AI değerlendirmesi, yoksa yerel tahmin) tek satır özet
+function pdrAsistanIcHarita(ctx, o) {
+  try {
+    const kay = (ctx.records || []).filter(r => pdrAyniOgrenci(r.studentName, r.className, o.name, o.className));
+    if (!kay.length) return "";
+    let ogr = null; try { ogr = pdrOgrKaydi(ctx, o); } catch (e) {}
+    const l = Array.isArray(ogr && ogr.icHaritaAi) ? ogr.icHaritaAi : [], son = l[l.length - 1] || null;
+    const g = pdrKatGorunum(pdrIcHarita(kay), son ? son.sonuc : null);
+    if (!g.kat && !son) return "";
+    const kat = g.kat ? (g.karisik ? "Fırtına ↔ Sis (karışık: alarm ile kapanma arasında)" : `${PDR_KAT[g.kat].ad} (${PDR_KAT[g.kat].alt})`) : "belirsiz";
+    const kanit = Object.keys(PDR_BOYUT).map(b => g.boyutlar[b].filter(x => !x.baskasi).slice(0, 3).map(x => x.t)).flat().slice(0, 6);
+    const s = [`İçsel harita ("Hangi Kattayım?" benzetmesi; ${son ? `AI değerlendirmesi ${son.tarih}${pdrKatEskiMi(son, kay) ? ", sonrasında yeni not eklendi" : ""}` : "notlardan yerel tahmin"}${g.guven ? ", güven " + ({ dusuk: "düşük", orta: "orta", yuksek: "yüksek" }[g.guven] || g.guven) : ""}): ${kat}.`];
+    if (son && g.aciklama) s.push(`Gerekçe: ${ksAsistanKisalt(g.aciklama, 200)}`);
+    if (kanit.length) s.push(`Dayandığı ifadeler: ${kanit.join(", ")}.`);
+    if (g.egilim) s.push(`Eğilim: ${g.egilim}`);
+    if (g.seri.length > 1) s.push(`Seyir: ${g.seri.map(x => `${String(x.tarih || "").slice(0, 5)} ${PDR_KAT[x.kat].kisa}`).join(" → ")}.`);
+    if (g.tetik.length) s.push(`Tetikleyiciler: ${g.tetik.join(", ")}.`);
+    if (g.kaynaklar.length) s.push(`Kaynaklar: ${g.kaynaklar.join(", ")}.`);
+    if (g.risk.length) s.push(`⚠ Risk ifadesi: ${g.risk.join(" · ")}.`);
+    s.push("(Tahmindir, tanı değildir; notlarla birlikte yorumla.)");
+    return s.join(" ");
+  } catch (e) { return ""; }
+}
+// Asistan için: Profil 2'de olmayan, görüşme notlarında geçen ilgi alanları ve kariyer hedefi
+function pdrAsistanNottanIlgi(ctx, o, p2) {
+  try {
+    const nt = pdrIlgiNottan((ctx.records || []).filter(r => pdrAyniOgrenci(r.studentName, r.className, o.name, o.className)));
+    const kayitliI = (p2 && Array.isArray(p2.ilgiler)) ? p2.ilgiler : [];
+    const ek = nt.ilgiler.filter(x => !kayitliI.includes(x.etiket));
+    const s = [];
+    if (ek.length) s.push(`Notlarda geçen ilgi alanları${kayitliI.length ? " (profilde olmayan)" : ""}: ${ek.map(x => `${x.etiket} ("${ksAsistanKisalt(x.kanit, 60)}", ${x.tarih})`).join("; ")}.`);
+    const kh = String((p2 && p2.kariyer_hedef) || "").trim();
+    const kek = nt.kariyer.filter(k => k.metin.toLocaleLowerCase("tr") !== kh.toLocaleLowerCase("tr"));
+    if (kek.length) s.push(`Notlarda geçen kariyer hedefi${kh ? " (profildekinden farklı)" : ""}: ${kek.map(k => `${k.metin} (${k.tarih})`).join(", ")}.`);
+    return s.join(" ");
+  } catch (e) { return ""; }
+}
 function pdrKayitMetni(r) {
   const oz = String(r.summary || "").trim(), ham = String(r.raw || "").trim();
   if (!oz) return ham;

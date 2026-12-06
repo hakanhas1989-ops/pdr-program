@@ -43162,11 +43162,11 @@ function netHaritasiSinavBaglami(kademe) {
 // sırasında işaretlemesi — AI tahmin etmez, sadece danışmanın öğrenciden aldığı
 // bilgiyi kaydeder. Her deneme kaydında (netHaritasiKayitlari[i].hataAnalizi)
 // ders başına saklanır: { [ders]: { [hataTuru]: sayı } }.
-const HATA_TURLERI_VARSAYILAN = ["Bilgi / Konu eksikliği", "Yanlış okuma veya anlama", "Yanlış kodlama", "Zaman yetersizliği"];
+const HATA_TURLERI_VARSAYILAN = ["Bilgi / Konu eksikliği", "Yanlış okuma veya anlama", "Soru kökünü acele okuma", "Seçenekleri karıştırma", "Yanlış kodlama", "Zaman yetersizliği"];
 function hataTurleriIcin(dersAdi) {
   const ad = (dersAdi || "").toLocaleLowerCase("tr");
-  if (ad.includes("matemat")) return ["Bilgi / Konu eksikliği", "İşlem hatası", "Yanlış okuma veya anlama", "Yanlış kodlama", "Zaman yetersizliği"];
-  if (ad.includes("ingiliz") || ad.includes("yabancı")) return ["Bilgi / Konu / Kelime eksikliği", "Yanlış okuma veya anlama", "Yanlış kodlama", "Zaman yetersizliği"];
+  if (ad.includes("matemat")) return ["Bilgi / Konu eksikliği", "İşlem hatası", "Yanlış okuma veya anlama", "Soru kökünü acele okuma", "Seçenekleri karıştırma", "Yanlış kodlama", "Zaman yetersizliği"];
+  if (ad.includes("ingiliz") || ad.includes("yabancı")) return ["Bilgi / Konu / Kelime eksikliği", "Yanlış okuma veya anlama", "Soru kökünü acele okuma", "Seçenekleri karıştırma", "Yanlış kodlama", "Zaman yetersizliği"];
   return HATA_TURLERI_VARSAYILAN;
 }
 // Ders adları AI'ın PDF'ten okuduğu haliyle geldiği için (örn. "Fen Bilimleri"
@@ -43174,6 +43174,93 @@ function hataTurleriIcin(dersAdi) {
 // dersleri anlamlı bir sırada göstermek için en yaygın adları esas alan bir
 // öncelik sırası. Listede olmayan bir ders adı sona düşer, kaybolmaz.
 const HATA_ANALIZI_DERS_SIRASI = ["Türkçe", "Matematik", "Fen Bilimleri", "T.C. İnkılap Tarihi ve Atatürkçülük", "İnkılap Tarihi", "Din Kültürü ve Ahlak Bilgisi", "Din Kültürü", "İngilizce", "Yabancı Dil"];
+// ── HATA HARİTASI BAŞLANGIÇ ──
+// Danışmanın denemelerde işaretlediği yanlış nedenlerini (k.hataAnalizi) bütün denemeler boyunca toplar:
+// en sık nedenden başlayarak çubuk grafik, tek cümlelik bulgu, haftanın önceliği ve son 3 denemedeki gidişat.
+// Neden sınav sonucundan çıkarılamaz; yalnız işaretlenenler sayılır (AI kullanılmaz).
+const HATA_HARITA_GRUP = {
+  "Soru kökünü acele okuma": "aliskanlik", "Yanlış okuma veya anlama": "aliskanlik", "İşlem hatası": "aliskanlik",
+  "Seçenekleri karıştırma": "aliskanlik", "Yanlış kodlama": "aliskanlik", "Zaman yetersizliği": "zaman", "Bilgi eksikliği": "bilgi",
+};
+const HATA_HARITA_ONERI = {
+  "Soru kökünü acele okuma": "Soru kökünü daire içine al; 'değildir, yanlıştır' gibi olumsuz ifadelerin altını çiz; cevabı işaretlemeden önce kökü bir kez daha oku.",
+  "Yanlış okuma veya anlama": "Önce ne sorulduğunu kendi cümlenle söyle; paragrafı acele etmeden, gerekirse iki kez oku; her gün 2-3 paragraf sorusu çöz.",
+  "İşlem hatası": "İşlemleri kâğıda açık ve hizalı yaz; her işlemden sonra tersini yaparak kısa kontrol et.",
+  "Seçenekleri karıştırma": "Şıklara bakmadan önce cevabını tahmin et; yanlış şıkları gerekçesiyle ele; birbirine benzeyen iki şıkkın farkını yaz.",
+  "Yanlış kodlama": "Her 5 soruda bir optik formu kontrol et; cevabı soru kitapçığında da işaretle.",
+  "Zaman yetersizliği": "Süre tutarak çöz; turlama tekniği: önce kolay sorular, takıldığını işaretleyip geç, sonra dön.",
+  "Bilgi eksikliği": "Yanlış çıkan konuları Konu Haritası'ndan seç; kısa konu tekrarı ve ardından 10 soruluk test.",
+};
+// Sayıya Türkçe ek: tip "i" → iyelik (%37'si, %61'i), tip "ini" → iyelik + belirtme (25'ini, 30'unu, 2'sini)
+function pdrSayiEki(n, tip) {
+  n = Math.abs(Math.round(+n || 0));
+  const S = { 0: ["ı", 0], 1: ["i", 0], 2: ["i", 1], 3: ["ü", 0], 4: ["ü", 0], 5: ["i", 0], 6: ["ı", 1], 7: ["i", 1], 8: ["i", 0], 9: ["u", 0] };
+  const O = { 1: ["u", 0], 2: ["i", 1], 3: ["u", 0], 4: ["ı", 0], 5: ["i", 1], 6: ["ı", 0], 7: ["i", 0], 8: ["i", 0], 9: ["ı", 0] };
+  const [v, sesli] = n % 10 ? S[n % 10] : n === 0 ? S[0] : n % 100 ? O[(n % 100) / 10] : n % 1000 ? ["ü", 0] : ["i", 0];
+  const kok = (sesli ? "s" : "") + v;
+  return tip === "ini" ? kok + "n" + v : kok;
+}
+function hataHaritaTur(t) { return /bilgi/i.test(t) ? "Bilgi eksikliği" : t; }
+function hataHaritasiHesapla(kayitlar, dersFiltre) {
+  const kr = [...(kayitlar || [])].sort((a, b) => pdrTarihMs(a.tarih) - pdrTarihMs(b.tarih));
+  const say = (liste) => { const m = {}; liste.forEach(k => Object.entries(k.hataAnalizi || {}).forEach(([ders, tur]) => { if (dersFiltre && ders !== dersFiltre) return; Object.entries(tur || {}).forEach(([t, n]) => { n = +n || 0; if (n > 0) { const a = hataHaritaTur(t); m[a] = (m[a] || 0) + n; } }); })); return m; };
+  const isaretli = kr.filter(k => Object.entries(k.hataAnalizi || {}).some(([ders, d]) => (!dersFiltre || ders === dersFiltre) && Object.values(d || {}).some(v => +v > 0)));
+  const top = say(isaretli), toplam = Object.values(top).reduce((a, b) => a + b, 0);
+  const yanlis = isaretli.reduce((s, k) => s + (k.dersler || []).filter(d => !dersFiltre || d.ders === dersFiltre).reduce((x, d) => x + (Number(d.yanlis) || 0), 0), 0);
+  const sira = Object.entries(top).sort((a, b) => b[1] - a[1]);
+  const pay = (m, g) => { const t = Object.values(m).reduce((a, b) => a + b, 0); return t ? Object.entries(m).filter(([k]) => HATA_HARITA_GRUP[k] === g).reduce((s, [, n]) => s + n, 0) / t : 0; };
+  let gidisat = null;
+  if (isaretli.length >= 4) {
+    const son = say(isaretli.slice(-3)), once = say(isaretli.slice(0, -3)), st = Object.values(son).reduce((a, b) => a + b, 0), ot = Object.values(once).reduce((a, b) => a + b, 0);
+    if (st && ot) gidisat = sira.slice(0, 3).map(([t]) => ({ t, once: Math.round(100 * (once[t] || 0) / ot), son: Math.round(100 * (son[t] || 0) / st) }));
+  }
+  const ali = pay(top, "aliskanlik"), bil = pay(top, "bilgi");
+  const grup = ali > bil + 0.1 ? "aliskanlik" : bil > ali + 0.1 ? "bilgi" : null;
+  const oncelik = (grup && sira.find(([t]) => HATA_HARITA_GRUP[t] === grup)) || sira[0] || null;
+  return { oncelik: oncelik ? oncelik[0] : null, denemeSay: isaretli.length, toplam, yanlis, sira, aliskanlik: Math.round(100 * pay(top, "aliskanlik")), bilgi: Math.round(100 * pay(top, "bilgi")), zaman: Math.round(100 * pay(top, "zaman")), gidisat };
+}
+function HataHaritasiKarti({ kayitlar }) {
+  const [ders, setDers] = useState("");
+  const dersler = useMemo(() => { const s = new Set(); (kayitlar || []).forEach(k => Object.entries(k.hataAnalizi || {}).forEach(([d, t]) => { if (Object.values(t || {}).some(v => +v > 0)) s.add(d); })); return [...s].sort((a, b) => { const ia = HATA_ANALIZI_DERS_SIRASI.indexOf(a), ib = HATA_ANALIZI_DERS_SIRASI.indexOf(b); return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib); }); }, [kayitlar]);
+  const h = useMemo(() => hataHaritasiHesapla(kayitlar, ders), [kayitlar, ders]);
+  if (!dersler.length) return null;
+  const enCok = h.sira.length ? h.sira[0][1] : 1;
+  const ilkIki = h.sira.slice(0, 2), ilkIkiTop = ilkIki.reduce((s, [, n]) => s + n, 0);
+  const renk = (t) => HATA_HARITA_GRUP[t] === "bilgi" ? "#B8C2CC" : HATA_HARITA_GRUP[t] === "zaman" ? "#E9B949" : "#127C56";
+  const cip = (aktif) => ({ padding: "4px 10px", borderRadius: 999, border: `1px solid ${aktif ? "#127C56" : BORDER}`, background: aktif ? "#127C56" : "#fff", color: aktif ? "#fff" : TEXT, fontSize: 11, fontWeight: 700, cursor: "pointer" });
+  return (
+    <div data-hata-haritasi="1" style={{ marginTop: 20, background: CARD, border: `1px solid ${BORDER}`, boxShadow: "0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius: 12, padding: 14 }}>
+      <div style={{ fontSize: 15, fontWeight: 900, color: TEXT }}>🗺️ Hata haritası</div>
+      <div style={{ fontSize: 11.5, color: MUTED, marginBottom: 8 }}>{h.denemeSay} denemede işaretlenen {h.toplam} yanlışın nedenleri{h.yanlis > h.toplam ? ` (toplam ${h.yanlis} yanlıştan ${h.yanlis - h.toplam} tanesinin nedeni işaretlenmedi)` : ""}</div>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+        <button data-hh-ders="" onClick={() => setDers("")} style={cip(!ders)}>Tüm dersler</button>
+        {dersler.map(d => <button key={d} data-hh-ders={d} onClick={() => setDers(d)} style={cip(ders === d)}>{d}</button>)}
+      </div>
+      {h.toplam === 0 ? <div style={{ fontSize: 12, color: MUTED }}>Bu derste işaretlenmiş yanlış nedeni yok.</div> : (<>
+        {h.sira.map(([t, n]) => (
+          <div key={t} data-hh-satir={t} style={{ display: "grid", gridTemplateColumns: "minmax(0,150px) minmax(0,1fr) 34px", alignItems: "center", gap: 8, marginBottom: 6 }}>
+            <div style={{ fontSize: 11.5, color: TEXT, textAlign: "right", lineHeight: 1.25 }}>{t}</div>
+            <div style={{ background: "#EDEEEC", borderRadius: 4, height: 16, overflow: "hidden" }}><div style={{ width: `${Math.max(3, Math.round(100 * n / enCok))}%`, height: "100%", background: renk(t), borderRadius: 4 }} /></div>
+            <div style={{ fontSize: 12, fontWeight: 800, color: TEXT, textAlign: "right" }}>{n}</div>
+          </div>
+        ))}
+        <div data-hh-bulgu style={{ marginTop: 10, fontSize: 12.5, color: TEXT, lineHeight: 1.55, textAlign: "justify", hyphens: "auto", WebkitHyphens: "auto" }}>
+          {ilkIki.length === 2 && <>En sık iki neden (<b>{ilkIki[0][0].toLocaleLowerCase("tr")}</b> ve <b>{ilkIki[1][0].toLocaleLowerCase("tr")}</b>) {h.toplam} yanlışın {ilkIkiTop}'{pdrSayiEki(ilkIkiTop, "ini")} oluşturuyor{ilkIkiTop * 2 > h.toplam ? ", yarısından fazlası" : ""}. </>}
+          Yanlışların <b>%{h.aliskanlik}</b>'{pdrSayiEki(h.aliskanlik)} okuma ve işlem alışkanlıklarından, <b>%{h.bilgi}</b>'{pdrSayiEki(h.bilgi)} bilgi eksikliğinden{h.zaman ? <>, <b>%{h.zaman}</b>'{pdrSayiEki(h.zaman)} zamandan</> : null} kaynaklanıyor.
+          {h.aliskanlik > h.bilgi + 10 ? " Bu öğrencide yeni konu çalışmaktan çok soru çözme alışkanlığını düzeltmek net kazandırır." : h.bilgi > h.aliskanlik + 10 ? " Önce eksik konuların tamamlanması gerekiyor." : ""}
+        </div>
+        {h.oncelik && <div data-hh-oncelik style={{ marginTop: 8, background: "#E8F5EE", border: "1px solid #A7D7BE", borderRadius: 10, padding: "8px 10px", fontSize: 12, color: "#0F5132", lineHeight: 1.5 }}>
+          <b>Bu haftanın önceliği — {h.oncelik}:</b> {HATA_HARITA_ONERI[h.oncelik] || "Bu nedeni öğrenciyle konuşup somut bir alışkanlık hedefi belirleyin."}
+        </div>}
+        {h.gidisat && <div data-hh-gidisat style={{ marginTop: 8, fontSize: 11.5, color: MUTED, lineHeight: 1.5 }}>
+          Son 3 deneme, öncekilere göre: {h.gidisat.map(g => <span key={g.t} style={{ marginRight: 8, whiteSpace: "nowrap" }}>{g.t.toLocaleLowerCase("tr")} %{g.once} → <b style={{ color: g.son < g.once - 4 ? "#1A8C5B" : g.son > g.once + 4 ? "#C0392B" : TEXT }}>%{g.son}</b>{g.son < g.once - 4 ? " ↓" : g.son > g.once + 4 ? " ↑" : ""}</span>)}
+        </div>}
+      </>)}
+      <div style={{ fontSize: 10, color: MUTED, marginTop: 8, lineHeight: 1.4 }}>Nedenler deneme kayıtlarında öğrenciyle konuşurken işaretlediklerinizden sayılır. Yöntem: her yanlışın nedenini yaz, denemeler biriktikçe say, en sık nedenden başla.</div>
+    </div>
+  );
+}
+// ── HATA HARİTASI BİTİŞ ──
 
 // ── Boş Bırakma, Kazanım Trendi ve Deneme Değerlendirme Raporu ────────────────────
 // Bir dersin boş bıraktığı soru sayısını hesaplar (soru - doğru - yanlış).
@@ -43960,6 +44047,7 @@ Sade, somut, öğretmenin doğrudan kullanabileceği şekilde yaz. Markdown kull
           </div>
         </div>
       )}
+      {hataOzeti && <HataHaritasiKarti kayitlar={ogrKayitlar} />}
       {/* Toplam Dikkat ve Odaklanma Hatası Analizi — tüm denemelerden derlenmiş */}
       {hataOzeti && (
         <div style={{ marginTop:20 }}>

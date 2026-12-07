@@ -44429,14 +44429,62 @@ Resmi dil kullan, Markdown kullanma.`}]
 }
 
 // ── Veli Mektubu Bileşeni ─────────────────────────────────────────────────────
-function VeliMektubu({ kayitliListesi, aktifOgrenci, records }) {
+// Mektup metnini resmi yazı düzeninde HTML'e çevirir: başlık ortalı, Sayı/tarih
+// aynı satırda, gövde paragrafları iki yana yaslı + Türkçe heceleme + girinti,
+// imza blokları sağda. Danışman uyarı bloğu ve kapalı sistem dipnotu çıktıya girmez.
+function pdrMektupGovde(metin) {
+  let t = String(metin || "").replace(/\r/g, "");
+  const ayrac = t.search(/\n─{6,}[^\n]*\n/);
+  if (/^⚠ DANIŞMAN İÇİN UYARI/.test(t) && ayrac >= 0) t = t.slice(t.indexOf("\n", ayrac + 1) + 1);
+  t = t.replace(/\n*\(🔒 Kapalı Sistem taslağı[^)]*\)\s*$/, "");
+  return t.replace(/^\n+/, "").replace(/\s+$/, "");
+}
+function pdrMektupUyari(metin) {
+  const t = String(metin || "");
+  if (!/^⚠ DANIŞMAN İÇİN UYARI/.test(t)) return "";
+  const m = t.match(/\n─{6,}/); return m ? t.slice(0, m.index).trim() : "";
+}
+function pdrMektupHtml(metin, olcek) {
+  const k = olcek || 1, E = pdrHtmlKac;
+  const satirlar = pdrMektupGovde(metin).split("\n");
+  const yasli = `text-align:justify;hyphens:auto;-webkit-hyphens:auto;text-indent:1.25cm;margin:0 0 ${8 * k}px`;
+  const tarihRe = /^\s*(\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d{1,2}\s+[A-ZÇĞİÖŞÜa-zçğıöşü]+\s+\d{4})\s*$/;
+  let html = "", ustBitti = false, imzaBolumu = false;
+  satirlar.forEach((ham, i) => {
+    const sat = ham.replace(/\s+$/, ""), duz = sat.trim();
+    if (!duz) { html += `<div style="height:${7 * k}px"></div>`; if (i > 0) ustBitti = true; return; }
+    if (!ustBitti && (/^T\.?\s?C\.?$/.test(duz) || /(KAYMAKAMLIĞI|VALİLİĞİ|MÜDÜRLÜĞÜ|BAKANLIĞI)\s*$/.test(duz) || duz === duz.toLocaleUpperCase("tr") && duz.length < 70)) {
+      html += `<div style="text-align:center;font-weight:700;letter-spacing:.3px">${E(duz)}</div>`; return;
+    }
+    ustBitti = true;
+    const iki = sat.match(/^(\S.*?\S)\s{3,}(\S.*)$/);
+    if (/^Sayı\s*:/i.test(duz) && iki) { html += `<div style="display:flex;justify-content:space-between;gap:12px"><span>${E(iki[1])}</span><span>${E(iki[2])}</span></div>`; return; }
+    if (/^(Sayı|Konu|Tarih|Ek|Ekler)\s*:/i.test(duz)) { html += `<div>${E(duz)}</div>`; return; }
+    if (tarihRe.test(duz)) { html += `<div style="text-align:right">${E(duz)}</div>`; return; }
+    if (/^Sayın\b/i.test(duz) && duz.length < 80) { html += `<div style="margin-bottom:${4 * k}px">${E(duz)}</div>`; return; }
+    if (/^\s{10,}/.test(sat) || (imzaBolumu && duz.length < 70)) {
+      html += `<div style="text-align:center;margin-left:50%;${/^[.…\s]+$/.test(duz) ? "margin-top:" + 18 * k + "px;" : ""}">${E(duz)}</div>`; return;
+    }
+    if (/^(Saygılarımla|Saygılarımızla|Bilgilerinize|Gereğini|Arz ederim)/i.test(duz)) imzaBolumu = true;
+    html += `<p style="${yasli}">${E(duz)}</p>`;
+  });
+  return `<div lang="tr" style="font-family:'Times New Roman',Times,serif;font-size:${15 * k}px;line-height:1.6;color:#111">${html}</div>`;
+}
+
+function VeliMektubu({ kayitliListesi, aktifOgrenci, setAktifOgrenci, records }) {
   const [seciliAd, setSeciliAd] = useState(aktifOgrenci?.name || "");
   const [mektupTipi, setMektupTipi] = useState("bilgilendirme");
   const [mektup, setMektup] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [aramaMetni, setAramaMetni] = useState("");
+  const [degistir, setDegistir] = useState(!aktifOgrenci?.name);
+  const [duzenle, setDuzenle] = useState(false);
 
-  useEffect(() => { if (aktifOgrenci?.name) setSeciliAd(aktifOgrenci.name); }, [aktifOgrenci?.name]);
+  useEffect(() => { if (aktifOgrenci?.name) { setSeciliAd(aktifOgrenci.name); setDegistir(false); } }, [aktifOgrenci?.name]);
+  const ogrSec = (o) => {
+    setSeciliAd(o.name); setDegistir(false); setAramaMetni(""); setMektup("");
+    if (setAktifOgrenci) setAktifOgrenci({ name: o.name, className: o.className || "", numara: o.numara || "" });
+  };
 
   const seciliSinif = pdrSeciliOgr(kayitliListesi, seciliAd, aktifOgrenci)?.className || aktifOgrenci?.className || "";
   const ogrRec = records.filter(r => pdrAyniOgrenci(r.studentName, r.className, seciliAd, seciliSinif));
@@ -44485,13 +44533,22 @@ MEB resmi yazı formatında veli mektubu yaz. T.C. başlığı, tarih, konu, say
         ✉ Veli Bilgilendirme Mektubu — resmi yazı taslağı (🔒 Kapalı Sistem ya da AI)
       </div>
 
+      {seciliAd && !degistir ? (
+        <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:8,background:ACCENT_LIGHT,border:`2px solid ${ACCENT}`,borderRadius:10,padding:"9px 12px",marginBottom:12}}>
+          <div style={{fontSize:13,color:ACCENT,fontWeight:800}}>👤 {seciliAd}{seciliSinif ? <span style={{fontWeight:600,color:MUTED}}> · {seciliSinif}</span> : null}<span style={{fontWeight:500,color:MUTED,fontSize:11}}> · {ogrRec.length} görüşme</span></div>
+          <button onClick={() => setDegistir(true)} style={{padding:"5px 10px",borderRadius:14,border:`1.5px solid ${ACCENT}`,background:CARD,color:ACCENT,fontSize:11,fontWeight:700,cursor:"pointer"}}>Değiştir</button>
+        </div>
+      ) : (
+        <>
       <input placeholder="Öğrenci ara..." value={aramaMetni} onChange={e=>setAramaMetni(e.target.value)} style={{width:"100%",padding:"9px 11px",border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)",borderRadius:9,fontSize:13,boxSizing:"border-box",marginBottom:8}} />
-      <div style={{display:"flex",flexWrap:"wrap",gap:5,marginBottom:12}}>
-        {kayitliListesi.filter(o=>pdrAdAra(o.name, aramaMetni) || o.numara?.includes(aramaMetni)).slice(0,12).map(o=>{
-          const s=seciliAd===o.name;
-          return <button key={pdrOgrAnahtar(o.name, o.className, o.numara)} onClick={()=>setSeciliAd(o.name)} style={{padding:"4px 10px",borderRadius:16,border:`2px solid ${s?ACCENT:BORDER}`,background:s?ACCENT_LIGHT:CARD,color:s?ACCENT:MUTED,fontSize:11,fontWeight:s?700:500,cursor:"pointer"}}>{o.name}</button>;
-        })}
-      </div>
+          <div style={{display:"flex",flexWrap:"wrap",gap:5,marginBottom:12}}>
+            {kayitliListesi.filter(o=>pdrAdAra(o.name, aramaMetni) || o.numara?.includes(aramaMetni)).slice(0,12).map(o=>{
+              const s=seciliAd===o.name;
+              return <button key={pdrOgrAnahtar(o.name, o.className, o.numara)} onClick={()=>ogrSec(o)} style={{padding:"4px 10px",borderRadius:16,border:`2px solid ${s?ACCENT:BORDER}`,background:s?ACCENT_LIGHT:CARD,color:s?ACCENT:MUTED,fontSize:11,fontWeight:s?700:500,cursor:"pointer"}}>{o.name}</button>;
+            })}
+          </div>
+        </>
+      )}
 
       <div style={{fontSize:11,fontWeight:600,color:MUTED,marginBottom:6,textTransform:"uppercase"}}>MEKTUP TİPİ</div>
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginBottom:12}}>
@@ -44509,9 +44566,18 @@ MEB resmi yazı formatında veli mektubu yaz. T.C. başlığı, tarih, konu, say
 
       {mektup && (
         <div>
-          <div id="veli-mektup-icerik">
-            <textarea value={mektup} onChange={e=>setMektup(e.target.value)} rows={20} style={{width:"100%",padding:"12px",border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)",borderRadius:10,fontSize:13,lineHeight:1.8,fontFamily:"Arial,sans-serif",boxSizing:"border-box",resize:"vertical",marginBottom:8}} />
+          {pdrMektupUyari(mektup) && (
+            <div style={{background:"#FFF7E6",border:"1px solid #F5C26B",borderRadius:9,padding:"8px 11px",marginBottom:8,fontSize:12,color:"#8A5A00",whiteSpace:"pre-wrap",lineHeight:1.5}}>{pdrMektupUyari(mektup)}<div style={{fontSize:11,marginTop:4,color:MUTED}}>Bu uyarı PDF'e girmez.</div></div>
+          )}
+          <div style={{display:"flex",justifyContent:"flex-end",marginBottom:6}}>
+            <button onClick={() => setDuzenle(d => !d)} style={{padding:"5px 12px",borderRadius:14,border:`1.5px solid ${BORDER}`,background:CARD,color:TEXT,fontSize:12,fontWeight:700,cursor:"pointer"}}>{duzenle ? "👁 Önizleme" : "✏️ Düzenle"}</button>
           </div>
+          {duzenle ? (
+            <textarea lang="tr" value={mektup} onChange={e=>setMektup(e.target.value)} rows={20} style={{width:"100%",padding:"12px",border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)",borderRadius:10,fontSize:13,lineHeight:1.8,fontFamily:"'Times New Roman',Times,serif",textAlign:"justify",hyphens:"auto",WebkitHyphens:"auto",boxSizing:"border-box",resize:"vertical",marginBottom:8}} />
+          ) : (
+            <div onClick={() => setDuzenle(true)} title="Düzenlemek için dokun" style={{background:"#fff",border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)",borderRadius:10,padding:"22px 20px",marginBottom:10,cursor:"text"}} dangerouslySetInnerHTML={{ __html: pdrMektupHtml(mektup, 0.92) }} />
+          )}
+          <div id="veli-mektup-icerik" style={{display:"none"}} dangerouslySetInnerHTML={{ __html: `<div style="padding:14mm 16mm 10mm">${pdrMektupHtml(mektup, 1)}</div>` }} />
           <button onClick={()=>raporIndir("veli-mektup-icerik","Veli_Mektubu_"+seciliAd.replace(/\s+/g,"_"))} style={{width:"100%",padding:"10px",background:ACCENT,color:"#fff",border:"none",borderRadius:10,fontSize:13,fontWeight:700,cursor:"pointer"}}>
             📄 Mektubu İndir
           </button>
@@ -61550,6 +61616,7 @@ function pdrBaslangicSekmesi() {
               <VeliMektubu
                 kayitliListesi={kayitliListesi}
                 aktifOgrenci={aktifOgrenci}
+                setAktifOgrenci={setAktifOgrenci}
                 records={records}
               />
             )}

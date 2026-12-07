@@ -8493,6 +8493,141 @@ function RiskHaritasiDuzeyOzeti({ duzey, ozet, toplamOgrenci }) {
   );
 }
 
+// ── Sınıf deneme gidişatı ────────────────────────────────────────────────────
+// Bu yılın denemelerinden: son iki deneme farkı, genel eğilim (doğrusal eğim),
+// dikkat listesi (5+ net düşüş ya da üst üste iki düşüş), sınıf özeti, ders kırılımı.
+function sinifGidisatHesapla(ogrenciler, denemeler, sinavTuru) {
+  const dersler = aktifDersler(sinavTuru);
+  const t = sinifNetTablosuHesapla(ogrenciler, denemeler, sinavTuru);
+  const yuvarla = x => Math.round(x * 10) / 10;
+  const satirlar = t.satirlar.map((r, i) => {
+    const o = (ogrenciler || [])[i] || {};
+    const nolar = Object.keys(r.buYil).map(Number).sort((a, b) => a - b);
+    const seri = nolar.map(no => ({ no, net: r.buYil[no] }));
+    if (seri.length < 2) return { ...r, seri, yeterli: false };
+    const son = seri[seri.length - 1], onceki = seri[seri.length - 2];
+    const fark = yuvarla(son.net - onceki.net);
+    let egim = fark;
+    if (seri.length >= 3) {
+      const n = seri.length, xo = (n - 1) / 2, yo = seri.reduce((a, p) => a + p.net, 0) / n;
+      let pay = 0, payda = 0; seri.forEach((p, k) => { pay += (k - xo) * (p.net - yo); payda += (k - xo) * (k - xo); });
+      egim = payda ? pay / payda : 0;
+    }
+    const egilim = egim >= 1 ? "yukselen" : egim <= -1 ? "dusen" : "yatay";
+    const ustUsteDusus = seri.length >= 3 && son.net < onceki.net && onceki.net < seri[seri.length - 3].net;
+    const d = pdrSozlukOku(denemeler, o.studentName, o.className, o.numara) || {};
+    const ds = d[son.no] || {}, dn = d[onceki.no] || {};
+    const dersFark = dersler.map(x => {
+      const a = parseFloat(ds[x.key]), b = parseFloat(dn[x.key]);
+      return isNaN(a) || isNaN(b) ? null : { ad: x.label || x.ad || x.key, fark: yuvarla(a - b), son: a };
+    }).filter(Boolean);
+    return { ...r, seri, yeterli: true, son, onceki, fark, egim: yuvarla(egim), egilim,
+      dikkat: fark <= -5 || ustUsteDusus, ustUsteDusus, dersFark };
+  });
+  const y = satirlar.filter(x => x.yeterli);
+  const nolar = t.buYilNolar;
+  const ortSon = nolar.length >= 1 ? t.buYilOrtSatiri?.[nolar[nolar.length - 1]] ?? null : null;
+  const ortOnceki = nolar.length >= 2 ? t.buYilOrtSatiri?.[nolar[nolar.length - 2]] ?? null : null;
+  return {
+    satirlar, yeterli: y,
+    yukselen: y.filter(x => x.fark >= 1).length, dusen: y.filter(x => x.fark <= -1).length,
+    yatay: y.filter(x => x.fark > -1 && x.fark < 1).length,
+    ortFark: y.length ? yuvarla(y.reduce((a, x) => a + x.fark, 0) / y.length) : null,
+    sonNo: nolar[nolar.length - 1], oncekiNo: nolar[nolar.length - 2], ortSon, ortOnceki,
+    dikkat: y.filter(x => x.dikkat).sort((a, b) => a.fark - b.fark),
+  };
+}
+
+function GidisatMiniGrafik({ seri, renk }) {
+  if (!seri || seri.length < 2) return null;
+  const v = seri.map(p => p.net), mn = Math.min(...v), mx = Math.max(...v), w = 54, h = 18;
+  const pts = seri.map((p, i) => [2 + i * (w - 4) / (seri.length - 1), h - 2 - (mx === mn ? (h - 4) / 2 : (p.net - mn) / (mx - mn) * (h - 4))]);
+  return <svg width={w} height={h} style={{ flex: "none" }}><polyline points={pts.map(p => p.join(",")).join(" ")} fill="none" stroke={renk} strokeWidth="1.8" strokeLinejoin="round" /><circle cx={pts[pts.length - 1][0]} cy={pts[pts.length - 1][1]} r="2.2" fill={renk} /></svg>;
+}
+
+function SinifGidisatPaneli({ ogrenciler, denemeler, sinavTuru, setAktifOgrenci }) {
+  const [acik, setAcik] = useState(false);
+  const [filtre, setFiltre] = useState("hepsi");
+  const [sira, setSira] = useState("fark");
+  const [acikAd, setAcikAd] = useState(null);
+  const G = useMemo(() => sinifGidisatHesapla(ogrenciler, denemeler, sinavTuru), [ogrenciler, denemeler, sinavTuru]);
+  const f1 = x => x == null ? "—" : (Math.round(x * 10) / 10).toFixed(1).replace(".", ",");
+  const isaret = x => (x > 0 ? "+" : "") + f1(x);
+  const renk = x => x >= 1 ? "#1A8C5B" : x <= -1 ? "#C0392B" : MUTED;
+  const ok = x => x >= 1 ? "▲" : x <= -1 ? "▼" : "▬";
+  const EG = { yukselen: ["Yükselen", "#1A8C5B"], dusen: ["Düşen", "#C0392B"], yatay: ["İstikrarlı", BLUE] };
+  const cip = (aktif) => ({ padding: "4px 9px", borderRadius: 14, border: `1.5px solid ${aktif ? ACCENT : BORDER}`, background: aktif ? ACCENT_LIGHT : CARD, color: aktif ? ACCENT : MUTED, fontSize: 11, fontWeight: 700, cursor: "pointer" });
+  const kart = { background: CARD, border: `1px solid ${BORDER}`, borderRadius: 10, padding: "9px 11px" };
+  let liste = G.yeterli.filter(x => filtre === "hepsi" || (filtre === "yukselen" ? x.fark >= 1 : filtre === "dusen" ? x.fark <= -1 : x.fark > -1 && x.fark < 1));
+  liste = [...liste].sort(sira === "fark" ? (a, b) => b.fark - a.fark : sira === "dusen" ? (a, b) => a.fark - b.fark : (a, b) => a.ad.localeCompare(b.ad, "tr"));
+  const eksik = G.satirlar.filter(x => !x.yeterli).length;
+  const satir = (x, kucuk) => {
+    const ac = acikAd === x.ad + "|" + (kucuk ? "d" : "l");
+    return (
+      <div key={x.ad + x.numara} data-testid="gidisat-satir" style={{ background: kucuk ? "#FFF" : BG, borderRadius: 7, padding: "6px 8px" }}>
+        <div onClick={() => setAcikAd(ac ? null : x.ad + "|" + (kucuk ? "d" : "l"))} style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+          <span style={{ flex: 1, minWidth: 0, fontSize: 12, fontWeight: 700, color: TEXT, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{x.ad}</span>
+          <GidisatMiniGrafik seri={x.seri} renk={EG[x.egilim][1]} />
+          <span style={{ fontSize: 11.5, color: MUTED, whiteSpace: "nowrap" }}>{f1(x.onceki.net)} → <b style={{ color: TEXT }}>{f1(x.son.net)}</b></span>
+          <b style={{ fontSize: 12, color: renk(x.fark), whiteSpace: "nowrap", minWidth: 52, textAlign: "right" }}>{ok(x.fark)} {isaret(x.fark)}</b>
+        </div>
+        {ac && (
+          <div style={{ marginTop: 6, paddingTop: 6, borderTop: `1px dashed ${BORDER}`, fontSize: 11.5, color: TEXT }}>
+            <div style={{ color: MUTED, marginBottom: 4 }}>D{x.onceki.no} → D{x.son.no} · Genel eğilim: <b style={{ color: EG[x.egilim][1] }}>{EG[x.egilim][0]}</b>{x.seri.length >= 3 ? ` (deneme başına ${isaret(x.egim)} net, ${x.seri.length} deneme)` : " (2 deneme)"}{x.ustUsteDusus ? " · üst üste iki düşüş" : ""}</div>
+            {x.dersFark.length ? (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                {x.dersFark.map(d => <span key={d.ad} style={{ padding: "2px 7px", borderRadius: 10, background: d.fark >= 0.5 ? "#E7F6EE" : d.fark <= -0.5 ? "#FBE9E7" : "#F0F0F0", color: d.fark >= 0.5 ? "#1A8C5B" : d.fark <= -0.5 ? "#C0392B" : MUTED, fontWeight: 700 }}>{d.ad} {isaret(d.fark)}</span>)}
+              </div>
+            ) : <div style={{ color: MUTED }}>Bu denemelerde ders ders net girilmemiş (yalnız toplam net var).</div>}
+            {setAktifOgrenci && <button onClick={() => setAktifOgrenci({ name: x.ad, className: x.sinif || "", numara: x.numara || "" })} style={{ marginTop: 6, padding: "4px 10px", borderRadius: 12, border: `1.5px solid ${ACCENT}`, background: CARD, color: ACCENT, fontSize: 11, fontWeight: 700, cursor: "pointer" }}>👤 Öğrenciyi seç</button>}
+          </div>
+        )}
+      </div>
+    );
+  };
+  if (!G.satirlar.length) return null;
+  return (
+    <div data-testid="sinif-gidisat" style={{ marginBottom: 10 }}>
+      <button onClick={() => setAcik(a => !a)} style={{ width: "100%", padding: "9px", background: acik ? ACCENT_LIGHT : CARD, border: `1px solid ${ACCENT}`, borderRadius: 9, fontSize: 12.5, fontWeight: 700, color: ACCENT, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
+        📈 Deneme Gidişatı {G.yeterli.length ? `· ▲${G.yukselen} ▼${G.dusen}` : ""} <span style={{ fontSize: 11 }}>{acik ? "▲" : "▼"}</span>
+      </button>
+      {acik && (
+        <div style={{ marginTop: 8 }}>
+          {!G.yeterli.length ? (
+            <div style={{ ...kart, fontSize: 12, color: MUTED }}>Gidişat için öğrencilerin bu yıl en az iki denemesi girilmiş olmalı.</div>
+          ) : (<>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 6, marginBottom: 8 }}>
+              {[["Yükselen", G.yukselen, "#1A8C5B"], ["Düşen", G.dusen, "#C0392B"], ["Yatay", G.yatay, MUTED], ["Ort. değişim", isaret(G.ortFark), renk(G.ortFark)]].map(([a, v, c]) => (
+                <div key={a} style={{ ...kart, padding: "7px 6px", textAlign: "center" }}><div style={{ fontSize: 16, fontWeight: 900, color: c }}>{v}</div><div style={{ fontSize: 10, color: MUTED, fontWeight: 700 }}>{a}</div></div>
+              ))}
+            </div>
+            {G.ortSon != null && G.ortOnceki != null && (
+              <div style={{ fontSize: 11.5, color: TEXT, marginBottom: 8 }}>Sınıf ortalaması D{G.oncekiNo} → D{G.sonNo}: {f1(G.ortOnceki)} → <b>{f1(G.ortSon)}</b> <b style={{ color: renk(G.ortSon - G.ortOnceki) }}>{isaret(Math.round((G.ortSon - G.ortOnceki) * 10) / 10)}</b></div>
+            )}
+            {G.dikkat.length > 0 && (
+              <div data-testid="gidisat-dikkat" style={{ ...kart, background: "#FDF1EF", border: "1px solid #F1B8AF", marginBottom: 8 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 800, color: "#C0392B", marginBottom: 5 }}>⚠ Dikkat: 5+ net düşen ya da üst üste iki kez düşen ({G.dikkat.length})</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>{G.dikkat.map(x => satir(x, true))}</div>
+              </div>
+            )}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 6 }}>
+              {[["hepsi", "Tümü"], ["yukselen", "Yükselen"], ["dusen", "Düşen"], ["yatay", "Yatay"]].map(([k, a]) => <button key={k} onClick={() => setFiltre(k)} style={cip(filtre === k)}>{a}</button>)}
+              <span style={{ width: 8 }} />
+              {[["fark", "En çok yükselen"], ["dusen", "En çok düşen"], ["ad", "Ada göre"]].map(([k, a]) => <button key={k} onClick={() => setSira(k)} style={cip(sira === k)}>{a}</button>)}
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              {liste.length ? liste.map(x => satir(x, false)) : <div style={{ fontSize: 11.5, color: MUTED }}>Bu filtrede öğrenci yok.</div>}
+            </div>
+            <div style={{ fontSize: 10.5, color: MUTED, marginTop: 6, lineHeight: 1.5 }}>
+              Fark, öğrencinin bu yılki son iki denemesi arasındadır (girmediği deneme atlanır). Genel eğilim tüm denemelerine göre hesaplanır. Ders kırılımı için öğrenciye dokun.{eksik ? ` En az iki denemesi olmayan ${eksik} öğrenci listede yok.` : ""}
+            </div>
+          </>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SinifNetTablosu({ ogrenciler, denemeler, sinavTuru, disaridanAcik }) {
   const [acik, setAcik] = useState(false);
   const [netSiraliMi, setNetSiraliMi] = useState(false);
@@ -56665,6 +56800,8 @@ function SinifProfili({ ogrenciler, setOgrenciler, records, riskListesi, aktifYi
         )}
 
         <RiskOzetKartlari ogrenciler={st.ogr} kompakt baslik="📊 Geçmiş Dönem Deneme Risk Dağılımı" />
+
+        <SinifGidisatPaneli ogrenciler={st.ogr} denemeler={denemeler} sinavTuru={sinavTuru} setAktifOgrenci={setAktifOgrenci} />
 
         <button onClick={() => {
           // Tablo normalde kapalı (accordion) başlıyor — yazdırmadan önce

@@ -25631,6 +25631,12 @@ async function saveProfNotlari(data) {
 // tutuluyordu, sekmeden çıkıp girince ya da uygulamayı kapatıp açınca
 // kayboluyordu ve tekrar görmek için AI'ı yeniden (ek maliyetle) çağırmak
 // gerekiyordu. Anahtar: pdrOgrAnahtar(ad, sınıf, numara).
+async function loadVeliMektuplari() {
+  try { const r = await window.storage.get("pdr-veli-mektuplari"); return r ? JSON.parse(r.value) : {}; } catch { return {}; }
+}
+async function saveVeliMektuplari(data) {
+  try { await window.storage.set("pdr-veli-mektuplari", JSON.stringify(data)); } catch(e) { console.warn(e); }
+}
 async function loadTurboPilot() {
   try { const r = await window.storage.get("pdr-turbo-pilot"); return r ? JSON.parse(r.value) : {}; } catch { return {}; }
 }
@@ -44471,7 +44477,8 @@ function pdrMektupHtml(metin, olcek) {
   return `<div lang="tr" style="font-family:'Times New Roman',Times,serif;font-size:${15 * k}px;line-height:1.6;color:#111">${html}</div>`;
 }
 
-function VeliMektubu({ kayitliListesi, aktifOgrenci, setAktifOgrenci, records }) {
+const PDR_MEKTUP_TIP_AD = { bilgilendirme: "Genel Bilgilendirme", davet: "Veli Daveti", bildirim: "Durum Bildirimi", tesekkur: "Teşekkür" };
+function VeliMektubu({ kayitliListesi, aktifOgrenci, setAktifOgrenci, records, veliMektuplari, mektupKaydet }) {
   const [seciliAd, setSeciliAd] = useState(aktifOgrenci?.name || "");
   const [mektupTipi, setMektupTipi] = useState("bilgilendirme");
   const [mektup, setMektup] = useState("");
@@ -44479,19 +44486,47 @@ function VeliMektubu({ kayitliListesi, aktifOgrenci, setAktifOgrenci, records })
   const [aramaMetni, setAramaMetni] = useState("");
   const [degistir, setDegistir] = useState(!aktifOgrenci?.name);
   const [duzenle, setDuzenle] = useState(false);
+  const [aktifId, setAktifId] = useState(null);
+  const [kayitDurum, setKayitDurum] = useState("");
 
   useEffect(() => { if (aktifOgrenci?.name) { setSeciliAd(aktifOgrenci.name); setDegistir(false); } }, [aktifOgrenci?.name]);
   const ogrSec = (o) => {
-    setSeciliAd(o.name); setDegistir(false); setAramaMetni(""); setMektup("");
+    setSeciliAd(o.name); setDegistir(false); setAramaMetni(""); setMektup(""); setAktifId(null); setKayitDurum("");
     if (setAktifOgrenci) setAktifOgrenci({ name: o.name, className: o.className || "", numara: o.numara || "" });
   };
 
   const seciliSinif = pdrSeciliOgr(kayitliListesi, seciliAd, aktifOgrenci)?.className || aktifOgrenci?.className || "";
   const ogrRec = records.filter(r => pdrAyniOgrenci(r.studentName, r.className, seciliAd, seciliSinif));
+  const seciliNumara = pdrSeciliOgr(kayitliListesi, seciliAd, aktifOgrenci)?.numara || (aktifOgrenci?.name === seciliAd ? aktifOgrenci?.numara : "") || "";
+  const kayitlilar = seciliAd ? (pdrSozlukOku(veliMektuplari || {}, seciliAd, seciliSinif, seciliNumara) || []) : [];
+  // Mektup oluşturulunca otomatik kaydedilir; düzenleme aynı kaydın üzerine yazılır.
+  const mektupYaz = async (metin, id, kaynak) => {
+    if (!seciliAd || !mektupKaydet || !String(metin || "").trim()) return null;
+    const liste = [...kayitlilar];
+    const yeniId = id || ("vm_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+    const i = liste.findIndex(x => x.id === yeniId);
+    const simdi = new Date().toISOString();
+    if (i >= 0) liste[i] = { ...liste[i], metin, guncelleme: simdi };
+    else liste.unshift({ id: yeniId, tarih: simdi, tip: mektupTipi, kaynak: kaynak || "elle", metin });
+    await mektupKaydet(pdrSozlukYaz(veliMektuplari || {}, seciliAd, seciliSinif, liste, seciliNumara));
+    setAktifId(yeniId); setKayitDurum("✓ Kaydedildi");
+    return yeniId;
+  };
+  const duzenlemeyiKaydet = async () => {
+    const eski = kayitlilar.find(x => x.id === aktifId);
+    if (eski && eski.metin === mektup) return;
+    await mektupYaz(mektup, aktifId);
+  };
+  const mektupSil = async (id) => {
+    if (!pdrSilOnay("Bu veli mektubu")) return;
+    await mektupKaydet(pdrSozlukYaz(veliMektuplari || {}, seciliAd, seciliSinif, kayitlilar.filter(x => x.id !== id), seciliNumara));
+    if (id === aktifId) { setAktifId(null); setMektup(""); setKayitDurum(""); }
+  };
 
   async function handleOlustur() {
     if (!seciliAd) return;
     setAiLoading(true);
+    try {
     const ozet = pdrGorusmeListesiMetni(ogrRec, { limit: 3 });
     const tipler = {
       bilgilendirme:"Veliye öğrencinin PDR görüşmeleri hakkında genel bilgilendirme mektubu",
@@ -44523,8 +44558,14 @@ MEB resmi yazı formatında veli mektubu yaz. T.C. başlığı, tarih, konu, say
     const data = await res.json();
     let metin = data.content?.[0]?.text || "";
     if (kisaAnonim) metin = metin.split(kisaAnonim).join(seciliAd);
-    setMektup(metin);
-    setAiLoading(false);
+    if (!metin.trim()) { alert("Mektup oluşturulamadı: " + (data?.error?.message || data?.error || "AI boş yanıt verdi") + ". Biraz sonra yeniden deneyin ya da Kapalı Sistem taslağını kullanın."); return; }
+    setMektup(metin); setDuzenle(false);
+    await mektupYaz(metin, null, "ai");
+    } catch (e) {
+      alert("Mektup oluşturulamadı (bağlantı hatası). Biraz sonra yeniden deneyin.");
+    } finally {
+      setAiLoading(false);
+    }
   }
 
   return (
@@ -44557,7 +44598,7 @@ MEB resmi yazı formatında veli mektubu yaz. T.C. başlığı, tarih, konu, say
         ))}
       </div>
 
-      <button onClick={() => setMektup(pdrKapaliVeliMektubu({ ogrenciAd: seciliAd, sinif: seciliSinif, tip: mektupTipi, gorusmeler: ogrRec, kademe: ksKademeTahmin(seciliSinif) }))} disabled={!seciliAd||aiLoading} title="Yapay zekâ kullanmadan, cihazda ve ücretsiz" style={{width:"100%",padding:"11px",background:seciliAd&&!aiLoading?"linear-gradient(135deg, #1F7A5A 0%, #0F4D38 100%)":BORDER,color:seciliAd&&!aiLoading?"#fff":MUTED,border:"none",borderRadius:10,fontSize:14,fontWeight:800,cursor:"pointer",marginBottom:8}}>
+      <button onClick={async () => { const m = pdrKapaliVeliMektubu({ ogrenciAd: seciliAd, sinif: seciliSinif, tip: mektupTipi, gorusmeler: ogrRec, kademe: ksKademeTahmin(seciliSinif) }); setMektup(m); setDuzenle(false); await mektupYaz(m, null, "kapali"); }} disabled={!seciliAd||aiLoading} title="Yapay zekâ kullanmadan, cihazda ve ücretsiz" style={{width:"100%",padding:"11px",background:seciliAd&&!aiLoading?"linear-gradient(135deg, #1F7A5A 0%, #0F4D38 100%)":BORDER,color:seciliAd&&!aiLoading?"#fff":MUTED,border:"none",borderRadius:10,fontSize:14,fontWeight:800,cursor:"pointer",marginBottom:8}}>
         🔒 Kapalı Sistemle Mektup Taslağı
       </button>
       <button onClick={handleOlustur} disabled={!seciliAd||aiLoading} style={{width:"100%",padding:"11px",background:seciliAd&&!aiLoading?PURPLE:BORDER,color:seciliAd&&!aiLoading?"#fff":MUTED,border:"none",borderRadius:10,fontSize:14,fontWeight:800,cursor:"pointer",marginBottom:12}}>
@@ -44570,10 +44611,11 @@ MEB resmi yazı formatında veli mektubu yaz. T.C. başlığı, tarih, konu, say
             <div style={{background:"#FFF7E6",border:"1px solid #F5C26B",borderRadius:9,padding:"8px 11px",marginBottom:8,fontSize:12,color:"#8A5A00",whiteSpace:"pre-wrap",lineHeight:1.5}}>{pdrMektupUyari(mektup)}<div style={{fontSize:11,marginTop:4,color:MUTED}}>Bu uyarı PDF'e girmez.</div></div>
           )}
           <div style={{display:"flex",justifyContent:"flex-end",marginBottom:6}}>
-            <button onClick={() => setDuzenle(d => !d)} style={{padding:"5px 12px",borderRadius:14,border:`1.5px solid ${BORDER}`,background:CARD,color:TEXT,fontSize:12,fontWeight:700,cursor:"pointer"}}>{duzenle ? "👁 Önizleme" : "✏️ Düzenle"}</button>
+            <span style={{fontSize:11,color:"#1A8C5B",fontWeight:700,alignSelf:"center",marginRight:"auto"}}>{kayitDurum}</span>
+            <button onClick={async () => { if (duzenle) await duzenlemeyiKaydet(); setDuzenle(d => !d); }} style={{padding:"5px 12px",borderRadius:14,border:`1.5px solid ${BORDER}`,background:CARD,color:TEXT,fontSize:12,fontWeight:700,cursor:"pointer"}}>{duzenle ? "👁 Önizleme" : "✏️ Düzenle"}</button>
           </div>
           {duzenle ? (
-            <textarea lang="tr" value={mektup} onChange={e=>setMektup(e.target.value)} rows={20} style={{width:"100%",padding:"12px",border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)",borderRadius:10,fontSize:13,lineHeight:1.8,fontFamily:"'Times New Roman',Times,serif",textAlign:"justify",hyphens:"auto",WebkitHyphens:"auto",boxSizing:"border-box",resize:"vertical",marginBottom:8}} />
+            <textarea lang="tr" value={mektup} onChange={e=>{ setMektup(e.target.value); setKayitDurum("Kaydedilmedi — Önizleme'ye geçince kaydedilir"); }} onBlur={duzenlemeyiKaydet} rows={20} style={{width:"100%",padding:"12px",border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)",borderRadius:10,fontSize:13,lineHeight:1.8,fontFamily:"'Times New Roman',Times,serif",textAlign:"justify",hyphens:"auto",WebkitHyphens:"auto",boxSizing:"border-box",resize:"vertical",marginBottom:8}} />
           ) : (
             <div onClick={() => setDuzenle(true)} title="Düzenlemek için dokun" style={{background:"#fff",border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)",borderRadius:10,padding:"22px 20px",marginBottom:10,cursor:"text"}} dangerouslySetInnerHTML={{ __html: pdrMektupHtml(mektup, 0.92) }} />
           )}
@@ -44581,6 +44623,23 @@ MEB resmi yazı formatında veli mektubu yaz. T.C. başlığı, tarih, konu, say
           <button onClick={()=>raporIndir("veli-mektup-icerik","Veli_Mektubu_"+seciliAd.replace(/\s+/g,"_"))} style={{width:"100%",padding:"10px",background:ACCENT,color:"#fff",border:"none",borderRadius:10,fontSize:13,fontWeight:700,cursor:"pointer"}}>
             📄 Mektubu İndir
           </button>
+        </div>
+      )}
+
+      {seciliAd && kayitlilar.length > 0 && (
+        <div style={{marginTop:16}}>
+          <div style={{fontSize:11,fontWeight:700,color:MUTED,marginBottom:6,textTransform:"uppercase"}}>Kayıtlı mektuplar ({kayitlilar.length})</div>
+          <div style={{display:"flex",flexDirection:"column",gap:6}}>
+            {kayitlilar.map(k => (
+              <div key={k.id} style={{display:"flex",alignItems:"center",gap:8,background:k.id===aktifId?ACCENT_LIGHT:CARD,border:`1.5px solid ${k.id===aktifId?ACCENT:BORDER}`,borderRadius:9,padding:"7px 10px"}}>
+                <button onClick={() => { setMektup(k.metin); setAktifId(k.id); if (k.tip) setMektupTipi(k.tip); setDuzenle(false); setKayitDurum(""); }} style={{flex:1,textAlign:"left",background:"none",border:"none",cursor:"pointer",padding:0}}>
+                  <div style={{fontSize:12,fontWeight:700,color:TEXT}}>{PDR_MEKTUP_TIP_AD[k.tip] || "Mektup"} <span style={{fontWeight:600,color:k.kaynak==="ai"?PURPLE:MUTED,fontSize:10}}>{k.kaynak==="ai"?"✦ AI":k.kaynak==="kapali"?"🔒 Kapalı sistem":""}</span></div>
+                  <div style={{fontSize:10.5,color:MUTED}}>{new Date(k.tarih).toLocaleDateString("tr-TR")}{k.guncelleme ? " · düzenlendi " + new Date(k.guncelleme).toLocaleDateString("tr-TR") : ""}</div>
+                </button>
+                <button onClick={() => mektupSil(k.id)} title="Sil" style={{background:"none",border:"none",color:"#C0392B",fontSize:14,cursor:"pointer",padding:"2px 4px"}}>🗑</button>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>
@@ -57796,6 +57855,7 @@ const PDR_YEDEK_EK_ALANLAR = [
   ["mudahaleOnerileri", loadMudahaleOnerileri, saveMudahaleOnerileri],
   ["oogMudahale", loadOogMudahale, saveOogMudahale],
   ["turboPilot", loadTurboPilot, saveTurboPilot],
+  ["veliMektuplari", loadVeliMektuplari, saveVeliMektuplari],
   ["bilproDegerlendirmeler", loadBilproDegerlendirmeler, saveBilproDegerlendirmeler],
   ["asistanNotlari", loadAsistanNotlari, saveAsistanNotlari]
 ];
@@ -57811,7 +57871,7 @@ const PDR_YEDEK_UYARI_GUN = 30;
 //  • Yedekteki adlar eski maskeleme biçiminde olabilir ("Yı****"); mevcut öğrenciyle
 //    eşleşen adlar mevcut biçime çevrilir, böylece kayıt doğru öğrenciye bağlanır.
 //  • Tek değerli ayarlar (kademe, sınav türü, aktif yıl) değiştirilmez.
-const PDR_YEDEK_ALAN_AD = { asistanNotlari: "Asistan notları", ogrenciler: "Öğrenciler", records: "Görüşme kayıtları", profiles: "Profil 1", profiles2: "Profil 2", riskListesi: "Risk kayıtları", denemeler: "Denemeler (öğrenci)", sevkler: "Sevkler", mudahalePlan: "Müdahale planları", hazirlikNotlari: "Seans hazırlık notları", ilerlemeNotlari: "İlerleme notları", profNotlari: "Prof. Hakan notları", kutuphane: "Kütüphane", testKayitlari: "Test kayıtları", hatirlatmalar: "Hatırlatmalar", netHaritasiKayitlari: "Net haritası", konuHaritasiVerisi: "Konu haritası", bireyiTanima: "Bireyi tanıma", bdtAnaliz: "BDT analizi", sinavKaygisi: "Sınav kaygısı", oogDegerlendirmeler: "ÖÖG ön-tarama", castDegerlendirmeler: "Otizm taraması", pasDegerlendirmeler: "CAS taraması", pasPerformanslar: "CAS performans", akademikTaramalar: "Akademik düzey taraması", ilkokulTaramalar: "İlkokul düzey taraması", liseTaramalar: "Lise düzey taraması", benlikOlcekleri: "Benlik ölçeği", bilproDegerlendirmeler: "BİLPRO", sosyometri: "Sosyometri", krizKayitlari: "Kriz kayıtları", grupCalismalari: "Grup çalışmaları", uyumIzleme: "Uyum izleme", riskHaritasi: "Risk haritası", mudahaleOnerileri: "Müdahale önerileri", oogMudahale: "ÖÖG müdahale programı", turboPilot: "Turbo Pilot (DEHB programı)", yillar: "Yıllar", sinifListesi: "Sınıf listesi" };
+const PDR_YEDEK_ALAN_AD = { asistanNotlari: "Asistan notları", ogrenciler: "Öğrenciler", records: "Görüşme kayıtları", profiles: "Profil 1", profiles2: "Profil 2", riskListesi: "Risk kayıtları", denemeler: "Denemeler (öğrenci)", sevkler: "Sevkler", mudahalePlan: "Müdahale planları", hazirlikNotlari: "Seans hazırlık notları", ilerlemeNotlari: "İlerleme notları", profNotlari: "Prof. Hakan notları", kutuphane: "Kütüphane", testKayitlari: "Test kayıtları", hatirlatmalar: "Hatırlatmalar", netHaritasiKayitlari: "Net haritası", konuHaritasiVerisi: "Konu haritası", bireyiTanima: "Bireyi tanıma", bdtAnaliz: "BDT analizi", sinavKaygisi: "Sınav kaygısı", oogDegerlendirmeler: "ÖÖG ön-tarama", castDegerlendirmeler: "Otizm taraması", pasDegerlendirmeler: "CAS taraması", pasPerformanslar: "CAS performans", akademikTaramalar: "Akademik düzey taraması", ilkokulTaramalar: "İlkokul düzey taraması", liseTaramalar: "Lise düzey taraması", benlikOlcekleri: "Benlik ölçeği", bilproDegerlendirmeler: "BİLPRO", sosyometri: "Sosyometri", krizKayitlari: "Kriz kayıtları", grupCalismalari: "Grup çalışmaları", uyumIzleme: "Uyum izleme", riskHaritasi: "Risk haritası", mudahaleOnerileri: "Müdahale önerileri", oogMudahale: "ÖÖG müdahale programı", turboPilot: "Turbo Pilot (DEHB programı)", veliMektuplari: "Veli mektupları", yillar: "Yıllar", sinifListesi: "Sınıf listesi" };
 function pdrYedekAdEsle(ad, sinif, numara, ogrenciler) {
   if (!ad || !ogrenciler || !ogrenciler.length) return ad;
   const n = (x) => pdrSoyadMaskele(String(x || "")).toLocaleLowerCase("tr").trim();
@@ -59291,6 +59351,7 @@ export default function App() {
   const [mudahaleOnerileri, setMudahaleOnerileri] = useState({});
   const [oogMudahale, setOogMudahale] = useState({});
   const [turboPilot, setTurboPilot] = useState({});
+  const [veliMektuplari, setVeliMektuplari] = useState({});
   const [ilerlemeNotlari, setIlerlemeNotlari] = useState({});
   const [sevkler, setSevkler] = useState([]);
   const [grupCalismalari, setGrupCalismalari] = useState([]);
@@ -59342,6 +59403,7 @@ export default function App() {
     loadMudahaleOnerileri().then(setMudahaleOnerileri);
     loadOogMudahale().then(setOogMudahale);
     loadTurboPilot().then(setTurboPilot);
+    loadVeliMektuplari().then(setVeliMektuplari);
     loadIlerlemeNotlari().then(setIlerlemeNotlari);
     loadSevkler().then(setSevkler);
     loadGrupCalismalari().then(setGrupCalismalari);
@@ -59410,6 +59472,7 @@ export default function App() {
       "pdr-mudahale-onerileri": () => loadMudahaleOnerileri().then(setMudahaleOnerileri),
       "pdr-oog-mudahale": () => loadOogMudahale().then(setOogMudahale),
       "pdr-turbo-pilot": () => loadTurboPilot().then(setTurboPilot),
+      "pdr-veli-mektuplari": () => loadVeliMektuplari().then(setVeliMektuplari),
       "pdr-ilerleme": () => loadIlerlemeNotlari().then(setIlerlemeNotlari),
       "pdr-sevkler": () => loadSevkler().then(setSevkler),
       "pdr-grup-calismalari": () => loadGrupCalismalari().then(setGrupCalismalari),
@@ -59454,7 +59517,7 @@ export default function App() {
       "pdr-risk-haritasi": "Sınıf risk haritası",
       "pdr-records": "Görüşme notları", "pdr-profiles": "Profil (P1)", "pdr-profiles2": "Profil (P2)",
       "pdr-net-haritasi": "Net haritası", "pdr-konu-haritasi": "Konu haritası", "pdr-test-kayitlari": "Test kayıtları",
-      "pdr-sevkler": "Sevk kayıtları",
+      "pdr-sevkler": "Sevk kayıtları", "pdr-veli-mektuplari": "Veli mektupları",
     };
 
     let ilkAnlikGoruntu = true;
@@ -60067,6 +60130,8 @@ export default function App() {
     setOogMudahale(updOmpSinif); await saveOogMudahale(updOmpSinif);
     const updTpSinif = pdrSozlukSinifTemizle(turboPilot||{});
     setTurboPilot(updTpSinif); await saveTurboPilot(updTpSinif);
+    const updVmSinif = pdrSozlukSinifTemizle(veliMektuplari||{});
+    setVeliMektuplari(updVmSinif); await saveVeliMektuplari(updVmSinif);
     const updKaygiSinif = pdrSozlukSinifTemizle(sinavKaygisi||{});
     setSinavKaygisi(updKaygiSinif); await saveSinavKaygisi(updKaygiSinif);
     // Elle eklenen sınıf listesinden de kaldır — aksi halde öğrencisiz olsa da kart tekrar görünür/eklenebilir kalır.
@@ -60908,6 +60973,8 @@ function pdrBaslangicSekmesi() {
     setOogMudahale(kalanOmp); await saveOogMudahale(kalanOmp);
     const kalanTp = pdrSozlukTemizle(turboPilot || {});
     setTurboPilot(kalanTp); await saveTurboPilot(kalanTp);
+    const kalanVm = pdrSozlukTemizle(veliMektuplari || {});
+    setVeliMektuplari(kalanVm); await saveVeliMektuplari(kalanVm);
   }
 
   return (
@@ -61618,6 +61685,8 @@ function pdrBaslangicSekmesi() {
                 aktifOgrenci={aktifOgrenci}
                 setAktifOgrenci={setAktifOgrenci}
                 records={records}
+                veliMektuplari={veliMektuplari}
+                mektupKaydet={async (v) => { setVeliMektuplari(v); await saveVeliMektuplari(v); }}
               />
             )}
           </div>
@@ -61944,6 +62013,8 @@ function pdrBaslangicSekmesi() {
               setOogMudahale(yeniOmp); await saveOogMudahale(yeniOmp);
               const yeniTp = pdrSozlukTasi(turboPilot || {});
               setTurboPilot(yeniTp); await saveTurboPilot(yeniTp);
+              const yeniVm = pdrSozlukTasi(veliMektuplari || {});
+              setVeliMektuplari(yeniVm); await saveVeliMektuplari(yeniVm);
 
               // ÖNEMLİ DÜZELTME: bu altı koleksiyon (bireyi tanıma, BDT analiz,
               // uyum izleme, testler, sınav kaygısı, sosyometri) sınıf/ad
@@ -62129,6 +62200,8 @@ function pdrBaslangicSekmesi() {
               setOogMudahale(updOmp); await saveOogMudahale(updOmp);
               const updTp = pdrSozlukOgrenciTemizle(turboPilot || {});
               setTurboPilot(updTp); await saveTurboPilot(updTp);
+              const updVm = pdrSozlukOgrenciTemizle(veliMektuplari || {});
+              setVeliMektuplari(updVm); await saveVeliMektuplari(updVm);
 
               // Testler, Konu Haritası ve Sınav Kaygısı da aynı sözlük deseniyle
               // (isim||sınıf||numara anahtarlı) tutuluyor — bunlar da daha önce

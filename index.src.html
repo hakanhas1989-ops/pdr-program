@@ -7685,7 +7685,7 @@ function ButunlesikPaneli({ seciliAd, seciliSinif, seciliNumara, kademe,
           {aiYorum && (
             <div style={{marginTop:10, background:CARD, border:`1px solid ${BORDER}`, borderRadius:12, padding:"12px 13px"}}>
               <div style={{fontSize:11, fontWeight:800, color:PURPLE, marginBottom:6}}>🤖 AI Yorumu</div>
-              <div style={{fontSize:11.5, color:TEXT, lineHeight:1.75, whiteSpace:"pre-wrap"}}>{aiYorum}</div>
+              <AiMetin metin={aiYorum} style={{fontSize:11.5, color:TEXT, lineHeight:1.75}} />
               <div style={{fontSize:9, color:MUTED, marginTop:8, fontStyle:"italic", lineHeight:1.5}}>
                 Bu yorum bir öneridir, tanı ya da kesin yönlendirme değildir. Nihai değerlendirme danışmana aittir.
               </div>
@@ -25938,6 +25938,58 @@ Analiz yaparken: Her boyutu ilgili teorik çerçeveden yorumla, hangi teoriden b
 }
 
 // ── Değerlendirme Bileşeni ────────────────────────────────────────────────────
+// ── AI metni düzenli gösterim ────────────────────────────────────────────────
+// AI yanıtlarındaki Markdown kalıntılarını (#, **, *, ---, madde işaretleri)
+// okunur biçime çevirir: başlıklar kalın, maddeler asılı girintili, "Etiket:"
+// kalın, *alıntı* italik, paragraflar iki yana yaslı + Türkçe heceleme.
+function pdrAiSatirIci(metin, anahtar) {
+  const t = String(metin).replace(/\*{3,}/g, "**");
+  const out = []; const re = /\*\*([^*\n]+?)\*\*|(^|[\s(“"'«])[*_]([^*_\n]{1,200}?)[*_](?=$|[\s.,;:!?)”"'»])/g;
+  let son = 0, m, k = 0;
+  while ((m = re.exec(t))) {
+    if (m.index > son) out.push(t.slice(son, m.index));
+    if (m[1] != null) out.push(<b key={anahtar + "b" + k++}>{m[1]}</b>);
+    else { if (m[2]) out.push(m[2]); out.push(<i key={anahtar + "i" + k++}>{m[3]}</i>); }
+    son = m.index + m[0].length;
+  }
+  if (son < t.length) out.push(t.slice(son));
+  return out.map(x => typeof x === "string" ? x.replace(/\*\*/g, "").replace(/(^|\s)\*(?=\s|$)/g, "$1") : x);
+}
+function pdrAiEtiketli(metin, anahtar) {
+  const m = String(metin).replace(/^\*\*([^*\n]{1,60}?)\*\*/, "$1").replace(/^([^:\n]{1,60}?)\*\*:/, "$1:").match(/^(\*\*)?([^:*\n]{2,60}?)(\*\*)?:(\*\*)?(\s+|$)([\s\S]*)$/);
+  if (m && !/[.!?]$/.test(m[2]) && m[2].trim().split(/\s+/).length <= 6) return [<b key={anahtar + "e"}>{m[2].trim()}:</b>, " ", ...pdrAiSatirIci(m[6], anahtar)];
+  return pdrAiSatirIci(metin, anahtar);
+}
+function AiMetin({ metin, style, yasli = true }) {
+  const satirlar = String(metin == null ? "" : metin).replace(/\r/g, "").split("\n");
+  const yas = yasli ? { textAlign: "justify", hyphens: "auto", WebkitHyphens: "auto" } : {};
+  const bloklar = []; let bosluk = false;
+  satirlar.forEach((ham, i) => {
+    const girinti = (ham.match(/^\s*/)[0].replace(/\t/g, "    ").length);
+    const t = ham.trim();
+    if (!t) { bosluk = true; return; }
+    const ust = bloklar.length && bosluk ? "0.55em" : "0.15em"; bosluk = false;
+    const k = "a" + i;
+    if (/^([-*_=]\s*){3,}$/.test(t)) { bloklar.push(<div key={k} style={{ borderTop: "1px solid rgba(0,0,0,0.12)", margin: "0.6em 0" }} />); return; }
+    const h = t.match(/^#{1,6}\s+(.+)$/) || t.match(/^\*\*([^*]+)\*\*:?$/);
+    const numBas = t.match(/^(\d{1,2})[.)]\s+(.{2,80})$/);
+    const madde = t.match(/^[*•\-–]\s+(.+)$/);
+    if (h || (numBas && !/[.;,:]$/.test(numBas[2]) && !/[:]\s/.test(numBas[2]) && girinti === 0 && numBas[2].split(/\s+/).length <= 9 && !madde && (i + 1 >= satirlar.length || !satirlar[i + 1].trim() || /^\s*[*•\-–\d]/.test(satirlar[i + 1])) && /^[A-ZÇĞİÖŞÜ]/.test(numBas[2]))) {
+      const yazi = h ? h[1].replace(/\*\*/g, "").replace(/:$/, "") : t.replace(/\*\*/g, "").replace(/:$/, "");
+      bloklar.push(<div key={k} style={{ fontWeight: 800, marginTop: bloklar.length ? "0.75em" : 0, marginBottom: "0.2em" }}>{yazi}</div>); return;
+    }
+    if (madde || /^\d{1,2}[.)]\s+/.test(t)) {
+      const isaret = madde ? "•" : t.match(/^(\d{1,2})[.)]/)[1] + ".";
+      const icerik = madde ? madde[1] : t.replace(/^\d{1,2}[.)]\s+/, "");
+      const sol = Math.min(3, Math.floor(girinti / 2)) * 1.1;
+      bloklar.push(<div key={k} style={{ display: "flex", gap: "0.45em", marginTop: ust, marginLeft: sol + "em" }}><span style={{ flex: "none", minWidth: madde ? "0.7em" : "1.3em", fontWeight: madde ? 400 : 700 }}>{isaret}</span><span style={{ flex: 1, minWidth: 0, ...yas }}>{pdrAiEtiketli(icerik, k)}</span></div>);
+      return;
+    }
+    bloklar.push(<p key={k} style={{ margin: 0, marginTop: ust, ...yas }}>{pdrAiEtiketli(t, k)}</p>);
+  });
+  return <div lang="tr" style={{ wordBreak: "break-word", ...style, whiteSpace: "normal" }}>{bloklar}</div>;
+}
+
 function DegerlendirmeEkrani({ onTransfer, onClose, records, profiles, profiles2, kayitliListesi, aktifOgrenci, setAktifOgrenci }) {
   const [adim, setAdim] = useState("giris"); // giris | sorular | sonuc
   const [ogrenci, setOgrenci] = useState({ ad: aktifOgrenci?.name || "", sinif: aktifOgrenci?.className || "" });
@@ -26182,7 +26234,7 @@ function DegerlendirmeEkrani({ onTransfer, onClose, records, profiles, profiles2
 
       <div style={{ background: "#EEF0FD", border: "1px solid #c7ccf5", borderRadius: 12, padding: 14, marginBottom: 14 }}>
         <div style={{ fontSize: 11, fontWeight: 700, color: "#3B4FD8", textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 10 }}>✦ AI PDR Analizi</div>
-        <div style={{ fontSize: 13, lineHeight: 1.8, whiteSpace: "pre-wrap" }}>{analiz}</div>
+        <AiMetin metin={analiz} style={{ fontSize: 13, lineHeight: 1.8 }} />
       </div>
       </div>
 
@@ -28962,7 +29014,7 @@ function RaporModalIc({ rapor, onKapat }) {
         {oneriler.trim() && (
           <div style={{ background: "#fff", border: "1px solid #CFE6DA", borderLeft: "4px solid #127C56", borderRadius: 8, padding: "10px 12px", marginTop: 14, pageBreakInside: "avoid", boxShadow: "0 1px 3px rgba(20,40,32,0.07)" }}>
             <div style={{ fontSize: 9.5, fontWeight: 800, color: "#127C56", letterSpacing: 0.6, textTransform: "uppercase", marginBottom: 4 }}>Öneriler ve Yönlendirmeler</div>
-            <div style={{ fontSize: 11.5, color: "#222", lineHeight: 1.7, whiteSpace: "pre-wrap" }}>{oneriler}</div>
+            <AiMetin metin={oneriler} style={{ fontSize: 11.5, color: "#222", lineHeight: 1.7 }} />
           </div>
         )}
 
@@ -44558,7 +44610,7 @@ Resmi dil kullan, Markdown kullanma.`}]
           <div id="meb-rapor-icerik" style={{background:CARD,border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)",borderRadius:12,padding:16,marginBottom:10}}>
             <div style={{fontSize:14,fontWeight:800,color:TEXT,marginBottom:4}}>PDR Faaliyet Raporu</div>
             <div style={{fontSize:11,color:MUTED,marginBottom:12}}>{donem} {yilEtiket} · {new Date().toLocaleDateString("tr-TR")}</div>
-            <div style={{fontSize:13,color:TEXT,lineHeight:1.8,whiteSpace:"pre-wrap"}}>{aiRapor}</div>
+            <AiMetin metin={aiRapor} style={{fontSize:13,color:TEXT,lineHeight:1.8}} />
           </div>
           <button onClick={()=>raporIndir("meb-rapor-icerik","MEB_PDR_Raporu_"+donem.replace(" ","_")+"_"+yil)} style={{width:"100%",padding:"10px",background:BLUE,color:"#fff",border:"none",borderRadius:10,fontSize:13,fontWeight:700,cursor:"pointer"}}>
             📄 Raporu İndir
@@ -46119,7 +46171,7 @@ function AsistanNotlariSekmesi({ ogrenci, sinif, numara, asistanNotlari, setAsis
               <div style={{ fontSize: 11, color: MUTED }}>{n.tarih}{n.saat ? " " + n.saat : ""}</div>
             </div>
             {n.soru && <div style={{ fontSize: 11.5, color: MUTED, marginTop: 4, fontStyle: "italic" }}>Sorun: "{ksAsistanKisalt(n.soru, 160)}"</div>}
-            <div style={{ fontSize: 13, color: TEXT, whiteSpace: "pre-wrap", lineHeight: 1.6, marginTop: 8, wordBreak: "break-word" }}>{uzun && !acik[n.id] ? n.metin.slice(0, 700) + "…" : n.metin}</div>
+            <AiMetin metin={uzun && !acik[n.id] ? n.metin.slice(0, 700) + "…" : n.metin} style={{ fontSize: 13, color: TEXT, lineHeight: 1.65, marginTop: 8 }} />
             {uzun && <button onClick={() => setAcik(a => ({ ...a, [n.id]: !a[n.id] }))} style={{ background: "none", border: "none", color: ACCENT, fontSize: 12, fontWeight: 700, cursor: "pointer", padding: "4px 0" }}>{acik[n.id] ? "Daha az göster" : "Tamamını göster"}</button>}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 8, paddingTop: 8, borderTop: `1px solid ${BORDER}` }}>
               <button onClick={() => { try { navigator.clipboard.writeText(n.metin); if (typeof pdrAiBildir === "function") pdrAiBildir("📋 Kopyalandı"); } catch (e) {} }} style={{ padding: "5px 10px", borderRadius: 8, border: `1px solid ${BORDER}`, background: "#fff", color: TEXT, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>📋 Kopyala</button>
@@ -46771,7 +46823,7 @@ function AsistanEkrani({
                 <button onClick={() => ootBelgeAc(pdrInfografikHtml(a.infografik), "infografik")} style={{ padding: "7px 12px", borderRadius: 8, border: "none", background: "#127C56", color: "#fff", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>Aç / Yazdır</button>
               </div>
             ))}
-            <div style={{ fontSize: 13, color: m.hata ? "#B42318" : TEXT, whiteSpace: "pre-wrap", lineHeight: 1.55, wordBreak: "break-word" }}>{m.hata ? "⚠ " : ""}{temizMetin(m.metin)}</div>
+            {m.hata ? <div style={{ fontSize: 13, color: "#B42318", whiteSpace: "pre-wrap", lineHeight: 1.55, wordBreak: "break-word" }}>⚠ {temizMetin(m.metin)}</div> : <AiMetin metin={m.metin} style={{ fontSize: 13, color: TEXT, lineHeight: 1.6 }} />}
             <PdrSupervizyonKutusu liste={m.supervizyon} />
             {m.excel && m.excel.tur && (
               <div data-testid="excel-kart" style={{ marginTop: 8, background: "#F2FAF6", border: "1px solid #CFE7DB", borderRadius: 10, padding: "10px 12px", fontSize: 12, color: TEXT }}>
@@ -47477,7 +47529,7 @@ Bu soruyu tüm verileri ve Dr. Ayşe Kara'nın değerlendirmelerini göz önünd
                       {k.tip === "asistan" ? "🤖" : "❓"} {k.soru}
                     </div>
                   )}
-                  <div style={{fontSize:13,color:TEXT,lineHeight:1.8,whiteSpace:"pre-wrap"}}>{k.cevap}</div>
+                  <AiMetin metin={k.cevap} style={{fontSize:13,color:TEXT,lineHeight:1.8}} />
                   {/* Prof'un sorularına cevap ver */}
                   {(k.cevap.includes("DAHA İYİ ANLAYABİLMEK İÇİN") || k.cevap.includes("TAKİP SORULARIM")) && (
                     <ProfCevapAlani
@@ -52538,7 +52590,7 @@ function DenemeTabip({ denemeler, setDenemeler, kayitliListesi, aktifOgrenci, se
                   {pdrSozlukOku(denemeAnaliz, seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara) && (
                     <div style={{ background: "#EEF2FF", border: `1px solid #c7ccf5`, borderRadius: 10, padding: 12 }}>
                       <div style={{ fontSize: 11, fontWeight: 700, color: BLUE, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 8 }}>{/Kapalı Sistem/.test(pdrSozlukOku(denemeAnaliz, seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara) || "") ? "🔒 Kapalı Sistem Deneme Analizi" : "✦ AI LGS Hazırlık Analizi"}</div>
-                      <div style={{ fontSize: 13, color: TEXT, lineHeight: 1.8, whiteSpace: "pre-wrap" }}>{pdrSozlukOku(denemeAnaliz, seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara)}</div>
+                      <AiMetin metin={pdrSozlukOku(denemeAnaliz, seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara)} style={{ fontSize: 13, color: TEXT, lineHeight: 1.8 }} />
                     </div>
                   )}
                   <button onClick={() => {
@@ -55004,7 +55056,7 @@ function ProfilMerkez({
                     </div>
                   )}
                   {mevcutP2.d2.yorum && <div style={{fontSize:12,color:MUTED,marginBottom:8}}>📝 {mevcutP2.d2.yorum}</div>}
-                  {mevcutP2.d2_analiz && <div style={{fontSize:12,color:TEXT,background:"#EDE9FF",borderRadius:8,padding:10,lineHeight:1.7,whiteSpace:"pre-wrap"}}>{mevcutP2.d2_analiz}</div>}
+                  {mevcutP2.d2_analiz && <AiMetin metin={mevcutP2.d2_analiz} style={{fontSize:12,color:TEXT,background:"#EDE9FF",borderRadius:8,padding:10,lineHeight:1.7}} />}
                 </div>
               )}
 

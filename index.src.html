@@ -43613,6 +43613,318 @@ function hataHaritasiHesapla(kayitlar, dersFiltre) {
   const oncelik = (grup && sira.find(([t]) => HATA_HARITA_GRUP[t] === grup)) || sira[0] || null;
   return { oncelik: oncelik ? oncelik[0] : null, denemeSay: isaretli.length, toplam, yanlis, sira, aliskanlik: Math.round(100 * pay(top, "aliskanlik")), bilgi: Math.round(100 * pay(top, "bilgi")), zaman: Math.round(100 * pay(top, "zaman")), gidisat };
 }
+// ===== SINAV ZİHNİ BAŞLANGIÇ =====
+// Öğrencinin denemedeki düşünme sürecini üç katmanda inceler:
+// 1) Soru Otopsisi: danışman öğrenciyle yanlış/boş (ve emin olmadan doğru) soruları tek tek konuşur:
+//    ne anladı, düşünme zincirinin hangi halkasında koptu, ne kadar emindi, ne hissetti.
+// 2) Sınav sırasındaki düşünce hataları (BDT): öğrencinin işaretlediği kısa liste.
+// 3) Otomatik desenler: Geçmiş LGS → Çözdür'de girilen denemelerden soru bilgisine göre (AI yok).
+// Sonuç: düşünme zinciri grafiği, emin olma–doğruluk tablosu, desen kartları ve yerel değerlendirme.
+const SZ_ZINCIR = [
+  ["okuma", "Okuma / anlama", "Soruyu ya da metni yanlış anladı"],
+  ["istenen", "İsteneni bulma", "Soru kökünü / isteneni kaçırdı"],
+  ["bilgi", "Bilgi", "Gerekli bilgiyi bilmiyordu"],
+  ["yontem", "Yol seçme", "Hangi yolu kullanacağını bulamadı"],
+  ["islem", "Uygulama", "Yolu bildi, uygularken hata yaptı"],
+  ["kontrol", "Şık / kontrol", "Doğru buldu ama şıkta yanıldı ya da kontrol etmedi"],
+  ["zaman", "Zaman", "Süre yetmedi ya da acele etti"],
+];
+const SZ_ZINCIR_ONERI = {
+  okuma: "Uzun metinlerde önce soruyu oku, sonra metni amaçla oku; her paragrafın yanına 2–3 kelimelik not al. (LGS kitapçığı s.9)",
+  istenen: "Soru kökünü daire içine al, olumsuz ifadelerin altını çiz; cevabı işaretlemeden önce kökü bir kez daha oku. (s.9)",
+  bilgi: "Bilgi eksiği olan konular için kendini test etme ve aralıklı tekrar: boş sayfa, soru kartı, 1-3-7 gün tekrarı. (s.5)",
+  yontem: "Çözümlü örnekten öğrenme ve karışık soru çözme: 'Bu hangi konunun sorusu, hangi yolu kullanmalıyım?' kararını çalıştır. (s.6)",
+  islem: "İşlemleri düzenli ve alt alta yaz, ara sonuçları kontrol et; işlem hatalarını hata defterine kaydet. (s.8)",
+  kontrol: "Seçenek eleme: kesin yanlışları çiz, kalanları kökle karşılaştır; optiği her sayfa sonunda kodla. (s.9)",
+  zaman: "Turlama tekniği: takıldığın soruyu işaretle ve geç; ortalama sürenin iki katını aşma. (s.9)",
+};
+const SZ_HIS = ["Sakin", "Gergin", "Panik", "İsteksiz", "Aceleci"];
+const SZ_ANLAMA = ["Doğru anladı", "Kısmen anladı", "Yanlış anladı"];
+const SZ_DUSUNCE = [
+  ["birakma", "Zor soru gelince 'yapamam' deyip bıraktım", "Erken pes etme", "Zor soru herkes için zordur; işaretleyip geçmek pes etmek değil, strateji."],
+  ["takilma", "Bir soruda takılıp kaldım, geçemedim", "Mükemmeliyetçilik", "Her soruyu çözmek zorunda değilim; kolayları toplamak daha çok net getirir."],
+  ["felaket", "'Netim düşecek' diye panikledim", "Felaketleştirme", "Bir soru sınavın tamamı değil; bir sonraki soruya odaklanabilirim."],
+  ["karsilastirma", "'Herkes yapıyordur' diye düşündüm", "Karşılaştırma", "Başkalarının ne yaptığını bilemem; kendi sınavımı yönetirim."],
+  ["etiket", "'Ben zaten bu dersi yapamam' dedim", "Etiketleme", "Bazı konularda zorlanıyorum, bazılarını yapabiliyorum; hata haritam bunu gösteriyor."],
+  ["acele", "Bitirmek için acele ettim, kontrol etmedim", "Acelecilik", "Sakin okumak hız kaybı değil; yanlış okumanın bedeli daha büyük."],
+  ["degistirme", "Doğru cevabımı sonradan değiştirdim", "Kendine güvensizlik", "Güçlü bir nedenim yoksa ilk kararımı korurum."],
+  ["dikkat", "Aklım başka yerdeydi, odaklanamadım", "Dikkat dağınıklığı", "Dikkat kaydığında 4-4-6 nefesiyle soruya geri dönerim."],
+];
+async function loadSinavZihni() { try { const r = await window.storage.get("pdr-sinav-zihni"); return r ? JSON.parse(r.value) : {}; } catch { return {}; } }
+async function saveSinavZihni(d) { try { await window.storage.set("pdr-sinav-zihni", JSON.stringify(d)); } catch (e) { console.warn(e); } }
+
+// Çözdür kaydından desenler: soru sırası, zorluk ve soru özelliklerine göre
+function szDesen(kayit) {
+  if (!kayit || !kayit.kitapcik) return null;
+  const qs = lgsSorular().filter(q => q.kitapcik === kayit.kitapcik);
+  if (!qs.length) return null;
+  const durum = (q) => ((kayit.isaret || {})[q.ders] || {})[q.no] || "d";
+  const ders = {}; let yanlis = 0, bos = 0;
+  const sayac = () => [0, 0];
+  const t = { olumsuz: sayac(), diger: sayac(), gorsel: sayac(), gorselsiz: sayac(), uzun: sayac(), kisa: sayac(), kolay: sayac(), zor: sayac(), celdirici: sayac() };
+  const ekle = (x, hata) => { x[1]++; if (hata) x[0]++; };
+  qs.forEach(q => {
+    const d = durum(q), hata = d !== "d";
+    if (d === "y") yanlis++; if (d === "b") bos++;
+    (ders[q.ders] = ders[q.ders] || []).push({ no: q.no, d });
+    ekle(q.olumsuz ? t.olumsuz : t.diger, hata); ekle(q.gorsel ? t.gorsel : t.gorselsiz, hata); ekle(q.uzun ? t.uzun : t.kisa, hata);
+    if (q.zorluk <= 1) ekle(t.kolay, hata); if (q.zorluk >= 3) ekle(t.zor, hata);
+    if (q.celDuzey >= 2) ekle(t.celdirici, d === "y");
+  });
+  const dersler = Object.entries(ders).map(([ad, l]) => {
+    l.sort((a, b) => a.no - b.no);
+    const n = l.length, c = Math.max(1, Math.ceil(n / 4));
+    const ceyrek = [0, 1, 2, 3].map(i => { const p = l.slice(i * c, (i + 1) * c); return p.length ? Math.round(100 * p.filter(x => x.d !== "d").length / p.length) : 0; });
+    let kume = 0, cur = 0, kumeBas = null, bas = null;
+    l.forEach(x => { if (x.d !== "d") { if (!cur) bas = x.no; cur++; if (cur > kume) { kume = cur; kumeBas = bas; } } else cur = 0; });
+    return { ad, n, ceyrek, kume, kumeBas, hata: l.filter(x => x.d !== "d").length };
+  });
+  return { kitapcik: kayit.kitapcik, tarih: kayit.tarih, ad: lgsKitapcikAd(kayit.kitapcik), dersler, yanlis, bos, t };
+}
+
+function szAnaliz(oturumlar, desenler) {
+  const sorular = oturumlar.flatMap(o => o.sorular || []);
+  const kopma = Object.fromEntries(SZ_ZINCIR.map(([k]) => [k, 0]));
+  const his = Object.fromEntries(SZ_HIS.map(h => [h, 0]));
+  const anlama = Object.fromEntries(SZ_ANLAMA.map(h => [h, 0]));
+  const M = { eminYanlis: 0, eminDogru: 0, eminDegilYanlis: 0, eminDegilDogru: 0 };
+  let ikiSik = 0, tahmin = 0;
+  sorular.forEach(s => {
+    if (s.kopma && kopma[s.kopma] != null && s.sonuc !== "d") kopma[s.kopma]++;
+    if (s.his && his[s.his] != null) his[s.his]++;
+    if (s.anlama && anlama[s.anlama] != null) anlama[s.anlama]++;
+    if (s.guven) { const emin = +s.guven >= 4, dogru = s.sonuc === "d"; M[emin ? (dogru ? "eminDogru" : "eminYanlis") : (dogru ? "eminDegilDogru" : "eminDegilYanlis")]++; }
+    if (s.ikiSik) ikiSik++; if (s.tahmin) tahmin++;
+  });
+  const dus = Object.fromEntries(SZ_DUSUNCE.map(([k]) => [k, 0]));
+  oturumlar.forEach(o => (o.dusunceler || []).forEach(k => { if (dus[k] != null) dus[k]++; }));
+  const hataliSay = sorular.filter(s => s.sonuc !== "d").length;
+  const kopmaSira = Object.entries(kopma).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  const dusSira = Object.entries(dus).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  // Değerlendirme
+  const B = [], O = [];
+  const ad = (k) => (SZ_ZINCIR.find(z => z[0] === k) || [k, k])[1];
+  if (kopmaSira.length) {
+    const [k, n] = kopmaSira[0];
+    B.push(`Düşünme en çok **${ad(k)}** halkasında kopuyor (${n}/${hataliSay} hatalı soru).` + (kopmaSira[1] ? ` İkinci sırada **${ad(kopmaSira[1][0])}** (${kopmaSira[1][1]}).` : ""));
+    O.push(SZ_ZINCIR_ONERI[k]); if (kopmaSira[1] && kopmaSira[1][1] >= 2) O.push(SZ_ZINCIR_ONERI[kopmaSira[1][0]]);
+    const bilgiDisi = hataliSay - (kopma.bilgi || 0);
+    if (hataliSay >= 3 && bilgiDisi / hataliSay >= 0.6) B.push(`Hatalı soruların çoğu (%${Math.round(100 * bilgiDisi / hataliSay)}) bilgi eksiğinden değil; öğrenci çoğu soruyu **biliyor ama sınav anında kaybediyor**. Konu tekrarından çok soru çözme alışkanlığı üzerinde çalışmak daha çok net getirir.`);
+  }
+  if (M.eminYanlis >= 1) { B.push(`Emin olduğu hâlde yanlış yaptığı **${M.eminYanlis}** soru var: bu bilgi eksiği değil, **yanlış öğrenilmiş bilgi (kavram yanılgısı)** işaretidir.`); O.push("Emin olup yanlış yapılan sorularda öğrencinin kullandığı kuralı kendi cümlesiyle anlatmasını iste; yanlış kuralı birlikte bulup doğrusunu karta yaz."); }
+  if (M.eminDegilDogru >= 1) { B.push(`Emin olmadan doğru yaptığı **${M.eminDegilDogru}** soru var: bilgi kırılgan, sınavda kaybolabilir.`); O.push("Emin olmadan doğru yapılan konuları tekrar takvimine al (1-3-7 gün), kendini test ederek pekiştir."); }
+  if (ikiSik >= 2) B.push(`${ikiSik} soruda iki şık arasında kalmış: seçenekleri ayırt etme ve kökle karşılaştırma becerisi geliştirilmeli.`);
+  if (tahmin >= 2) B.push(`${tahmin} soruda tahminle işaretlemiş; eleme yapmadan tahmin net kaybettirir.`);
+  if (anlama["Yanlış anladı"] + anlama["Kısmen anladı"] >= 2) B.push(`${anlama["Yanlış anladı"] + anlama["Kısmen anladı"]} soruda soruyu tam anlamamış: okuma-anlama ve soru kökü çalışması öncelikli.`);
+  const gergin = his.Gergin + his.Panik, hisTop = Object.values(his).reduce((a, b) => a + b, 0);
+  if (hisTop >= 2 && gergin / hisTop >= 0.5) { B.push(`Soruların yarısından fazlasında **gergin ya da panik** hissetmiş: duygusal yük düşünmeyi bozuyor olabilir.`); O.push("Sınav içi nefes (4-4-6) ve düşünce tablosu çalışması; kaygı yoğunsa Sınav Kaygısı kitapçığına geç."); }
+  if (dusSira.length) {
+    const ilk = dusSira.slice(0, 2).map(([k]) => SZ_DUSUNCE.find(d => d[0] === k));
+    B.push(`Sınav sırasındaki baskın düşünce kalıbı: **${ilk.map(d => d[2]).join(", ")}**.`);
+    ilk.forEach(d => O.push(`"${d[1]}" yerine: ${d[3]}`));
+  }
+  // Desenler
+  const D = [];
+  (desenler || []).forEach(ds => {
+    ds.dersler.forEach(x => {
+      const [a, b, c, d] = x.ceyrek, ilk = (a + b + c) / 3;
+      if (x.n >= 8 && d - ilk >= 20 && d >= 40) D.push({ tur: "zaman", metin: `${ds.ad} · ${x.ad}: son çeyrekte hata %${d} (önceki bölümlerde ort. %${Math.round(ilk)}) → **zaman ya da yorgunluk**.` });
+      if (x.kume >= 3) D.push({ tur: "kume", metin: `${ds.ad} · ${x.ad}: ${x.kumeBas}. sorudan başlayarak arka arkaya ${x.kume} hata → bir sorudan sonra **bloke olma / moral düşüşü** olabilir.` });
+    });
+    const o = (x) => x[1] ? Math.round(100 * x[0] / x[1]) : null;
+    if (ds.t.kolay[1] >= 4 && o(ds.t.kolay) >= 30) D.push({ tur: "dikkat", metin: `${ds.ad}: kolay sorularda hata %${o(ds.t.kolay)} → **dikkat / acele** sinyali.` });
+    if (ds.t.zor[1] >= 4 && o(ds.t.zor) <= 50) D.push({ tur: "guc", metin: `${ds.ad}: zor sorularda doğru oranı %${100 - o(ds.t.zor)} → **gizli potansiyel**.` });
+    [["olumsuz", "diger", "olumsuz köklü (değildir, yoktur…)"], ["gorsel", "gorselsiz", "görselli / tablolu"], ["uzun", "kisa", "uzun metinli"]].forEach(([a, b, adi]) => {
+      const x = o(ds.t[a]), y = o(ds.t[b]);
+      if (ds.t[a][1] >= 3 && x != null && y != null && x - y >= 20) D.push({ tur: "okuma", metin: `${ds.ad}: ${adi} sorularda hata %${x}, diğerlerinde %${y} → bu soru tipinde **okuma tarzı** sorun yaratıyor.` });
+    });
+    if (ds.t.celdirici[1] >= 4 && o(ds.t.celdirici) >= 40) D.push({ tur: "celdirici", metin: `${ds.ad}: güçlü çeldiricili sorularda yanlış şık oranı %${o(ds.t.celdirici)} → **çeldiriciye düşme**.` });
+    const top = ds.yanlis + ds.bos;
+    if (top >= 6) { const bo = ds.bos / top; if (bo >= 0.6) D.push({ tur: "tarz", metin: `${ds.ad}: hataların çoğu (%${Math.round(bo * 100)}) boş → **kaçınan tarz**; eleyebildiği sorularda işaretlemeye cesaretlendir.` }); else if (bo <= 0.1 && ds.yanlis >= 8) D.push({ tur: "tarz", metin: `${ds.ad}: neredeyse hiç boş yok, ${ds.yanlis} yanlış → **her soruyu işaretleyen tarz**; eleme yapmadan işaretlemek net kaybettiriyor.` }); }
+  });
+  if (D.some(d => d.tur === "zaman")) O.push(SZ_ZINCIR_ONERI.zaman);
+  if (D.some(d => d.tur === "okuma")) O.push(SZ_ZINCIR_ONERI.istenen);
+  return { sorular, hataliSay, kopma, kopmaSira, his, anlama, M, ikiSik, tahmin, dus, dusSira, bulgular: B, desenler: D, oneriler: [...new Set(O)].slice(0, 7) };
+}
+
+function SzCubuk({ satirlar, renk }) {
+  const mx = Math.max(1, ...satirlar.map(s => s[1]));
+  return <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>{satirlar.map(([ad, n, ipucu]) => (
+    <div key={ad} title={ipucu || ""} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5 }}>
+      <span style={{ width: 118, flex: "none", color: TEXT }}>{ad}</span>
+      <div style={{ flex: 1, background: "#F1F1EE", borderRadius: 4, height: 13 }}><div style={{ width: `${100 * n / mx}%`, background: renk, height: "100%", borderRadius: 4, minWidth: n ? 4 : 0 }} /></div>
+      <b style={{ width: 20, textAlign: "right", color: n ? TEXT : MUTED }}>{n}</b>
+    </div>))}</div>;
+}
+function SzZincir({ kopma }) {
+  const mx = Math.max(1, ...Object.values(kopma));
+  return <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 3 }}>{SZ_ZINCIR.map(([k, ad], i) => {
+    const n = kopma[k] || 0, oran = n / mx, en = n && n === mx;
+    return <React.Fragment key={k}>
+      {i > 0 && i < 6 && <span style={{ color: MUTED, fontSize: 12 }}>→</span>}
+      {i === 6 && <span style={{ width: 8 }} />}
+      <div title={SZ_ZINCIR[i][2]} style={{ padding: "5px 7px", borderRadius: 9, border: `2px solid ${en ? "#C0392B" : n ? "#E9A23B" : BORDER}`, background: n ? `rgba(192,57,43,${0.08 + 0.32 * oran})` : CARD, textAlign: "center", minWidth: 60 }}>
+        <div style={{ fontSize: 10.5, fontWeight: 700, color: TEXT, lineHeight: 1.2 }}>{ad}</div>
+        <div style={{ fontSize: 15, fontWeight: 900, color: en ? "#C0392B" : n ? "#B45309" : MUTED }}>{n}</div>
+      </div>
+    </React.Fragment>;
+  })}</div>;
+}
+function SzMatris({ M }) {
+  const hucre = (baslik, n, renk, alt) => <div style={{ background: renk, borderRadius: 9, padding: "7px 8px", textAlign: "center" }}><div style={{ fontSize: 19, fontWeight: 900, color: TEXT }}>{n}</div><div style={{ fontSize: 10.5, fontWeight: 800, color: TEXT }}>{baslik}</div><div style={{ fontSize: 9.5, color: MUTED }}>{alt}</div></div>;
+  return <div style={{ display: "grid", gridTemplateColumns: "auto 1fr 1fr", gap: 5, alignItems: "center", fontSize: 10.5 }}>
+    <span /><b style={{ textAlign: "center", color: MUTED }}>Doğru</b><b style={{ textAlign: "center", color: MUTED }}>Yanlış / boş</b>
+    <b style={{ color: MUTED, writingMode: "horizontal-tb" }}>Emindi</b>
+    {hucre("Sağlam bilgi", M.eminDogru, "#E7F6EE", "korunmalı")}
+    {hucre("Kavram yanılgısı", M.eminYanlis, "#FBE3DF", "yanlış öğrenilmiş")}
+    <b style={{ color: MUTED }}>Emin değildi</b>
+    {hucre("Kırılgan bilgi", M.eminDegilDogru, "#FEF6DC", "tekrar ister")}
+    {hucre("Bilgi eksiği", M.eminDegilYanlis, "#EEF0F3", "öğrenilmeli")}
+  </div>;
+}
+function SzCeyrek({ ds }) {
+  return <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>{ds.dersler.map(x => (
+    <div key={x.ad} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11 }}>
+      <span style={{ width: 92, flex: "none" }}>{x.ad}</span>
+      <div style={{ display: "flex", gap: 2, alignItems: "flex-end", height: 24 }}>{x.ceyrek.map((v, i) => <div key={i} title={`${i + 1}. çeyrek: %${v} hata`} style={{ width: 16, height: Math.max(2, v * 0.24), background: i === 3 && v >= 40 ? "#C0392B" : "#E9A23B", borderRadius: 2 }} />)}</div>
+      <span style={{ color: MUTED }}>{x.hata}/{x.n} hata{x.kume >= 3 ? ` · ${x.kume}'li hata kümesi` : ""}</span>
+    </div>))}<div style={{ fontSize: 9.5, color: MUTED }}>Çubuklar: dersin soruları dört parçaya bölündüğünde her parçadaki hata oranı (soldan sağa sınav ilerleyişi).</div></div>;
+}
+function szKalin(t) { return String(t).split(/\*\*/).map((p, i) => i % 2 ? <b key={i}>{p}</b> : p); }
+
+function SinavZihniPaneli({ seciliAd, seciliSinif, seciliNumara, sinavZihni, sinavZihniKaydet }) {
+  const [acik, setAcik] = useState(false);
+  const [form, setForm] = useState(null);
+  const [cozdur, setCozdur] = useState([]);
+  const [kapsam, setKapsam] = useState("hepsi");
+  useEffect(() => { lgsDenemeOku().then(v => setCozdur((v && v[pdrOgrAnahtar(seciliAd, seciliSinif, seciliNumara)]) || [])); }, [seciliAd, seciliSinif, seciliNumara, acik]);
+  const oturumlar = (seciliAd && pdrSozlukOku(sinavZihni || {}, seciliAd, seciliSinif, seciliNumara)) || [];
+  const secOturum = kapsam === "hepsi" ? oturumlar : oturumlar.filter(o => o.id === kapsam);
+  const desenler = useMemo(() => cozdur.slice(-3).map(szDesen).filter(Boolean), [cozdur]);
+  const A = useMemo(() => szAnaliz(secOturum, kapsam === "hepsi" ? desenler : desenler.filter(d => secOturum.some(o => o.kitapcik === d.kitapcik && o.cozdurTarih === d.tarih))), [secOturum, desenler, kapsam]);
+  if (!seciliAd) return null;
+  const kaydetListe = async (l) => sinavZihniKaydet(pdrSozlukYaz(sinavZihni || {}, seciliAd, seciliSinif, l, seciliNumara));
+  const yeni = () => setForm({ id: "sz_" + Date.now().toString(36), tarih: today(), deneme: "", kitapcik: "", cozdurTarih: "", sorular: [], dusunceler: [], not: "" });
+  const cozSec = (i) => {
+    const k = cozdur[i]; if (!k) { setForm(f => ({ ...f, kitapcik: "", cozdurTarih: "" })); return; }
+    const qs = lgsSorular().filter(q => q.kitapcik === k.kitapcik);
+    const hatali = qs.filter(q => ((k.isaret || {})[q.ders] || {})[q.no]).slice(0, 12).map(q => ({ id: q.ders + q.no, ders: q.ders, no: q.no, sonuc: k.isaret[q.ders][q.no], ipucu: [q.konu, q.olumsuz && "olumsuz kök", q.gorsel && "görselli", q.uzun && "uzun metin"].filter(Boolean).join(" · ") }));
+    setForm(f => ({ ...f, deneme: lgsKitapcikAd(k.kitapcik) + " (" + k.tarih + ")", kitapcik: k.kitapcik, cozdurTarih: k.tarih, sorular: hatali }));
+  };
+  const soruGuncelle = (i, alan, v) => setForm(f => ({ ...f, sorular: f.sorular.map((s, j) => j === i ? { ...s, [alan]: s[alan] === v ? "" : v } : s) }));
+  const formKaydet = async () => {
+    const temiz = { ...form, sorular: form.sorular.filter(s => s.ders && s.no) };
+    if (!temiz.sorular.length && !temiz.dusunceler.length) { alert("En az bir soru ya da düşünce işaretleyin."); return; }
+    const l = oturumlar.some(o => o.id === temiz.id) ? oturumlar.map(o => o.id === temiz.id ? temiz : o) : [...oturumlar, temiz];
+    await kaydetListe(l); setForm(null); setKapsam("hepsi");
+  };
+  const oturumSil = async (id) => { if (!pdrSilOnay("Bu soru otopsisi")) return; await kaydetListe(oturumlar.filter(o => o.id !== id)); if (kapsam === id) setKapsam("hepsi"); };
+  const cip = (aktif, renk) => ({ padding: "3px 8px", borderRadius: 12, border: `1.5px solid ${aktif ? renk || ACCENT : BORDER}`, background: aktif ? (renk ? renk + "22" : ACCENT_LIGHT) : CARD, color: aktif ? renk || ACCENT : MUTED, fontSize: 11, fontWeight: 700, cursor: "pointer" });
+  const kart = { background: CARD, border: `1px solid ${BORDER}`, borderRadius: 10, padding: "9px 11px", marginBottom: 8 };
+  const baslik = (t) => <div style={{ fontSize: 11.5, fontWeight: 800, color: "#5B3FA0", marginBottom: 6, textTransform: "uppercase", letterSpacing: .3 }}>{t}</div>;
+  const dersler = ["Türkçe", "Matematik", "Fen Bilimleri", "İnkılap Tarihi", "Din Kültürü", "İngilizce"];
+  const veriVar = A.sorular.length || A.dusSira.length || A.desenler.length;
+  const raporId = "sz-rapor";
+  return (
+    <div data-testid="sinav-zihni" style={{ background: "#F6F3FF", border: "1px solid #D9CCF0", borderRadius: 12, padding: "10px 12px", marginTop: 16 }}>
+      <div onClick={() => setAcik(a => !a)} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }}>
+        <div style={{ fontSize: 14, fontWeight: 900, color: "#5B3FA0" }}>🧠 Sınav Zihni · Soru Otopsisi</div>
+        <span style={{ fontSize: 11, color: MUTED }}>{oturumlar.length ? `${oturumlar.length} otopsi` : ""} {acik ? "▲" : "▼"}</span>
+      </div>
+      {acik && (<div style={{ marginTop: 8 }}>
+        <div style={{ fontSize: 11, color: MUTED, lineHeight: 1.5, marginBottom: 8 }}>Öğrenciyle yanlış ve boş bıraktığı (istersen emin olmadan doğru yaptığı) soruları tek tek konuş: ne anladı, nerede koptu, ne kadar emindi, ne hissetti. Geçmiş LGS → Çözdür'de girilen denemelerden desenler kendiliğinden çıkar. AI kullanılmaz.</div>
+        {!form && <button data-testid="sz-yeni" onClick={yeni} style={{ width: "100%", padding: 9, borderRadius: 9, border: "none", background: "#6D5BD0", color: "#fff", fontSize: 12.5, fontWeight: 800, cursor: "pointer", marginBottom: 8 }}>+ Yeni soru otopsisi</button>}
+
+        {form && (<div style={{ ...kart, border: "1.5px solid #6D5BD0" }}>
+          {baslik("1 · Deneme")}
+          {cozdur.length > 0 && <select value={cozdur.findIndex(k => k.kitapcik === form.kitapcik && k.tarih === form.cozdurTarih)} onChange={e => cozSec(+e.target.value)} style={{ width: "100%", padding: 7, borderRadius: 8, border: `1px solid ${BORDER}`, fontSize: 12, marginBottom: 6 }}>
+            <option value={-1}>Çözdür denemesi seç (yanlışlar kendiliğinden gelir)…</option>
+            {cozdur.map((k, i) => <option key={i} value={i}>{lgsKitapcikAd(k.kitapcik)} · {k.tarih}</option>)}
+          </select>}
+          <input value={form.deneme} onChange={e => setForm(f => ({ ...f, deneme: e.target.value }))} placeholder="Deneme adı (ör. 3. Ortak Deneme)" style={{ width: "100%", padding: 7, borderRadius: 8, border: `1px solid ${BORDER}`, fontSize: 12, boxSizing: "border-box", marginBottom: 8 }} />
+          {baslik("2 · Sorular")}
+          {form.sorular.map((s, i) => (
+            <div key={s.id || i} data-testid="sz-soru" style={{ background: "#FBFAFF", border: `1px solid ${BORDER}`, borderRadius: 9, padding: "7px 8px", marginBottom: 6 }}>
+              <div style={{ display: "flex", gap: 5, alignItems: "center", flexWrap: "wrap", marginBottom: 5 }}>
+                <select value={s.ders || ""} onChange={e => setForm(f => ({ ...f, sorular: f.sorular.map((x, j) => j === i ? { ...x, ders: e.target.value } : x) }))} style={{ padding: 5, borderRadius: 7, border: `1px solid ${BORDER}`, fontSize: 11.5 }}><option value="">Ders</option>{dersler.map(d => <option key={d}>{d}</option>)}</select>
+                <input value={s.no || ""} onChange={e => setForm(f => ({ ...f, sorular: f.sorular.map((x, j) => j === i ? { ...x, no: e.target.value.replace(/\D/g, "").slice(0, 2) } : x) }))} placeholder="Soru" inputMode="numeric" style={{ width: 46, padding: 5, borderRadius: 7, border: `1px solid ${BORDER}`, fontSize: 11.5 }} />
+                {[["y", "Yanlış"], ["b", "Boş"], ["d", "Doğru"]].map(([k, a]) => <button key={k} onClick={() => setForm(f => ({ ...f, sorular: f.sorular.map((x, j) => j === i ? { ...x, sonuc: k } : x) }))} style={cip(s.sonuc === k, k === "d" ? "#1A8C5B" : "#C0392B")}>{a}</button>)}
+                <button onClick={() => setForm(f => ({ ...f, sorular: f.sorular.filter((_, j) => j !== i) }))} style={{ marginLeft: "auto", background: "none", border: "none", color: "#C0392B", cursor: "pointer" }}>✕</button>
+              </div>
+              {s.ipucu && <div style={{ fontSize: 10.5, color: MUTED, marginBottom: 4 }}>{s.ipucu}</div>}
+              <div style={{ fontSize: 10.5, color: MUTED, fontWeight: 700 }}>Soruyu anladı mı?</div>
+              <div style={{ display: "flex", gap: 4, flexWrap: "wrap", margin: "2px 0 5px" }}>{SZ_ANLAMA.map(a => <button key={a} onClick={() => soruGuncelle(i, "anlama", a)} style={cip(s.anlama === a)}>{a}</button>)}</div>
+              {s.sonuc !== "d" && <><div style={{ fontSize: 10.5, color: MUTED, fontWeight: 700 }}>Nerede koptu?</div>
+              <div style={{ display: "flex", gap: 4, flexWrap: "wrap", margin: "2px 0 5px" }}>{SZ_ZINCIR.map(([k, a, ip]) => <button key={k} title={ip} onClick={() => soruGuncelle(i, "kopma", k)} style={cip(s.kopma === k, "#C0392B")}>{a}</button>)}</div></>}
+              <div style={{ fontSize: 10.5, color: MUTED, fontWeight: 700 }}>Ne kadar emindi? <span style={{ fontWeight: 400 }}>(1 hiç · 5 çok)</span></div>
+              <div style={{ display: "flex", gap: 4, margin: "2px 0 5px" }}>{[1, 2, 3, 4, 5].map(n => <button key={n} onClick={() => soruGuncelle(i, "guven", n)} style={{ ...cip(s.guven === n, "#5B3FA0"), width: 30 }}>{n}</button>)}</div>
+              <div style={{ fontSize: 10.5, color: MUTED, fontWeight: 700 }}>O an ne hissetti?</div>
+              <div style={{ display: "flex", gap: 4, flexWrap: "wrap", margin: "2px 0 5px" }}>
+                {SZ_HIS.map(h => <button key={h} onClick={() => soruGuncelle(i, "his", h)} style={cip(s.his === h, "#B45309")}>{h}</button>)}
+                <button onClick={() => soruGuncelle(i, "ikiSik", true)} style={cip(!!s.ikiSik)}>İki şık arasında kaldı</button>
+                <button onClick={() => soruGuncelle(i, "tahmin", true)} style={cip(!!s.tahmin)}>Tahminle işaretledi</button>
+              </div>
+              <input value={s.not || ""} onChange={e => setForm(f => ({ ...f, sorular: f.sorular.map((x, j) => j === i ? { ...x, not: e.target.value } : x) }))} placeholder="Öğrencinin kendi cümlesiyle (isteğe bağlı): 'Değildir'i görmedim…" style={{ width: "100%", padding: 6, borderRadius: 7, border: `1px solid ${BORDER}`, fontSize: 11.5, boxSizing: "border-box" }} />
+            </div>))}
+          <button onClick={() => setForm(f => ({ ...f, sorular: [...f.sorular, { id: "s" + Date.now(), ders: "", no: "", sonuc: "y" }] }))} style={{ ...cip(false), marginBottom: 8 }}>+ Soru ekle</button>
+          {baslik("3 · Sınav sırasında aklından geçenler")}
+          <div style={{ display: "flex", flexDirection: "column", gap: 3, marginBottom: 8 }}>{SZ_DUSUNCE.map(([k, metin]) => {
+            const on = form.dusunceler.includes(k);
+            return <label key={k} style={{ display: "flex", gap: 6, alignItems: "flex-start", fontSize: 12, cursor: "pointer" }}><input type="checkbox" checked={on} onChange={() => setForm(f => ({ ...f, dusunceler: on ? f.dusunceler.filter(x => x !== k) : [...f.dusunceler, k] }))} /> {metin}</label>;
+          })}</div>
+          <textarea value={form.not} onChange={e => setForm(f => ({ ...f, not: e.target.value }))} rows={2} placeholder="Danışman notu (isteğe bağlı)" style={{ width: "100%", padding: 7, borderRadius: 8, border: `1px solid ${BORDER}`, fontSize: 12, boxSizing: "border-box", marginBottom: 8 }} />
+          <div style={{ display: "flex", gap: 6 }}>
+            <button data-testid="sz-kaydet" onClick={formKaydet} style={{ flex: 1, padding: 9, borderRadius: 9, border: "none", background: "#6D5BD0", color: "#fff", fontWeight: 800, cursor: "pointer" }}>💾 Kaydet</button>
+            <button onClick={() => setForm(null)} style={{ padding: "9px 14px", borderRadius: 9, border: `1px solid ${BORDER}`, background: CARD, cursor: "pointer" }}>Vazgeç</button>
+          </div>
+        </div>)}
+
+        {!form && oturumlar.length > 0 && (
+          <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 8, alignItems: "center" }}>
+            <button onClick={() => setKapsam("hepsi")} style={cip(kapsam === "hepsi", "#5B3FA0")}>Tüm otopsiler</button>
+            {oturumlar.map(o => <span key={o.id} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+              <button onClick={() => setKapsam(o.id)} style={cip(kapsam === o.id, "#5B3FA0")}>{o.tarih}{o.deneme ? " · " + o.deneme.slice(0, 22) : ""}</button>
+              <button title="Düzenle" onClick={() => setForm(JSON.parse(JSON.stringify(o)))} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 11 }}>✏️</button>
+              <button title="Sil" onClick={() => oturumSil(o.id)} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 11, color: "#C0392B" }}>🗑</button>
+            </span>)}
+          </div>
+        )}
+
+        {!form && (veriVar ? (<>
+          <div id={raporId}>
+            <div style={{ fontSize: 13, fontWeight: 900, color: "#5B3FA0", marginBottom: 6 }}>🧠 Sınav Zihni — {seciliAd}</div>
+            {A.bulgular.length + A.desenler.length > 0 && <div data-testid="sz-degerlendirme" style={{ ...kart, background: "#FFFDF5", border: "1px solid #F2D58A" }}>
+              {baslik("Değerlendirme")}
+              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, lineHeight: 1.6, textAlign: "justify", hyphens: "auto" }} lang="tr">{A.bulgular.map((b, i) => <li key={i}>{szKalin(b)}</li>)}{A.desenler.slice(0, 6).map((d, i) => <li key={"d" + i}>{szKalin(d.metin)}</li>)}</ul>
+              {A.oneriler.length > 0 && <><div style={{ fontSize: 11.5, fontWeight: 800, color: "#1A8C5B", margin: "8px 0 3px" }}>Ne yapılabilir?</div>
+                <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.55, textAlign: "justify", hyphens: "auto" }} lang="tr">{A.oneriler.map((o, i) => <li key={i}>{o}</li>)}</ol></>}
+            </div>}
+            {A.hataliSay > 0 && <div style={kart}>{baslik(`Düşünme zinciri — nerede koptu? (${A.hataliSay} hatalı soru)`)}<SzZincir kopma={A.kopma} /></div>}
+            {A.sorular.some(s => s.guven) && <div style={kart}>{baslik("Emin olma – doğruluk tablosu")}<SzMatris M={A.M} /></div>}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))", gap: 8 }}>
+              {Object.values(A.his).some(Boolean) && <div style={kart}>{baslik("Soru başındaki duygu")}<SzCubuk satirlar={SZ_HIS.map(h => [h, A.his[h]])} renk="#E9A23B" /></div>}
+              {A.dusSira.length > 0 && <div style={kart}>{baslik("Sınav içi düşünce kalıpları")}<SzCubuk satirlar={SZ_DUSUNCE.filter(([k]) => A.dus[k]).map(([k, m, ad]) => [ad, A.dus[k], m])} renk="#6D5BD0" /></div>}
+            </div>
+            {desenler.length > 0 && kapsam === "hepsi" && <div style={kart}>{baslik("Denemedeki desenler (Çözdür, son 3)")}{desenler.map(ds => <div key={ds.ad + ds.tarih} style={{ marginBottom: 8 }}><div style={{ fontSize: 11.5, fontWeight: 700, marginBottom: 3 }}>{ds.ad} · {ds.tarih} <span style={{ color: MUTED, fontWeight: 400 }}>({ds.yanlis} yanlış, {ds.bos} boş)</span></div><SzCeyrek ds={ds} /></div>)}</div>}
+            {A.sorular.length > 0 && <div style={{ ...kart, overflowX: "auto" }}>{baslik("Otopsi tablosu")}
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
+                <thead><tr style={{ background: "#EEE8FB" }}>{["Ders", "Soru", "Sonuç", "Anlama", "Koptuğu yer", "Emin", "Duygu", "Öğrencinin sözü"].map(h => <th key={h} style={{ textAlign: "left", padding: "4px 5px", whiteSpace: "nowrap" }}>{h}</th>)}</tr></thead>
+                <tbody>{A.sorular.map((s, i) => <tr key={i} style={{ borderTop: `1px solid ${BORDER}` }}>
+                  <td style={{ padding: "4px 5px" }}>{s.ders}</td><td style={{ padding: "4px 5px" }}>{s.no}</td>
+                  <td style={{ padding: "4px 5px", color: s.sonuc === "d" ? "#1A8C5B" : "#C0392B", fontWeight: 700 }}>{s.sonuc === "d" ? "Doğru" : s.sonuc === "b" ? "Boş" : "Yanlış"}</td>
+                  <td style={{ padding: "4px 5px" }}>{s.anlama || "—"}</td><td style={{ padding: "4px 5px" }}>{s.kopma ? (SZ_ZINCIR.find(z => z[0] === s.kopma) || [])[1] : "—"}</td>
+                  <td style={{ padding: "4px 5px" }}>{s.guven || "—"}</td><td style={{ padding: "4px 5px" }}>{[s.his, s.ikiSik && "iki şık", s.tahmin && "tahmin"].filter(Boolean).join(", ") || "—"}</td>
+                  <td style={{ padding: "4px 5px", fontStyle: s.not ? "italic" : "normal" }}>{s.not || ""}</td></tr>)}</tbody>
+              </table></div>}
+          </div>
+          <button onClick={() => raporIndir(raporId, "Sinav_Zihni_" + String(seciliAd).replace(/\s+/g, "_"))} style={{ width: "100%", padding: 8, borderRadius: 9, border: "1px solid #6D5BD0", background: CARD, color: "#5B3FA0", fontWeight: 800, cursor: "pointer" }}>📄 PDF olarak indir</button>
+        </>) : <div style={{ fontSize: 11.5, color: MUTED }}>Henüz otopsi yok. "Yeni soru otopsisi" ile başla; Çözdür'de deneme girilmişse desenler de burada görünür.</div>)}
+      </div>)}
+    </div>
+  );
+}
+// ===== SINAV ZİHNİ BİTİŞ =====
+
 function HataHaritasiKarti({ kayitlar }) {
   const [ders, setDers] = useState("");
   const dersler = useMemo(() => { const s = new Set(); (kayitlar || []).forEach(k => Object.entries(k.hataAnalizi || {}).forEach(([d, t]) => { if (Object.values(t || {}).some(v => +v > 0)) s.add(d); })); return [...s].sort((a, b) => { const ia = HATA_ANALIZI_DERS_SIRASI.indexOf(a), ib = HATA_ANALIZI_DERS_SIRASI.indexOf(b); return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib); }); }, [kayitlar]);
@@ -43788,7 +44100,7 @@ function ogrenciDegerlendirmeRaporuHesapla(ogrKayitlar) {
   return { dersDurumu, bosOrani, hataToplam, hataToplamSayi, denemeSayisi: siraliKayitlar.length };
 }
 
-function NetHaritasiEkrani({ kayitliListesi, aktifOgrenci, setAktifOgrenci, netHaritasiKayitlari, setNetHaritasiKayitlari, kademe, denemeler, setDenemeler, sinavTuru }) {
+function NetHaritasiEkrani({ kayitliListesi, aktifOgrenci, setAktifOgrenci, netHaritasiKayitlari, setNetHaritasiKayitlari, kademe, denemeler, setDenemeler, sinavTuru, sinavZihni, sinavZihniKaydet }) {
   const sinavBaglami = netHaritasiSinavBaglami(kademe);
   const [seciliAd, setSeciliAd] = useState(aktifOgrenci?.name || "");
   const [ogrenciArama, setOgrenciArama] = useState("");
@@ -44442,6 +44754,7 @@ Sade, somut, öğretmenin doğrudan kullanabileceği şekilde yaz. Markdown kull
         </div>
       )}
       {hataOzeti && <HataHaritasiKarti kayitlar={ogrKayitlar} />}
+      {kademe !== "lise" && <SinavZihniPaneli seciliAd={seciliAd} seciliSinif={seciliSinif} seciliNumara={seciliNumara} sinavZihni={sinavZihni} sinavZihniKaydet={sinavZihniKaydet} />}
       {/* Toplam Dikkat ve Odaklanma Hatası Analizi — tüm denemelerden derlenmiş */}
       {hataOzeti && (
         <div style={{ marginTop:20 }}>
@@ -58274,6 +58587,7 @@ const PDR_YEDEK_EK_ALANLAR = [
   ["oogMudahale", loadOogMudahale, saveOogMudahale],
   ["turboPilot", loadTurboPilot, saveTurboPilot],
   ["veliMektuplari", loadVeliMektuplari, saveVeliMektuplari],
+  ["sinavZihni", loadSinavZihni, saveSinavZihni],
   ["ozelAltKonular", loadOzelAltKonular, saveOzelAltKonular],
   ["bilproDegerlendirmeler", loadBilproDegerlendirmeler, saveBilproDegerlendirmeler],
   ["asistanNotlari", loadAsistanNotlari, saveAsistanNotlari]
@@ -58290,7 +58604,7 @@ const PDR_YEDEK_UYARI_GUN = 30;
 //  • Yedekteki adlar eski maskeleme biçiminde olabilir ("Yı****"); mevcut öğrenciyle
 //    eşleşen adlar mevcut biçime çevrilir, böylece kayıt doğru öğrenciye bağlanır.
 //  • Tek değerli ayarlar (kademe, sınav türü, aktif yıl) değiştirilmez.
-const PDR_YEDEK_ALAN_AD = { asistanNotlari: "Asistan notları", ogrenciler: "Öğrenciler", records: "Görüşme kayıtları", profiles: "Profil 1", profiles2: "Profil 2", riskListesi: "Risk kayıtları", denemeler: "Denemeler (öğrenci)", sevkler: "Sevkler", mudahalePlan: "Müdahale planları", hazirlikNotlari: "Seans hazırlık notları", ilerlemeNotlari: "İlerleme notları", profNotlari: "Prof. Hakan notları", kutuphane: "Kütüphane", testKayitlari: "Test kayıtları", hatirlatmalar: "Hatırlatmalar", netHaritasiKayitlari: "Net haritası", konuHaritasiVerisi: "Konu haritası", bireyiTanima: "Bireyi tanıma", bdtAnaliz: "BDT analizi", sinavKaygisi: "Sınav kaygısı", oogDegerlendirmeler: "ÖÖG ön-tarama", castDegerlendirmeler: "Otizm taraması", pasDegerlendirmeler: "CAS taraması", pasPerformanslar: "CAS performans", akademikTaramalar: "Akademik düzey taraması", ilkokulTaramalar: "İlkokul düzey taraması", liseTaramalar: "Lise düzey taraması", benlikOlcekleri: "Benlik ölçeği", bilproDegerlendirmeler: "BİLPRO", sosyometri: "Sosyometri", krizKayitlari: "Kriz kayıtları", grupCalismalari: "Grup çalışmaları", uyumIzleme: "Uyum izleme", riskHaritasi: "Risk haritası", mudahaleOnerileri: "Müdahale önerileri", oogMudahale: "ÖÖG müdahale programı", turboPilot: "Turbo Pilot (DEHB programı)", veliMektuplari: "Veli mektupları", ozelAltKonular: "Eklenen alt konular", yillar: "Yıllar", sinifListesi: "Sınıf listesi" };
+const PDR_YEDEK_ALAN_AD = { asistanNotlari: "Asistan notları", ogrenciler: "Öğrenciler", records: "Görüşme kayıtları", profiles: "Profil 1", profiles2: "Profil 2", riskListesi: "Risk kayıtları", denemeler: "Denemeler (öğrenci)", sevkler: "Sevkler", mudahalePlan: "Müdahale planları", hazirlikNotlari: "Seans hazırlık notları", ilerlemeNotlari: "İlerleme notları", profNotlari: "Prof. Hakan notları", kutuphane: "Kütüphane", testKayitlari: "Test kayıtları", hatirlatmalar: "Hatırlatmalar", netHaritasiKayitlari: "Net haritası", konuHaritasiVerisi: "Konu haritası", bireyiTanima: "Bireyi tanıma", bdtAnaliz: "BDT analizi", sinavKaygisi: "Sınav kaygısı", oogDegerlendirmeler: "ÖÖG ön-tarama", castDegerlendirmeler: "Otizm taraması", pasDegerlendirmeler: "CAS taraması", pasPerformanslar: "CAS performans", akademikTaramalar: "Akademik düzey taraması", ilkokulTaramalar: "İlkokul düzey taraması", liseTaramalar: "Lise düzey taraması", benlikOlcekleri: "Benlik ölçeği", bilproDegerlendirmeler: "BİLPRO", sosyometri: "Sosyometri", krizKayitlari: "Kriz kayıtları", grupCalismalari: "Grup çalışmaları", uyumIzleme: "Uyum izleme", riskHaritasi: "Risk haritası", mudahaleOnerileri: "Müdahale önerileri", oogMudahale: "ÖÖG müdahale programı", turboPilot: "Turbo Pilot (DEHB programı)", veliMektuplari: "Veli mektupları", sinavZihni: "Sınav zihni (soru otopsisi)", ozelAltKonular: "Eklenen alt konular", yillar: "Yıllar", sinifListesi: "Sınıf listesi" };
 function pdrYedekAdEsle(ad, sinif, numara, ogrenciler) {
   if (!ad || !ogrenciler || !ogrenciler.length) return ad;
   const n = (x) => pdrSoyadMaskele(String(x || "")).toLocaleLowerCase("tr").trim();
@@ -59771,6 +60085,7 @@ export default function App() {
   const [oogMudahale, setOogMudahale] = useState({});
   const [turboPilot, setTurboPilot] = useState({});
   const [veliMektuplari, setVeliMektuplari] = useState({});
+  const [sinavZihni, setSinavZihni] = useState({});
   const [ilerlemeNotlari, setIlerlemeNotlari] = useState({});
   const [sevkler, setSevkler] = useState([]);
   const [grupCalismalari, setGrupCalismalari] = useState([]);
@@ -59824,6 +60139,7 @@ export default function App() {
     loadTurboPilot().then(setTurboPilot);
     pdrOzelKonuYukle();
     loadVeliMektuplari().then(setVeliMektuplari);
+    loadSinavZihni().then(setSinavZihni);
     loadIlerlemeNotlari().then(setIlerlemeNotlari);
     loadSevkler().then(setSevkler);
     loadGrupCalismalari().then(setGrupCalismalari);
@@ -59893,6 +60209,7 @@ export default function App() {
       "pdr-oog-mudahale": () => loadOogMudahale().then(setOogMudahale),
       "pdr-turbo-pilot": () => loadTurboPilot().then(setTurboPilot),
       "pdr-veli-mektuplari": () => loadVeliMektuplari().then(setVeliMektuplari),
+      "pdr-sinav-zihni": () => loadSinavZihni().then(setSinavZihni),
       "pdr-ozel-alt-konular": () => pdrOzelKonuYukle(),
       "pdr-ilerleme": () => loadIlerlemeNotlari().then(setIlerlemeNotlari),
       "pdr-sevkler": () => loadSevkler().then(setSevkler),
@@ -59938,7 +60255,7 @@ export default function App() {
       "pdr-risk-haritasi": "Sınıf risk haritası",
       "pdr-records": "Görüşme notları", "pdr-profiles": "Profil (P1)", "pdr-profiles2": "Profil (P2)",
       "pdr-net-haritasi": "Net haritası", "pdr-konu-haritasi": "Konu haritası", "pdr-test-kayitlari": "Test kayıtları",
-      "pdr-sevkler": "Sevk kayıtları", "pdr-veli-mektuplari": "Veli mektupları",
+      "pdr-sevkler": "Sevk kayıtları", "pdr-veli-mektuplari": "Veli mektupları", "pdr-sinav-zihni": "Sınav zihni",
     };
 
     let ilkAnlikGoruntu = true;
@@ -60554,6 +60871,8 @@ export default function App() {
     setTurboPilot(updTpSinif); await saveTurboPilot(updTpSinif);
     const updVmSinif = pdrSozlukSinifTemizle(veliMektuplari||{});
     setVeliMektuplari(updVmSinif); await saveVeliMektuplari(updVmSinif);
+    const updSzSinif = pdrSozlukSinifTemizle(sinavZihni||{});
+    setSinavZihni(updSzSinif); await saveSinavZihni(updSzSinif);
     const updKaygiSinif = pdrSozlukSinifTemizle(sinavKaygisi||{});
     setSinavKaygisi(updKaygiSinif); await saveSinavKaygisi(updKaygiSinif);
     // Elle eklenen sınıf listesinden de kaldır — aksi halde öğrencisiz olsa da kart tekrar görünür/eklenebilir kalır.
@@ -61397,6 +61716,8 @@ function pdrBaslangicSekmesi() {
     setTurboPilot(kalanTp); await saveTurboPilot(kalanTp);
     const kalanVm = pdrSozlukTemizle(veliMektuplari || {});
     setVeliMektuplari(kalanVm); await saveVeliMektuplari(kalanVm);
+    const kalanSz = pdrSozlukTemizle(sinavZihni || {});
+    setSinavZihni(kalanSz); await saveSinavZihni(kalanSz);
   }
 
   return (
@@ -62440,6 +62761,8 @@ function pdrBaslangicSekmesi() {
               setTurboPilot(yeniTp); await saveTurboPilot(yeniTp);
               const yeniVm = pdrSozlukTasi(veliMektuplari || {});
               setVeliMektuplari(yeniVm); await saveVeliMektuplari(yeniVm);
+              const yeniSz = pdrSozlukTasi(sinavZihni || {});
+              setSinavZihni(yeniSz); await saveSinavZihni(yeniSz);
 
               // ÖNEMLİ DÜZELTME: bu altı koleksiyon (bireyi tanıma, BDT analiz,
               // uyum izleme, testler, sınav kaygısı, sosyometri) sınıf/ad
@@ -62627,6 +62950,8 @@ function pdrBaslangicSekmesi() {
               setTurboPilot(updTp); await saveTurboPilot(updTp);
               const updVm = pdrSozlukOgrenciTemizle(veliMektuplari || {});
               setVeliMektuplari(updVm); await saveVeliMektuplari(updVm);
+              const updSz = pdrSozlukOgrenciTemizle(sinavZihni || {});
+              setSinavZihni(updSz); await saveSinavZihni(updSz);
 
               // Testler, Konu Haritası ve Sınav Kaygısı da aynı sözlük deseniyle
               // (isim||sınıf||numara anahtarlı) tutuluyor — bunlar da daha önce
@@ -62718,6 +63043,8 @@ function pdrBaslangicSekmesi() {
         {/* ── NET HARİTASI ─────────────────────────────────────────── */}
         {tab === "net_haritasi" && (
           <NetHaritasiEkrani
+            sinavZihni={sinavZihni}
+            sinavZihniKaydet={async (v) => { setSinavZihni(v); await saveSinavZihni(v); }}
             kayitliListesi={kayitliListesi}
             aktifOgrenci={aktifOgrenci}
             setAktifOgrenci={setAktifOgrenci}

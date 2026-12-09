@@ -51991,7 +51991,7 @@ function denemeBazliRiskDagilimiHesapla(denemeler, kayitliListesi, dersler) {
       const nets = ogrDenemeleri[no];
       if (!nets) return;
       const net = pdrToplamNetHesapla(nets, dersler);
-      kayitlar.push({ ad: o.name, sinif: o.className || "Sınıf Belirtilmemiş", net, risk: denemeRiskHesapla(net, dersler) });
+      kayitlar.push({ ad: o.name, sinif: o.className || "Sınıf Belirtilmemiş", numara: o.numara || "", net, risk: denemeRiskHesapla(net, dersler) });
     });
     if (kayitlar.length === 0) continue;
     const sayVe = (liste) => ({
@@ -52005,7 +52005,7 @@ function denemeBazliRiskDagilimiHesapla(denemeler, kayitliListesi, dersler) {
     const sinifSirali = Object.entries(siniflar)
       .sort((a, b) => a[0].localeCompare(b[0], "tr"))
       .map(([sinif, liste]) => ({ sinif, ...sayVe(liste) }));
-    sonuc.push({ no, okulGeneli: sayVe(kayitlar), siniflar: sinifSirali });
+    sonuc.push({ no, okulGeneli: sayVe(kayitlar), siniflar: sinifSirali, ogrenciler: kayitlar });
   }
   return sonuc.reverse(); // en son deneme en üstte
 }
@@ -52130,16 +52130,26 @@ function DenemeKarsilastirmaPaneli({ denemeler, kayitliListesi, dersler }) {
 
 function DenemeBazliRiskGosterimi({ denemeler, kayitliListesi, dersler }) {
   const [acikDeneme, setAcikDeneme] = useState(null);
+  // Risk kartına dokununca o denemedeki öğrenciler listelenir (Geçmiş Dönem kartlarıyla aynı davranış)
+  const [secili, setSecili] = useState(null); // { no, k }
   const veriler = denemeBazliRiskDagilimiHesapla(denemeler, kayitliListesi, dersler);
   if (veriler.length === 0) return null;
+  const KART = [
+    { k: "yuksek", ad: "Yüksek Risk", bg: "#FDECEA", renk: "#C0392B" },
+    { k: "orta", ad: "Orta Risk", bg: "#FDF6E3", renk: "#B07D1A" },
+    { k: "dusuk", ad: "Düşük Risk", bg: "#E6F5EE", renk: "#1A8C5B" },
+  ];
+  const f1 = (x) => String(Math.round(x * 100) / 100).replace(".", ",");
   return (
     <div style={{ marginBottom: 16 }}>
       <div style={{ fontSize: 13, fontWeight: 800, color: TEXT, marginBottom: 8 }}>📈 Bu Yılın Deneme Bazlı Risk Dağılımı</div>
       <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
         {veriler.map(v => {
           const acik = acikDeneme === v.no;
+          const sk = secili && secili.no === v.no ? KART.find(x => x.k === secili.k) : null;
+          const liste = sk ? (v.ogrenciler || []).filter(o => o.risk === sk.k).slice().sort((a, b) => b.net - a.net || String(a.ad).localeCompare(String(b.ad), "tr")) : [];
           return (
-            <div key={v.no} style={{ background:CARD, border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius:10, overflow:"hidden" }}>
+            <div key={v.no} data-testid={"deneme-risk-" + v.no} style={{ background:CARD, border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius:10, overflow:"hidden" }}>
               <button onClick={()=>setAcikDeneme(acik?null:v.no)} style={{
                 width:"100%", display:"flex", justifyContent:"space-between", alignItems:"center", padding:"10px 12px",
                 background:"none", border:"none", cursor:"pointer", textAlign:"left"
@@ -52148,19 +52158,31 @@ function DenemeBazliRiskGosterimi({ denemeler, kayitliListesi, dersler }) {
                 <span style={{ fontSize:11, color:MUTED }}>{acik?"▲":"▼"}</span>
               </button>
               <div style={{ display:"flex", gap:8, padding:"0 12px 10px" }}>
-                <div style={{ flex:1, textAlign:"center", background:"#FDECEA", borderRadius:8, padding:"6px 4px" }}>
-                  <div style={{ fontSize:18, fontWeight:900, color:"#C0392B" }}>{v.okulGeneli.yuksek}</div>
-                  <div style={{ fontSize:9, color:"#C0392B", fontWeight:700 }}>Yüksek Risk</div>
-                </div>
-                <div style={{ flex:1, textAlign:"center", background:"#FDF6E3", borderRadius:8, padding:"6px 4px" }}>
-                  <div style={{ fontSize:18, fontWeight:900, color:"#B07D1A" }}>{v.okulGeneli.orta}</div>
-                  <div style={{ fontSize:9, color:"#B07D1A", fontWeight:700 }}>Orta Risk</div>
-                </div>
-                <div style={{ flex:1, textAlign:"center", background:"#E6F5EE", borderRadius:8, padding:"6px 4px" }}>
-                  <div style={{ fontSize:18, fontWeight:900, color:"#1A8C5B" }}>{v.okulGeneli.dusuk}</div>
-                  <div style={{ fontSize:9, color:"#1A8C5B", fontWeight:700 }}>Düşük Risk</div>
-                </div>
+                {KART.map(x => { const on = sk && sk.k === x.k; return (
+                  <button key={x.k} data-deneme-risk-kart={x.k} onClick={() => setSecili(on ? null : { no: v.no, k: x.k })} title="Öğrencileri listele" style={{ flex:1, textAlign:"center", background:x.bg, borderRadius:8, padding:"6px 4px", border:`2px solid ${on ? x.renk : "transparent"}`, cursor:"pointer" }}>
+                    <div style={{ fontSize:18, fontWeight:900, color:x.renk }}>{v.okulGeneli[x.k]}</div>
+                    <div style={{ fontSize:9, color:x.renk, fontWeight:700 }}>{x.ad} {on ? "▲" : "▼"}</div>
+                  </button>); })}
               </div>
+              {sk && (
+                <div data-testid="deneme-risk-liste" style={{ margin:"0 12px 10px", background:"#fff", border:`1px solid ${sk.renk}55`, borderRadius:10, padding:10 }}>
+                  <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:6, gap:8 }}>
+                    <div style={{ fontSize:12, fontWeight:800, color:sk.renk }}>Deneme {v.no} · {sk.ad} — {liste.length} öğrenci (net yüksekten düşüğe)</div>
+                    <button onClick={() => setSecili(null)} style={{ border:"none", background:"none", color:MUTED, cursor:"pointer", fontSize:12 }}>Kapat ✕</button>
+                  </div>
+                  <div style={{ maxHeight:360, overflowY:"auto" }}>
+                    {liste.map((o, i) => (
+                      <div key={o.ad + o.sinif + i} style={{ display:"grid", gridTemplateColumns:"28px 1fr auto auto", gap:8, alignItems:"center", padding:"5px 4px", borderTop: i ? "1px solid #EEF2EE" : "none", fontSize:12 }}>
+                        <span style={{ color:MUTED, textAlign:"right" }}>{i + 1}.</span>
+                        <span style={{ fontWeight:700, color:TEXT, minWidth:0, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{o.ad}</span>
+                        <span style={{ color:MUTED, fontSize:11 }}>{o.sinif}{o.numara ? ` · ${o.numara}` : ""}</span>
+                        <span style={{ fontWeight:800, color:sk.renk, minWidth:52, textAlign:"right" }}>{f1(o.net)} net</span>
+                      </div>
+                    ))}
+                    {!liste.length && <div style={{ fontSize:11, color:MUTED }}>Bu grupta öğrenci yok.</div>}
+                  </div>
+                </div>
+              )}
               {acik && (
                 <div style={{ borderTop:`1px solid ${BORDER}`, padding:"8px 12px 10px", display:"flex", flexDirection:"column", gap:5 }}>
                   <div style={{ fontSize:10, fontWeight:700, color:MUTED, marginBottom:2 }}>SINIF BAZINDA</div>

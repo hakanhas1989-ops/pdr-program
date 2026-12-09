@@ -43796,19 +43796,54 @@ function SzCeyrek({ ds }) {
 }
 function szKalin(t) { return String(t).split(/\*\*/).map((p, i) => i % 2 ? <b key={i}>{p}</b> : p); }
 
-function SinavZihniPaneli({ seciliAd, seciliSinif, seciliNumara, sinavZihni, sinavZihniKaydet }) {
+// Deneme sekmesi / Net Haritası ders adlarını otopsideki ders listesine çevirir (ör. "Fen" → "Fen Bilimleri", "Sosyal" → "İnkılap Tarihi")
+function szDersAdi(ad) {
+  const t = String(ad || "").toLocaleLowerCase("tr");
+  if (/türk/.test(t)) return "Türkçe";
+  if (/mat/.test(t)) return "Matematik";
+  if (/fen/.test(t)) return "Fen Bilimleri";
+  if (/inkılap|inkilap|sosyal|tarih/.test(t)) return "İnkılap Tarihi";
+  if (/din/.test(t)) return "Din Kültürü";
+  if (/ingiliz|yabancı|yabanci/.test(t)) return "İngilizce";
+  return "";
+}
+function SinavZihniPaneli({ seciliAd, seciliSinif, seciliNumara, sinavZihni, sinavZihniKaydet, denemeler, netHaritasiKayitlari, sinavTuru }) {
   const [acik, setAcik] = useState(false);
   const [form, setForm] = useState(null);
   const [cozdur, setCozdur] = useState([]);
   const [kapsam, setKapsam] = useState("hepsi");
   useEffect(() => { lgsDenemeOku().then(v => setCozdur((v && v[pdrOgrAnahtar(seciliAd, seciliSinif, seciliNumara)]) || [])); }, [seciliAd, seciliSinif, seciliNumara, acik]);
   const oturumlar = (seciliAd && pdrSozlukOku(sinavZihni || {}, seciliAd, seciliSinif, seciliNumara)) || [];
+  // Önceden yalnız Çözdür denemeleri listeleniyordu; çoğu öğrencide Çözdür kaydı olmadığı için liste hiç görünmüyordu.
+  // Artık öğrencinin Net Haritası'na yüklenen sonuç belgeleri ve Deneme sekmesindeki denemeleri de seçilebilir.
+  const belgeler = (seciliAd ? (netHaritasiKayitlari || []).filter(k => pdrAyniOgrenci(k.studentName, k.className, seciliAd, seciliSinif, k.numara, seciliNumara)) : [])
+    .sort((a, b) => pdrTarihMs(b.tarih) - pdrTarihMs(a.tarih));
+  const denKayit = (seciliAd && pdrSozlukOku(denemeler || {}, seciliAd, seciliSinif, seciliNumara)) || {};
+  const denDersler = aktifDersler(sinavTuru || "lgs");
+  const denListe = Array.from({ length: DENEME_SAYISI }, (_, i) => i + 1).map(no => ({ no, k: denKayit[no] || denKayit[String(no)] })).filter(x => x.k && denDersler.some(d => x.k[d.key] !== undefined && x.k[d.key] !== ""));
+  const secimDegeri = form ? (form.kitapcik ? "c" + cozdur.findIndex(k => k.kitapcik === form.kitapcik && k.tarih === form.cozdurTarih) : form.kaynakSec || "") : "";
+  const kaynakSec = (v) => {
+    if (!v) { setForm(f => ({ ...f, kaynakSec: "", kitapcik: "", cozdurTarih: "", dersOzet: null })); return; }
+    if (v[0] === "c") { cozSec(+v.slice(1)); setForm(f => ({ ...f, kaynakSec: v, dersOzet: null })); return; }
+    if (v[0] === "b") {
+      const k = belgeler[+v.slice(1)]; if (!k) return;
+      const oz = (k.dersler || []).map(d => ({ ders: szDersAdi(d.ders) || d.ders, yanlis: +d.yanlis || 0, bos: Math.max(0, (+d.soru || 0) - (+d.dogru || 0) - (+d.yanlis || 0)), net: d.net })).filter(d => d.yanlis || d.bos);
+      setForm(f => ({ ...f, kaynakSec: v, kitapcik: "", cozdurTarih: "", deneme: (k.denemeAdi || "Deneme") + " (" + k.tarih + ")", dersOzet: oz }));
+      return;
+    }
+    if (v[0] === "d") {
+      const x = denListe.find(y => String(y.no) === v.slice(1)); if (!x) return;
+      const oz = denDersler.filter(d => x.k[d.key] !== undefined && x.k[d.key] !== "").map(d => ({ ders: szDersAdi(d.label) || d.label, net: x.k[d.key], maks: d.maks }));
+      setForm(f => ({ ...f, kaynakSec: v, kitapcik: "", cozdurTarih: "", deneme: x.no + ". Deneme" + (x.k.tarih ? " (" + x.k.tarih + ")" : ""), dersOzet: oz }));
+    }
+  };
+  const dersSoruEkle = (ders, sonuc) => setForm(f => ({ ...f, sorular: [...f.sorular, { id: "m" + Date.now().toString(36) + f.sorular.length, ders, no: "", sonuc: sonuc || "y" }] }));
   const secOturum = kapsam === "hepsi" ? oturumlar : oturumlar.filter(o => o.id === kapsam);
   const desenler = useMemo(() => cozdur.slice(-3).map(szDesen).filter(Boolean), [cozdur]);
   const A = useMemo(() => szAnaliz(secOturum, kapsam === "hepsi" ? desenler : desenler.filter(d => secOturum.some(o => o.kitapcik === d.kitapcik && o.cozdurTarih === d.tarih))), [secOturum, desenler, kapsam]);
   if (!seciliAd) return null;
   const kaydetListe = async (l) => sinavZihniKaydet(pdrSozlukYaz(sinavZihni || {}, seciliAd, seciliSinif, l, seciliNumara));
-  const yeni = () => setForm({ id: "sz_" + Date.now().toString(36), tarih: today(), deneme: "", kitapcik: "", cozdurTarih: "", sorular: [], dusunceler: [], not: "" });
+  const yeni = () => setForm({ id: "sz_" + Date.now().toString(36), tarih: today(), deneme: "", kitapcik: "", cozdurTarih: "", kaynakSec: "", dersOzet: null, sorular: [], dusunceler: [], not: "" });
   const cozSec = (i) => {
     const k = cozdur[i]; if (!k) { setForm(f => ({ ...f, kitapcik: "", cozdurTarih: "" })); return; }
     const qs = lgsSorular().filter(q => q.kitapcik === k.kitapcik);
@@ -43817,7 +43852,8 @@ function SinavZihniPaneli({ seciliAd, seciliSinif, seciliNumara, sinavZihni, sin
   };
   const soruGuncelle = (i, alan, v) => setForm(f => ({ ...f, sorular: f.sorular.map((s, j) => j === i ? { ...s, [alan]: s[alan] === v ? "" : v } : s) }));
   const formKaydet = async () => {
-    const temiz = { ...form, sorular: form.sorular.filter(s => s.ders && s.no) };
+    const { dersOzet, ...kalan } = form;
+    const temiz = { ...kalan, sorular: form.sorular.filter(s => s.ders && s.no) };
     if (!temiz.sorular.length && !temiz.dusunceler.length) { alert("En az bir soru ya da düşünce işaretleyin."); return; }
     const l = oturumlar.some(o => o.id === temiz.id) ? oturumlar.map(o => o.id === temiz.id ? temiz : o) : [...oturumlar, temiz];
     await kaydetListe(l); setForm(null); setKapsam("hepsi");
@@ -43841,10 +43877,16 @@ function SinavZihniPaneli({ seciliAd, seciliSinif, seciliNumara, sinavZihni, sin
 
         {form && (<div style={{ ...kart, border: "1.5px solid #6D5BD0" }}>
           {baslik("1 · Deneme")}
-          {cozdur.length > 0 && <select value={cozdur.findIndex(k => k.kitapcik === form.kitapcik && k.tarih === form.cozdurTarih)} onChange={e => cozSec(+e.target.value)} style={{ width: "100%", padding: 7, borderRadius: 8, border: `1px solid ${BORDER}`, fontSize: 12, marginBottom: 6 }}>
-            <option value={-1}>Çözdür denemesi seç (yanlışlar kendiliğinden gelir)…</option>
-            {cozdur.map((k, i) => <option key={i} value={i}>{lgsKitapcikAd(k.kitapcik)} · {k.tarih}</option>)}
-          </select>}
+          {(cozdur.length + belgeler.length + denListe.length) > 0 ? <select data-testid="sz-deneme-sec" value={secimDegeri} onChange={e => kaynakSec(e.target.value)} style={{ width: "100%", padding: 7, borderRadius: 8, border: `1px solid ${BORDER}`, fontSize: 12, marginBottom: 6 }}>
+            <option value="">Öğrencinin kayıtlı denemesinden seç…</option>
+            {cozdur.length > 0 && <optgroup label="Çözdür (yanlış soru numaraları kendiliğinden gelir)">{cozdur.map((k, i) => <option key={"c" + i} value={"c" + i}>{lgsKitapcikAd(k.kitapcik)} · {k.tarih}</option>)}</optgroup>}
+            {belgeler.length > 0 && <optgroup label="Net Haritası sonuç belgeleri">{belgeler.map((k, i) => <option key={"b" + i} value={"b" + i}>{k.denemeAdi || "Deneme"} · {k.tarih}</option>)}</optgroup>}
+            {denListe.length > 0 && <optgroup label="Deneme sekmesi">{denListe.map(x => <option key={"d" + x.no} value={"d" + x.no}>{x.no}. Deneme · {denDersler.reduce((t, d) => t + (parseFloat(x.k[d.key]) || 0), 0).toFixed(2).replace(".", ",")} net{x.k.tarih ? " · " + x.k.tarih : ""}</option>)}</optgroup>}
+          </select> : <div data-testid="sz-deneme-yok" style={{ fontSize: 10.5, color: MUTED, marginBottom: 6 }}>Bu öğrencinin kayıtlı denemesi yok (Deneme sekmesi, Net Haritası belgesi ya da Çözdür). Deneme adını aşağıya yazabilirsiniz.</div>}
+          {form.dersOzet && form.dersOzet.length > 0 && <div data-testid="sz-ders-ozet" style={{ background: "#FBFAFF", border: `1px dashed #CFC3EE`, borderRadius: 8, padding: "6px 8px", marginBottom: 6 }}>
+            <div style={{ fontSize: 10.5, color: MUTED, marginBottom: 4 }}>{form.dersOzet[0].yanlis !== undefined ? "Bu denemede yanlış/boş olan dersler. Konuşacağınız sorunun dersine dokunun, soru numarasını yazın:" : "Bu denemedeki netler. Konuşacağınız sorunun dersine dokunun, soru numarasını yazın:"}</div>
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>{form.dersOzet.map((d, i) => <button key={i} data-testid="sz-ders-ekle" onClick={() => dersSoruEkle(szDersAdi(d.ders) || "", d.yanlis === 0 && d.bos ? "b" : "y")} style={{ padding: "4px 8px", borderRadius: 12, border: `1.5px solid #CFC3EE`, background: CARD, fontSize: 11, fontWeight: 700, color: "#5B3FA0", cursor: "pointer" }}>+ {d.ders}{d.yanlis !== undefined ? ` · ${d.yanlis}Y${d.bos ? " " + d.bos + "B" : ""}` : ` · ${String(d.net).replace(".", ",")} net`}</button>)}</div>
+          </div>}
           <input value={form.deneme} onChange={e => setForm(f => ({ ...f, deneme: e.target.value }))} placeholder="Deneme adı (ör. 3. Ortak Deneme)" style={{ width: "100%", padding: 7, borderRadius: 8, border: `1px solid ${BORDER}`, fontSize: 12, boxSizing: "border-box", marginBottom: 8 }} />
           {baslik("2 · Sorular")}
           {form.sorular.map((s, i) => (
@@ -45403,7 +45445,7 @@ Sade, somut, öğretmenin doğrudan kullanabileceği şekilde yaz. Markdown kull
         </div>
       )}
       {hataOzeti && <HataHaritasiKarti kayitlar={ogrKayitlar} />}
-      {kademe !== "lise" && <SinavZihniPaneli seciliAd={seciliAd} seciliSinif={seciliSinif} seciliNumara={seciliNumara} sinavZihni={sinavZihni} sinavZihniKaydet={sinavZihniKaydet} />}
+      {kademe !== "lise" && <SinavZihniPaneli seciliAd={seciliAd} seciliSinif={seciliSinif} seciliNumara={seciliNumara} sinavZihni={sinavZihni} sinavZihniKaydet={sinavZihniKaydet} denemeler={denemeler} netHaritasiKayitlari={netHaritasiKayitlari} sinavTuru={sinavTuru} />}
       {kademe !== "lise" && <ZihinHaritasiPaneli seciliAd={seciliAd} seciliSinif={seciliSinif} seciliNumara={seciliNumara} zihinHaritasi={zihinHaritasi} zihinHaritasiKaydet={zihinHaritasiKaydet} sinavZihni={sinavZihni} />}
       {/* Toplam Dikkat ve Odaklanma Hatası Analizi — tüm denemelerden derlenmiş */}
       {hataOzeti && (

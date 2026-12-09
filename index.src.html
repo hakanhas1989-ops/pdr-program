@@ -43971,6 +43971,14 @@ const ZH_ONERI = {
   konu: ["Bu bir düşünme süreci sorunu değil, öğrenme eksiği: eksik konuların listesiyle ders öğretmenine yönlendir.", "Konuyu temelden tekrar, kolaydan zora soru; eksik kapanmadan deneme sayısını artırmak verimsiz."],
   kaygi: ["Sınav Kaygısı psikoeğitimi: nefes (4-4-6), düşünce tablosu, \"bir soru sınavın tamamı değil\" çalışması.", "Evde gerçek süreyle deneme provası (sınav ortamı benzetimi), kademeli alıştırma.", "Görüşmede çözüp denemede çözemediği sorular koşul farkını gösteriyor; bunu öğrenciyle birlikte fark edin."],
 };
+// LGS okuma yükü: MEBİ LGS-2 analizinde (S. Karaman) toplam ~7795 kelime ve sözel bölümde dakikada
+// ~64,3 kelime okuma yükü bildirildi. Sözel 75 dk → ~4822 kelime; kalan ~2973 kelime sayısal 80 dk → ~37 kelime/dk.
+// Bu değerler kaba referanstır; öğrencinin okuma hızıyla karşılaştırılıp "sürenin ne kadarı yalnızca okumaya gider" hesaplanır.
+const ZH_YUK = {
+  sozel: { ad: "Sözel bölüm", adDe: "sözel bölümünde", dk: 75, soru: 50, kelime: 4822, kpd: 64.3 },
+  sayisal: { ad: "Sayısal bölüm", adDe: "sayısal bölümünde", dk: 80, soru: 40, kelime: 2973, kpd: 37.2 },
+};
+function zhBolum(ders) { return /Matematik|Fen/.test(ders || "") ? "sayisal" : "sozel"; }
 async function loadZihinHaritasi() { try { const r = await window.storage.get("pdr-zihin-haritasi"); return r ? JSON.parse(r.value) : {}; } catch { return {}; } }
 async function saveZihinHaritasi(d) { try { await window.storage.set("pdr-zihin-haritasi", JSON.stringify(d)); } catch (e) { console.warn(e); } }
 
@@ -43997,6 +44005,18 @@ function zhSeviye(s) {
   if (s.ipucu2 === "y") return "konu";
   return "eksik";
 }
+// Soru yarım kaldıysa hangi adımın işaretlenmediğini söyler (vurgu ve uyarı için)
+function zhEksikAdim(s) {
+  const ilk = zhIlk(s);
+  if (!ilk) return "ilk";
+  if (!s.anlatma) return "anlatma";
+  if (zhSeviye(s) !== "eksik") return null;
+  if (!s.suresiz) return "suresiz";
+  if (s.suresiz === "y" && !s.ipucu1) return "ipucu1";
+  if (s.ipucu1 === "y" && !s.ipucu2) return "ipucu2";
+  return null;
+}
+const ZH_ADIM_AD = { ilk: "süreli ilk deneme (cevap)", anlatma: "kendi cümlesiyle anlatma", suresiz: "süresiz tekrar", ipucu1: "1. ipucu", ipucu2: "2. ipucu" };
 function zhSoruIsaret(s) {
   const ilk = zhIlk(s), hedef = zhHedefSn(s.ders), kel = zhKelime(s);
   const okumaHiz = kel && s.okumaSn >= 5 ? Math.round(kel / (s.okumaSn / 60)) : null;
@@ -44016,7 +44036,8 @@ function zhDuzey(p) { return p == null ? null : p >= 55 ? "Belirgin" : p >= 35 ?
 function zhOrtanca(l) { const a = l.filter(x => x != null).sort((x, y) => x - y); return a.length ? a[Math.floor(a.length / 2)] : null; }
 
 function zhAnaliz(oturumlar, desenler, otopsiler) {
-  const sorular = oturumlar.flatMap(o => (o.sorular || []).map(s => ({ ...s, _sv: zhSeviye(s), _i: zhSoruIsaret(s) })));
+  const sorular = oturumlar.flatMap(o => (o.sorular || []).map((s, j) => ({ ...s, _sv: zhSeviye(s), _i: zhSoruIsaret(s), _ot: o.id, _j: j })));
+  const yarim = sorular.filter(s => s._sv === "eksik");
   const tamam = sorular.filter(s => s._sv !== "eksik"), n = tamam.length;
   const sv = {}; tamam.forEach(s => { sv[s._sv] = (sv[s._sv] || 0) + 1; });
   // 1) Görüşme performansı: her soru her boyuta en çok 1 katkı verir
@@ -44035,6 +44056,21 @@ function zhAnaliz(oturumlar, desenler, otopsiler) {
     });
     perf = Object.fromEntries(Object.entries(top).map(([k, v]) => [k, Math.round(100 * Math.min(1, 1.5 * v / n))]));
   }
+  // Okuma yükü: öğrencinin okuma hızına göre LGS süresinin ne kadarı yalnızca okumaya gider?
+  const yuk = [];
+  const genelHiz = zhOrtanca(sorular.filter(s => s._sv !== "eksik").map(s => s._i.okumaHiz));
+  ["sozel", "sayisal"].forEach(k => {
+    const Y = ZH_YUK[k];
+    const olcum = sorular.filter(s => s._sv !== "eksik" && zhBolum(s.ders) === k).map(s => s._i.okumaHiz).filter(x => x != null);
+    const hiz = olcum.length ? zhOrtanca(olcum) : genelHiz;
+    if (!hiz) return;
+    const okumaDk = Math.min(Y.dk * 1.5, Y.kelime / hiz);
+    const kalanDk = Math.max(0, Y.dk - okumaDk);
+    yuk.push({ k, ad: Y.ad, adDe: Y.adDe, hiz, tahmini: !olcum.length, olcumSayisi: olcum.length, okumaDk: Math.round(okumaDk), kalanDk: Math.round(kalanDk), pay: okumaDk / Y.dk, soruBasiSn: Math.round(kalanDk * 60 / Y.soru), dk: Y.dk, kpd: Y.kpd });
+  });
+  const yukPuan = (p) => p >= .8 ? 80 : p >= .7 ? 65 : p >= .6 ? 45 : 0;
+  const enAgirYuk = yuk.filter(y => !y.tahmini || yuk.length === 1).sort((a, b) => b.pay - a.pay)[0];
+  if (perf && enAgirYuk) perf.tempo = Math.max(perf.tempo, yukPuan(enAgirYuk.pay));
   // 2) Öz bildirim: en son doldurulan
   const ozOt = [...oturumlar].reverse().find(o => o.oz && Object.keys(o.oz).length >= 6);
   let oz = null;
@@ -44083,7 +44119,7 @@ function zhAnaliz(oturumlar, desenler, otopsiler) {
   if (n) {
     const kurtarilan = (sv.dikkat || 0) + (sv.tempo || 0) + (sv.kaygi || 0) + (sv.kosul || 0);
     const hatali = n - (sv.saglam || 0);
-    if (hatali >= 2 && kurtarilan / hatali >= .5) B.push(`Hatalı soruların %${Math.round(100 * kurtarilan / hatali)}'ini **süre kalkınca kendi başına çözdü**: bilgi ve anlama büyük ölçüde yerinde; sorun sınav koşulunda (hız, dikkat ya da kaygı).`);
+    if (hatali >= 2 && kurtarilan / hatali >= .5) B.push(`Hatalı ${hatali} sorudan ${kurtarilan} tanesini **süre kalkınca kendi başına çözdü**: bilgi ve anlama büyük ölçüde yerinde; sorun sınav koşulunda (hız, dikkat ya da kaygı).`);
     if (hatali >= 2 && (sv.konu || 0) / hatali >= .5) B.push(`Hatalı soruların çoğu ipucuyla da çözülemedi: bu bir düşünme süreci sorunu değil, **konu eksiği**. Ders öğretmeniyle birlikte planlanmalı.`);
     if ((sv.hatirlama || 0) >= 2) B.push(`${sv.hatirlama} soruyu yalnızca bilgi hatırlatılınca çözdü: bilgi var ama **sınav anında çağrılamıyor**.`);
     const hizlar = tamam.map(s => s._i.okumaHiz), oh = zhOrtanca(hizlar);
@@ -44102,9 +44138,45 @@ function zhAnaliz(oturumlar, desenler, otopsiler) {
   const bel = (k) => birlesik[k] != null && birlesik[k] >= 55;
   if (bel("anlama") && perf && perf.tempo >= 55 && oz && oz.anlama >= 55) Y.push("Okuma hızı ve anlamada birden çok kaynakta tutarlı ve belirgin güçlük var. Türkçe öğretmeniyle birlikte değerlendirin; destekle düzelmiyorsa ayrıntılı eğitsel değerlendirme için yönlendirme düşünülebilir.");
   if (bel("dikkat") && perf && oz && den && perf.dikkat >= 55 && oz.dikkat >= 55 && den.dikkat >= 55) Y.push("Dikkat güçlüğü görüşme, öz bildirim ve deneme desenlerinde tutarlı. Ders öğretmenlerinden sınıf gözlemi alın; ev ve okulda sürüyorsa yönlendirme düşünülebilir.");
-  return { sorular, tamam, n, sv, perf, oz, den, denNot, birlesik, sira, bulgular: B, oneriler: [...new Set(O)].slice(0, 6), yonlendir: Y };
+  yuk.forEach(y => {
+    if (y.pay >= .6) B.push(`**Okuma yükü (${y.ad.toLowerCase()})**: okuma hızı yaklaşık ${y.hiz} kelime/dk${y.tahmini ? " (genel okuma hızından tahmin)" : ""}. LGS'de bu bölümün okuma yükü dakikada ~${String(y.kpd).replace(".", ",")} kelime; ${y.dk} dakikanın yaklaşık **${y.okumaDk} dakikası yalnızca okumaya** gider, soru başına düşünmeye ~${y.soruBasiSn} sn kalır.`);
+  });
+  if (enAgirYuk && enAgirYuk.pay >= .6) (ZH_ONERI.tempo || []).slice(0, 1).concat("Okuma akıcılığı çalışması: her gün 10 dakika, süre tutarak kısa metin okuma ve kelime/dk kaydı; hedef, bölümün okuma yükünün iki katı hız.").forEach(x => O.unshift(x));
+  return { sorular, tamam, n, sv, perf, oz, den, denNot, birlesik, sira, bulgular: B, oneriler: [...new Set(O)].slice(0, 6), yonlendir: Y, yarim, yuk };
 }
 
+// Değerlendirmeyi uzman yorumu gibi düz yazıya çevirir (AI kullanmadan, kurallarla)
+function zhYorumMetni(A, ad) {
+  const c = [];
+  const kisi = ad ? String(ad).split(" ")[0] : "Öğrenci";
+  const sv = A.sv || {}, n = A.n;
+  if (n) {
+    const hatali = n - (sv.saglam || 0);
+    c.push(`${kisi} ile ${n} soru üzerinde çalışıldı; ${sv.saglam || 0} soruyu normal sınav hızında doğru çözdü${hatali ? `, ${hatali} soruda takıldı` : ""}.`);
+    const kurt = (sv.dikkat || 0) + (sv.tempo || 0) + (sv.kaygi || 0) + (sv.kosul || 0);
+    if (hatali) {
+      const parca = [];
+      if (sv.anlama) parca.push(`${sv.anlama} soruda soruyu kendi cümlesiyle anlatamadı (okuma-anlama)`);
+      if (kurt) parca.push(`${kurt} soruyu süre kalkınca kendi başına çözdü`);
+      if (sv.hatirlama) parca.push(`${sv.hatirlama} soruyu bilgi hatırlatılınca çözdü`);
+      if (sv.yol) parca.push(`${sv.yol} soruyu ilk adım gösterilince çözdü`);
+      if (sv.konu) parca.push(`${sv.konu} soruyu ipucuyla da çözemedi`);
+      if (parca.length) c.push(`Takıldığı sorulardan ${parca.join(", ")}.`);
+    }
+  }
+  const yy = (A.yuk || []).filter(y => !y.tahmini).sort((a, b) => b.pay - a.pay)[0] || (A.yuk || [])[0];
+  if (yy) {
+    const durum = yy.pay >= .8 ? "sürenin neredeyse tamamı okumaya gidiyor; düşünmeye çok az zaman kalıyor" : yy.pay >= .6 ? "sürenin büyük kısmı okumaya gidiyor; tempo baskısı yüksek" : yy.pay >= .45 ? "okuma yükünü karşılayabiliyor ama süre rahat değil" : "okuma yükünü rahatça karşılıyor";
+    c.push(`Okuma hızı yaklaşık dakikada ${yy.hiz} kelime. LGS ${yy.adDe} okuma yükü dakikada ~${String(yy.kpd).replace(".", ",")} kelime olduğundan ${yy.dk} dakikanın yaklaşık ${yy.okumaDk} dakikası yalnızca okumaya gider: ${durum}.`);
+  }
+  const ana = (A.sira || []).filter(x => x[2] >= 35);
+  if (ana.length) {
+    const neden = { anlama: "sorunun bilgide değil, okuduğunu anlamada başladığını", tempo: "sorunun bilgide değil, okuma ve çözüm temposunda olduğunu", dikkat: "bildiği sorularda dikkat kaynaklı kayıplar yaşadığını", hatirlama: "bilginin var olduğunu ama sınav anında çağrılamadığını", yol: "bilgiyi bildiğini ama çözüm yolunu kurmakta zorlandığını", konu: "bazı konularda öğrenme eksiği olduğunu", kaygi: "sınav koşulunda kaygının performansı düşürdüğünü" };
+    c.push(`Bulgular birlikte ele alındığında ${neden[ana[0][0]] || ana[0][1]} düşündürüyor${ana[1] ? `; ${ana[1][1].toLowerCase()} ikinci önemli etken` : ""}.`);
+    if (A.oneriler && A.oneriler[0]) c.push(`Öncelikli öneri: ${A.oneriler[0].replace(/\.$/, "")}.`);
+  }
+  return c.join(" ");
+}
 function zhKalin(t) { return String(t).split(/\*\*/).map((p, i) => i % 2 ? <b key={i}>{p}</b> : p); }
 
 // Zihin kuyusu: sorular yukarıdan aşağı iner; her katta çözülen ya da takılan sorular ayrılır
@@ -44171,6 +44243,26 @@ function ZhSure({ A }) {
   })}<div style={{ fontSize: 9.5, color: MUTED }}>Mavi: okuma · yeşil/kırmızı: çözüm (doğru/yanlış) · kesikli çizgi: LGS ortalama süresi (sözel 90 sn, sayısal 120 sn)</div></div>;
 }
 
+function ZhYuk({ A }) {
+  return <div data-testid="zh-yuk" style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+    {A.yuk.map(y => { const ok = Math.min(y.okumaDk, y.dk), renk = y.pay >= .8 ? "#C0392B" : y.pay >= .6 ? "#E0661B" : y.pay >= .45 ? "#B45309" : "#1A8C5B";
+      return <div key={y.k}>
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, marginBottom: 3, gap: 6, flexWrap: "wrap" }}>
+          <b>{y.ad} · {y.dk} dk</b>
+          <span style={{ color: MUTED }}>okuma hızı ~{y.hiz} kelime/dk{y.tahmini ? " (tahmini)" : ` (${y.olcumSayisi} soru)`}</span>
+        </div>
+        <div style={{ display: "flex", height: 22, borderRadius: 5, overflow: "hidden", border: `1px solid ${BORDER}`, fontSize: 10.5, fontWeight: 800, color: "#fff" }}>
+          <div style={{ width: `${100 * ok / y.dk}%`, background: "#2F6FD0", display: "flex", alignItems: "center", justifyContent: "center", whiteSpace: "nowrap", overflow: "hidden" }}>Okuma {y.okumaDk} dk</div>
+          {y.kalanDk > 0 && <div style={{ flex: 1, background: "#1A8C5B", display: "flex", alignItems: "center", justifyContent: "center", whiteSpace: "nowrap", overflow: "hidden" }}>Düşünme {y.kalanDk} dk</div>}
+        </div>
+        <div style={{ fontSize: 11, marginTop: 3, color: renk, fontWeight: 700 }}>
+          Okumaya giden pay: %{Math.round(100 * Math.min(1.5, y.pay))}{y.okumaDk > y.dk ? " — süre okumaya bile yetmiyor" : `; soru başına düşünmeye ~${y.soruBasiSn} sn kalır`}.
+        </div>
+      </div>; })}
+    <div style={{ fontSize: 9.5, color: MUTED, lineHeight: 1.4 }}>LGS okuma yükü: sözel bölümde dakikada ~64 kelime (75 dk, ~4800 kelime), sayısal bölümde ~37 kelime (80 dk). Kaynak: MEBİ LGS-2 kelime analizi. Okuma hızı görüşmedeki okuma sürelerinden ölçülür; kaba bir tahmindir, norm değildir.</div>
+  </div>;
+}
+
 function ZhKaynak({ A }) {
   const kaynak = [["Görüşme", A.perf, "#6D5BD0"], ["Öz bildirim", A.oz, "#999"], ["Deneme", A.den, "#E9A23B"]].filter(x => x[1]);
   return <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
@@ -44232,6 +44324,11 @@ function ZihinHaritasiPaneli({ seciliAd, seciliSinif, seciliNumara, zihinHaritas
   const secOt = kapsam === "hepsi" ? oturumlar : oturumlar.filter(o => o.id === kapsam);
   const desenler = useMemo(() => cozdur.slice(-3).map(szDesen).filter(Boolean), [cozdur]);
   const A = useMemo(() => zhAnaliz(secOt, kapsam === "hepsi" ? desenler : [], kapsam === "hepsi" ? otopsiler : []), [secOt, desenler, otopsiler, kapsam]);
+  const yorumOt = kapsam === "hepsi" ? oturumlar[oturumlar.length - 1] : oturumlar.find(o => o.id === kapsam);
+  const [yorumTaslak, setYorumTaslak] = useState("");
+  useEffect(() => { setYorumTaslak((yorumOt && yorumOt.yorum) || ""); }, [yorumOt && yorumOt.id, yorumOt && yorumOt.yorum]);
+  const genelYorum = useMemo(() => zhYorumMetni(A, seciliAd), [A, seciliAd]);
+  const kayitliYorum = yorumOt && yorumOt.yorum ? yorumOt.yorum : "";
   if (!seciliAd) return null;
   const kaydetListe = async (l) => zihinHaritasiKaydet(pdrSozlukYaz(zihinHaritasi || {}, seciliAd, seciliSinif, l, seciliNumara));
   const yeni = () => { setForm({ id: "zh_" + Date.now().toString(36), tarih: today(), kaynak: "banka", sorular: [], oz: {}, not: "" }); setAdim("kurulum"); setGoster(false); };
@@ -44250,6 +44347,7 @@ function ZihinHaritasiPaneli({ seciliAd, seciliSinif, seciliNumara, zihinHaritas
     const l = oturumlar.some(o => o.id === temiz.id) ? oturumlar.map(o => o.id === temiz.id ? temiz : o) : [...oturumlar, temiz];
     await kaydetListe(l); setForm(null); setKapsam("hepsi");
   };
+  const yorumKaydet = async () => { if (!yorumOt) return; await kaydetListe(oturumlar.map(o => o.id === yorumOt.id ? { ...o, yorum: yorumTaslak.trim(), yorumTarih: today() } : o)); };
   const oturumSil = async (id) => { if (!pdrSilOnay("Bu zihin haritası oturumu")) return; await kaydetListe(oturumlar.filter(o => o.id !== id)); if (kapsam === id) setKapsam("hepsi"); };
   const cip = (aktif, renk) => ({ padding: "4px 9px", borderRadius: 12, border: `1.5px solid ${aktif ? renk || ACCENT : BORDER}`, background: aktif ? (renk ? renk + "22" : ACCENT_LIGHT) : CARD, color: aktif ? renk || ACCENT : MUTED, fontSize: 11.5, fontWeight: 700, cursor: "pointer" });
   const kart = { background: CARD, border: `1px solid ${BORDER}`, borderRadius: 10, padding: "9px 11px", marginBottom: 8 };
@@ -44262,6 +44360,11 @@ function ZihinHaritasiPaneli({ seciliAd, seciliSinif, seciliNumara, zihinHaritas
   const s = soruNo >= 0 && form ? form.sorular[soruNo] : null;
   const b = s && s.k === "banka" ? zhBanka(s.bid) : null;
   const ilk = s ? zhIlk(s) : null;
+  const eksikAdim = s ? zhEksikAdim(s) : null;
+  // Eksik adımın düğmelerini turuncu çerçeveyle vurgula (yarım kalan sorular kuyuya girmez)
+  const vurgu = (k) => eksikAdim === k && (k !== "ilk" || s.cozumSn || s.okumaSn || s.cevap || s.ilk || s.anlatma) ? { outline: "2px solid #E0661B", outlineOffset: 3, borderRadius: 8 } : {};
+  const vurguYazi = (k) => eksikAdim === k && Object.keys(vurgu(k)).length ? <div data-testid="zh-eksik-yazi" style={{ fontSize: 10.5, color: "#E0661B", fontWeight: 700, marginTop: 5 }}>← Bu adımı işaretleyin</div> : null;
+  const yarimlar = form ? form.sorular.map((x, j) => ({ j, e: zhEksikAdim(x), basladi: !!(x.cevap || x.ilk) })).filter(x => x.e) : [];
   return (
     <div data-testid="zihin-haritasi" lang="tr" style={{ background: "#F1F7FB", border: "1px solid #C6DDEB", borderRadius: 12, padding: "10px 12px", marginTop: 16 }}>
       <div onClick={() => setAcik(a => !a)} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }}>
@@ -44316,7 +44419,7 @@ function ZihinHaritasiPaneli({ seciliAd, seciliSinif, seciliNumara, zihinHaritas
         {form && s && (<div data-testid="zh-soru-ekrani" style={{ ...kart, border: "1.5px solid #1F5F8B" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
             <b style={{ fontSize: 13, color: "#1F5F8B" }}>Soru {soruNo + 1}/{form.sorular.length} · {b ? `${b.id} ${b.ders}` : `${s.ders || "?"} ${s.no || ""}`}</b>
-            <div style={{ display: "flex", gap: 4 }}>{form.sorular.map((x, j) => { const v = zhSeviye(x); return <span key={j} onClick={() => setAdim(j)} title={zhSeviyeAd(v)} style={{ width: 12, height: 12, borderRadius: 6, cursor: "pointer", background: v === "eksik" ? (j === soruNo ? "#1F5F8B" : "#DDE3E8") : zhSeviye2Renk(v), outline: j === soruNo ? "2px solid #1F5F8B" : "none", outlineOffset: 1 }} />; })}</div>
+            <div style={{ display: "flex", gap: 4 }}>{form.sorular.map((x, j) => { const v = zhSeviye(x), basladi = v === "eksik" && (x.cevap || x.ilk); return <span key={j} data-testid={"zh-nokta-" + j} onClick={() => setAdim(j)} title={basladi ? "Yarım kaldı" : zhSeviyeAd(v)} style={{ width: 12, height: 12, boxSizing: "border-box", borderRadius: 6, cursor: "pointer", background: v === "eksik" ? (basladi ? "#fff" : j === soruNo ? "#1F5F8B" : "#DDE3E8") : zhSeviye2Renk(v), border: basladi ? "2.5px solid #E0661B" : "none", outline: j === soruNo ? "2px solid #1F5F8B" : "none", outlineOffset: 1 }} />; })}</div>
           </div>
           {b && <div style={{ fontSize: 10.5, color: MUTED, margin: "2px 0 4px" }}>Danışman için: bu soru <b>{ZH_TUR_AD[b.tur]}</b> boyutunu öne çıkarır · {b.kelime} kelime · LGS ortalama süresi {zhHedefSn(b.ders)} sn</div>}
           {s.ipucuNot && <div style={{ fontSize: 10.5, color: MUTED, margin: "2px 0 4px" }}>{s.ipucuNot} · denemede {s.denemeSonuc === "b" ? "boş" : "yanlış"}</div>}
@@ -44330,39 +44433,39 @@ function ZihinHaritasiPaneli({ seciliAd, seciliSinif, seciliNumara, zihinHaritas
 
           {adimBas(1, "Süreli ilk deneme", s.k === "kendi" ? "Görüşmede, normal sınav hızında yeniden çözdür" : "\"Normal sınav hızında çöz\" de")}
           <ZhKronometre key={soruNo} s={s} guncelle={(y) => sGuncelle(soruNo, y)} />
-          <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 6 }}>
+          <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 6, ...vurgu("ilk") }}>
             {b ? [..."ABCD", "bos"].map(c => <button key={c} data-testid={"zh-cevap-" + c} onClick={() => sGuncelle(soruNo, { cevap: s.cevap === c ? "" : c })} style={{ ...cip(s.cevap === c, s.cevap === c ? (c === b.dogru ? "#1A8C5B" : "#C0392B") : null), minWidth: 34 }}>{c === "bos" ? "Boş" : c}</button>)
               : [["d", "Doğru"], ["y", "Yanlış"], ["b", "Boş"]].map(([k, ad]) => <button key={k} data-testid={"zh-ilk-" + k} onClick={() => sGuncelle(soruNo, { ilk: s.ilk === k ? "" : k })} style={cip(s.ilk === k, k === "d" ? "#1A8C5B" : "#C0392B")}>{ad}</button>)}
             {ilk && <span style={{ fontSize: 11.5, fontWeight: 800, color: ilk === "d" ? "#1A8C5B" : "#C0392B", alignSelf: "center" }}>{ilk === "d" ? "Doğru" : ilk === "b" ? "Boş" : `Yanlış${b ? " (doğrusu " + b.dogru + ")" : ""}`}</span>}
-          </div>
+          </div>{vurguYazi("ilk")}
 
           {ilk && <>
             {adimBas(2, "Kendi cümlesiyle anlatma", "\"Bu soru senden ne istiyor? Kendi cümlelerinle anlat.\"")}
             {b && <div style={{ fontSize: 11, color: "#1F5F8B", background: "#E9F2F8", borderRadius: 6, padding: "4px 7px", marginBottom: 4 }}>Beklenen: {b.neIstiyor}</div>}
-            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", ...vurgu("anlatma") }}>
               {[["tam", "Doğru anlattı"], ["kismi", "Kısmen"], ["yok", "Anlatamadı / yanlış anladı"]].map(([k, ad]) => <button key={k} data-testid={"zh-anlatma-" + k} onClick={() => sGuncelle(soruNo, { anlatma: s.anlatma === k ? "" : k })} style={cip(s.anlatma === k, k === "tam" ? "#1A8C5B" : k === "kismi" ? "#B45309" : "#C0392B")}>{ad}</button>)}
               <span style={{ width: 8 }} />
               <span style={{ fontSize: 11, color: MUTED, alignSelf: "center" }}>İsteneni buldu mu?</span>
               {[[true, "Evet"], [false, "Hayır"]].map(([v, ad]) => <button key={ad} data-testid={"zh-istenen-" + ad} onClick={() => sGuncelle(soruNo, { istenen: s.istenen === v ? null : v })} style={cip(s.istenen === v, v ? "#1A8C5B" : "#C0392B")}>{ad}</button>)}
-            </div>
+            </div>{vurguYazi("anlatma")}
           </>}
 
           {ilk && ilk !== "d" && s.anlatma && zhSeviye(s) !== "anlama" && <>
             {adimBas(3, "Süresiz tekrar", "\"Acele yok, istediğin kadar düşün ve yeniden dene.\"")}
-            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", ...vurgu("suresiz") }}>
               {[["d", "Şimdi çözdü"], ["y", "Yine olmadı"]].map(([k, ad]) => <button key={k} data-testid={"zh-suresiz-" + k} onClick={() => sGuncelle(soruNo, { suresiz: s.suresiz === k ? "" : k, ipucu1: "", ipucu2: "" })} style={cip(s.suresiz === k, k === "d" ? "#1A8C5B" : "#C0392B")}>{ad}</button>)}
-            </div>
+            </div>{vurguYazi("suresiz")}
             {s.suresiz === "d" && <><div style={{ fontSize: 11, color: MUTED, margin: "5px 0 3px" }}>Sor: \"İlk seferde neden olmadı sence?\"</div>
               <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>{ZH_NEDEN.map(([k, ad, boy]) => <button key={k} data-testid={"zh-neden-" + k} onClick={() => sGuncelle(soruNo, { neden: s.neden === k ? "" : k })} style={cip(s.neden === k, zhSeviye2Renk(boy))}>{ad}</button>)}</div></>}
             {s.suresiz === "y" && <>
               {adimBas(4, "1. ipucu · bilgiyi hatırlat")}
               <div style={{ fontSize: 11.5, background: "#F3F0FC", borderRadius: 6, padding: "5px 8px", marginBottom: 4 }}>{b ? b.ipucu1 : "Sorunun konusunu, gereken kavramı ya da formülü hatırlat (çözüm yolunu söyleme)."}</div>
-              <div style={{ display: "flex", gap: 4 }}>{[["d", "Çözdü"], ["y", "Çözemedi"]].map(([k, ad]) => <button key={k} data-testid={"zh-ipucu1-" + k} onClick={() => sGuncelle(soruNo, { ipucu1: s.ipucu1 === k ? "" : k, ipucu2: "" })} style={cip(s.ipucu1 === k, k === "d" ? "#1A8C5B" : "#C0392B")}>{ad}</button>)}</div>
+              <div style={{ display: "flex", gap: 4, ...vurgu("ipucu1") }}>{[["d", "Çözdü"], ["y", "Çözemedi"]].map(([k, ad]) => <button key={k} data-testid={"zh-ipucu1-" + k} onClick={() => sGuncelle(soruNo, { ipucu1: s.ipucu1 === k ? "" : k, ipucu2: "" })} style={cip(s.ipucu1 === k, k === "d" ? "#1A8C5B" : "#C0392B")}>{ad}</button>)}</div>{vurguYazi("ipucu1")}
             </>}
             {s.ipucu1 === "y" && <>
               {adimBas(5, "2. ipucu · ilk adımı göster")}
               <div style={{ fontSize: 11.5, background: "#FBF3E6", borderRadius: 6, padding: "5px 8px", marginBottom: 4 }}>{b ? b.ipucu2 : "Çözümün ilk adımını birlikte yapın, gerisini öğrenciye bırakın."}</div>
-              <div style={{ display: "flex", gap: 4 }}>{[["d", "Çözdü"], ["y", "Yine çözemedi"]].map(([k, ad]) => <button key={k} data-testid={"zh-ipucu2-" + k} onClick={() => sGuncelle(soruNo, { ipucu2: s.ipucu2 === k ? "" : k })} style={cip(s.ipucu2 === k, k === "d" ? "#1A8C5B" : "#C0392B")}>{ad}</button>)}</div>
+              <div style={{ display: "flex", gap: 4, ...vurgu("ipucu2") }}>{[["d", "Çözdü"], ["y", "Yine çözemedi"]].map(([k, ad]) => <button key={k} data-testid={"zh-ipucu2-" + k} onClick={() => sGuncelle(soruNo, { ipucu2: s.ipucu2 === k ? "" : k })} style={cip(s.ipucu2 === k, k === "d" ? "#1A8C5B" : "#C0392B")}>{ad}</button>)}</div>{vurguYazi("ipucu2")}
             </>}
           </>}
 
@@ -44386,6 +44489,10 @@ function ZihinHaritasiPaneli({ seciliAd, seciliSinif, seciliNumara, zihinHaritas
         </div>)}
 
         {form && adim === "oz" && (<div data-testid="zh-oz" style={{ ...kart, border: "1.5px solid #1F5F8B" }}>
+          {yarimlar.length > 0 && <div data-testid="zh-oz-yarim" style={{ background: "#FDEBDD", border: "1px solid #E0661B", borderRadius: 8, padding: "6px 9px", marginBottom: 8, fontSize: 11.5 }}>
+            <b style={{ color: "#B4500F" }}>{yarimlar.length} soru yarım kaldı</b> — kuyuya ve analize girmez. Tamamlamak için dokunun:
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>{yarimlar.map(y => { const x = form.sorular[y.j], bb = x.k === "banka" ? zhBanka(x.bid) : null; return <button key={y.j} onClick={() => setAdim(y.j)} style={cip(true, "#E0661B")}>{bb ? bb.id : `${x.ders || "?"} ${x.no || ""}`} · {ZH_ADIM_AD[y.e]}</button>; })}</div>
+          </div>}
           {baslik("Öğrencinin kendi gözünden (öz bildirim)")}
           <div style={{ fontSize: 11, color: MUTED, marginBottom: 6 }}>Öğrenciye okuyun ya da kendisi işaretlesin: \"Denemelerde bu senin için ne kadar geçerli?\" İsteğe bağlıdır; doldurulursa sonuç üç kaynaktan birleşir.</div>
           {ZH_OZ.map(([boy, m], i) => <div key={i} style={{ display: "flex", gap: 6, alignItems: "center", padding: "4px 0", borderTop: i ? `1px solid ${BORDER}` : "none", flexWrap: "wrap" }}>
@@ -44412,20 +44519,26 @@ function ZihinHaritasiPaneli({ seciliAd, seciliSinif, seciliNumara, zihinHaritas
         )}
 
         {!form && (veriVar ? (<>
+          {A.yarim.length > 0 && <div data-testid="zh-yarim-serit" onClick={() => { const y = A.yarim[0], o = oturumlar.find(oo => oo.id === y._ot); if (!o) return; setForm(JSON.parse(JSON.stringify(o))); setAdim(y._j); }} style={{ background: "#FDEBDD", border: "1.5px solid #E0661B", borderRadius: 9, padding: "8px 10px", marginBottom: 8, fontSize: 12, cursor: "pointer", lineHeight: 1.45 }}>
+            <b style={{ color: "#B4500F" }}>⚠ {A.yarim.length} soru yarım kaldı</b>, zihin kuyusuna ve analize girmedi. <u>Tamamlamak için dokunun</u> <span style={{ color: MUTED }}>(eksik adım: {ZH_ADIM_AD[zhEksikAdim(A.yarim[0])] || "—"})</span>
+          </div>}
           <div id={raporId}>
             <div style={{ fontSize: 13, fontWeight: 900, color: "#1F5F8B", marginBottom: 6 }}>🗺️ Zihin Haritası — {seciliAd}</div>
             <div data-testid="zh-degerlendirme" style={{ ...kart, background: "#FFFDF5", border: "1px solid #F2D58A" }}>
               {baslik("Değerlendirme")}
+              {genelYorum && <div data-testid="zh-genel-yorum" style={{ fontSize: 12.5, lineHeight: 1.6, textAlign: "justify", hyphens: "auto", marginBottom: 8, paddingBottom: 8, borderBottom: "1px dashed #F2D58A" }}><b>Genel yorum.</b> {genelYorum}</div>}
               <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, lineHeight: 1.6, textAlign: "justify", hyphens: "auto" }} lang="tr">{A.bulgular.map((x, i) => <li key={i}>{zhKalin(x)}</li>)}</ul>
               {A.oneriler.length > 0 && <><div style={{ fontSize: 11.5, fontWeight: 800, color: "#1A8C5B", margin: "8px 0 3px" }}>Ne yapılabilir?</div>
                 <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.55, textAlign: "justify", hyphens: "auto" }} lang="tr">{A.oneriler.map((o, i) => <li key={i}>{o}</li>)}</ol></>}
               {A.yonlendir.map((y, i) => <div key={i} style={{ marginTop: 8, fontSize: 11.5, background: "#FDF0EE", borderRadius: 6, padding: "5px 8px", lineHeight: 1.5 }}><b>Yönlendirme notu:</b> {y}</div>)}
+              {kayitliYorum && <div data-testid="zh-kayitli-yorum" style={{ marginTop: 8, fontSize: 12.5, lineHeight: 1.6, textAlign: "justify", hyphens: "auto", background: "#fff", border: "1px solid #E5DCC0", borderRadius: 6, padding: "6px 9px", whiteSpace: "pre-line" }}><b>Danışman yorumu</b>{yorumOt && yorumOt.yorumTarih ? <span style={{ color: MUTED, fontSize: 10.5 }}> · {yorumOt.yorumTarih}</span> : null}<br />{kayitliYorum}</div>}
               <div style={{ fontSize: 10, color: MUTED, marginTop: 8 }}>Bu bir tarama ve gözlem aracıdır; tanı koymaz, norm puanı vermez. Puanlar (0–100) aynı öğrencinin boyutlarını birbiriyle karşılaştırmak içindir.</div>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(270px,1fr))", gap: 8 }}>
               <div style={kart}>{baslik("Zihin profili")}<ZhRadar A={A} />{A.oz && <div style={{ fontSize: 9.5, color: MUTED, textAlign: "center" }}>Dolu alan: birleşik puan · kesikli çizgi: öğrencinin öz bildirimi</div>}</div>
               {A.n > 0 && <div style={kart}>{baslik("Zihin kuyusu — sorular nerede takıldı?")}<ZhKuyu A={A} /></div>}
             </div>
+            {A.yuk.length > 0 && <div style={kart}>{baslik("Okuma yükü — LGS süresi nereye gidiyor?")}<ZhYuk A={A} /></div>}
             <div style={kart}>{baslik("Üç kaynak karşılaştırması")}<ZhKaynak A={A} />{A.denNot.length > 0 && <div style={{ fontSize: 10, color: MUTED, marginTop: 5 }}>Deneme verisi: {A.denNot.slice(0, 4).join(" · ")}</div>}</div>
             {A.n > 0 && <div style={kart}>{baslik("Süre — okuma ve çözüm")}<ZhSure A={A} /></div>}
             {A.n > 0 && <div style={{ ...kart, overflowX: "auto" }}>{baslik("Soru soru")}
@@ -44443,6 +44556,15 @@ function ZihinHaritasiPaneli({ seciliAd, seciliSinif, seciliNumara, zihinHaritas
                   <td style={{ padding: "4px 5px" }}>{[x.his, x.neden && (ZH_NEDEN.find(z => z[0] === x.neden) || [])[1]].filter(Boolean).join(" · ") || "—"}</td></tr>; })}</tbody>
               </table></div>}
           </div>
+          {yorumOt && <div style={{ ...kart, background: "#FFFDF5" }}>
+            {baslik("Danışman yorumu")}
+            <div style={{ fontSize: 10.5, color: MUTED, marginBottom: 5 }}>Kendi değerlendirmenizi yazın; kaydedilen yorum değerlendirme kutusunda ve PDF'te görünür. {kapsam === "hepsi" ? `(Son oturuma kaydedilir: ${yorumOt.tarih})` : ""}</div>
+            <textarea data-testid="zh-yorum" value={yorumTaslak} onChange={e => setYorumTaslak(e.target.value)} rows={5} placeholder="Örn. Görüşmede sözel soruları anlamakta zorlanmadı; asıl kayıp okuma temposunda..." style={{ width: "100%", padding: 8, borderRadius: 8, border: `1px solid ${BORDER}`, fontSize: 12.5, lineHeight: 1.5, boxSizing: "border-box", fontFamily: "inherit" }} />
+            <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+              <button data-testid="zh-yorum-taslak" onClick={() => setYorumTaslak(t => (t ? t.trimEnd() + "\n\n" : "") + genelYorum)} disabled={!genelYorum} style={cip(false)}>Genel yorumu taslak olarak ekle</button>
+              <button data-testid="zh-yorum-kaydet" onClick={yorumKaydet} disabled={yorumTaslak === (yorumOt.yorum || "")} style={{ ...cip(yorumTaslak !== (yorumOt.yorum || ""), "#1F5F8B"), marginLeft: "auto" }}>💾 Yorumu kaydet</button>
+            </div>
+          </div>}
           <button onClick={() => raporIndir(raporId, "Zihin_Haritasi_" + String(seciliAd).replace(/\s+/g, "_"))} style={{ width: "100%", padding: 8, borderRadius: 9, border: "1px solid #1F5F8B", background: CARD, color: "#1F5F8B", fontWeight: 800, cursor: "pointer" }}>📄 PDF olarak indir</button>
         </>) : <div style={{ fontSize: 11.5, color: MUTED }}>Henüz oturum yok. "Yeni zihin haritası oturumu" ile başlayın. Hazır bankadaki Hızlı set (8 soru) yaklaşık 25 dakika sürer.</div>)}
         <div style={{ position: "absolute", left: -10000, top: 0, width: 760 }} aria-hidden="true"><div id={kagitId}><ZhKagit idler={kagitIdler} /></div></div>

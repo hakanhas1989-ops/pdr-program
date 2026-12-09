@@ -40326,6 +40326,12 @@ ${kademe ? "Planı öğrencinin yaş/gelişim dönemine uygun şekilde oluştur.
     await saveMudahalePlan(updated);
     setAcikOturum(null);
   }
+  async function handleAbGuncelle(ogrenci, ogrenciSinif, id, ab) {
+    const mevcutPlanlar = pdrSozlukOku(mudahalePlan, ogrenci, ogrenciSinif) || [];
+    const updated = pdrSozlukYaz(mudahalePlan, ogrenci, ogrenciSinif, mevcutPlanlar.map(p => p.id === id ? { ...p, ab } : p));
+    setMudahalePlan(updated);
+    await saveMudahalePlan(updated);
+  }
   async function handleSkOturumKaydet(ogrenci, ogrenciSinif, id, oturumNo, v) {
     const mevcutPlanlar = pdrSozlukOku(mudahalePlan, ogrenci, ogrenciSinif) || [];
     const updated = pdrSozlukYaz(mudahalePlan, ogrenci, ogrenciSinif, mevcutPlanlar.map(p => {
@@ -40511,6 +40517,7 @@ ${kademe ? "Planı öğrencinin yaş/gelişim dönemine uygun şekilde oluştur.
                       </div>
                     )}
                     <MudahaleGorsel p={p} />
+                    <MudahaleAB p={p} onGuncelle={(ab) => handleAbGuncelle(p.ogrenci, p.ogrenciSinif, p.id, ab)} />
                     {p.oturumlar && p.oturumlar.length > 0 && (() => {
                       const tamamlanan = p.oturumlar.filter(o=>o.tamamlandi).length;
                       const puanliOturumlar = p.oturumlar.filter(o=>o.tamamlandi && typeof o.puan === "number");
@@ -44682,8 +44689,9 @@ function MudahaleGorsel({ p }) {
   );
 }
 // ── Okul geneli: her öğrenci bir baş (İstatistik ekranı) ──
-function KgOkulBaslar({ ogrenciler, records, aktifYil, kademe }) {
-  const [duzey, setDuzey] = useState("");
+// İki görünüm: görüşme sayısı ya da Zihin Haritası'ndaki ana tıkanma noktası
+function KgOkulBaslar({ ogrenciler, records, aktifYil, kademe, zihinHaritasi }) {
+  const [duzey, setDuzey] = useState(""), [mod, setMod] = useState("gorusme");
   const veri = useMemo(() => {
     const ogr = (ogrenciler || []).filter(o => (!o.yil || o.yil === aktifYil) && pdrKademeUyumlu(o.className, kademe));
     const gor = (records || []).filter(r => (r.meetingType || "Öğrenci") === "Öğrenci");
@@ -44691,27 +44699,117 @@ function KgOkulBaslar({ ogrenciler, records, aktifYil, kademe }) {
       const ad = o.studentName || o.name || "";
       const n = gor.filter(r => pdrAyniOgrenci(r.studentName, r.className, ad, o.className, r.numara, o.numara)).length;
       const d = (String(o.className || "").match(/\d{1,2}/) || [""])[0];
-      return { sinif: o.className || "", d, n };
+      let tik = null;
+      const ot = zihinHaritasi ? (pdrSozlukOku(zihinHaritasi, ad, o.className, o.numara) || []) : [];
+      if (ot.length && typeof zhAnaliz === "function") { const A = zhAnaliz(ot, [], []); if (A.n || A.oz) { const t = A.sira[0]; tik = t && t[2] >= 35 ? t[0] : "yok"; } }
+      return { sinif: o.className || "", d, n, tik };
     }).sort((a, b) => String(a.sinif).localeCompare(String(b.sinif), "tr", { numeric: true }));
-  }, [ogrenciler, records, aktifYil, kademe]);
+  }, [ogrenciler, records, aktifYil, kademe, zihinHaritasi]);
   if (!veri.length) return null;
   const duzeyler = [...new Set(veri.map(v => v.d).filter(Boolean))].sort((a, b) => a - b);
-  const KADEME = [["Görüşülmedi", 0], ["1 görüşme", 1], ["2-3 görüşme", 2], ["4 ve üzeri", 4]];
-  const renk = (n) => n >= 4 ? "#0B5E43" : n >= 2 ? "#1A8C5B" : "#5FBF93";
-  const gorusulen = veri.filter(v => v.n > 0).length, secilen = duzey ? veri.filter(v => v.d === duzey) : veri;
-  const secGor = secilen.filter(v => v.n > 0).length;
+  const secilen = duzey ? veri.filter(v => v.d === duzey) : veri;
+  const zhVar = veri.some(v => v.tik);
+  const boyutRenk = (k) => k === "yok" ? "#8FBFA8" : ((typeof ZH_BOYUT !== "undefined" && ZH_BOYUT.find(b => b[0] === k)) || [])[2] || "#999";
+  const boyutAd = (k) => k === "yok" ? "Belirgin yok" : (typeof ZH_KISA !== "undefined" ? ZH_KISA[k] : k);
+  const gRenk = (n) => n >= 4 ? "#0B5E43" : n >= 2 ? "#1A8C5B" : "#5FBF93";
+  const tikMod = mod === "tikanma" && zhVar;
+  const olculen = secilen.filter(v => v.tik), sayim = {};
+  olculen.forEach(v => { sayim[v.tik] = (sayim[v.tik] || 0) + 1; });
+  const tikSira = Object.entries(sayim).sort((a, b) => (a[0] === "yok") - (b[0] === "yok") || b[1] - a[1]);
+  const gorusulen = veri.filter(v => v.n > 0).length, secGor = secilen.filter(v => v.n > 0).length;
+  const baslik = tikMod ? `Zihin Haritası: [${olculen.length} öğrenci] ölçüldü` : `Bu yıl [${gorusulen} öğrenciyle] görüşüldü`;
+  const alt = tikMod ? `Renk, öğrencinin ana tıkanma noktası${duzey ? ` · ${duzey}. sınıflar` : ""}` : `Her baş bir öğrenci · toplam ${veri.length} öğrenci${duzey ? ` · ${duzey}. sınıflarda ${secGor}/${secilen.length}` : ""}`;
+  const enSik = tikSira.find(([k]) => k !== "yok");
+  const dip = tikMod
+    ? (enSik && olculen.length >= 3 ? `${duzey ? duzey + ". sınıflarda" : "Ölçülen öğrencilerde"} en sık tıkanma ${boyutAd(enSik[0]).toLocaleLowerCase("tr")} (%${Math.round(100 * enSik[1] / olculen.length)}). Aynı tıkanmayı yaşayan öğrenciler için bireysel görüşme yerine grup çalışması planlanabilir.` : "Ölçülen öğrenci sayısı arttıkça okul geneli desen netleşir.") + " Soluk başlar henüz ölçülmeyenlerdir. Ad gösterilmez."
+    : "Renk tonu görüşme sayısını gösterir; soluk başlar bu yıl hiç görüşülmemiş öğrencilerdir. Ad gösterilmez; sınıfa ve veliye ekrandan gösterilebilir.";
+  const cipS = (on, renk = "#1A8C5B") => ({ padding: "3px 9px", borderRadius: 12, fontSize: 10.5, fontWeight: 700, cursor: "pointer", border: `1px solid ${on ? renk : "#D6DAE0"}`, background: on ? renk : "transparent", color: on ? "#fff" : "#6B7280" });
   return (
-    <KgPanel tema="okul" testid="kg-okul-baslar" baslik={`Bu yıl [${gorusulen} öğrenciyle] görüşüldü`} alt={`Her baş bir öğrenci · toplam ${veri.length} öğrenci${duzey ? ` · ${duzey}. sınıflarda ${secGor}/${secilen.length}` : ""}`}
-      dip="Renk tonu görüşme sayısını gösterir; soluk başlar bu yıl hiç görüşülmemiş öğrencilerdir. Ad gösterilmez; sınıfa ve veliye ekrandan gösterilebilir.">
+    <KgPanel tema="okul" testid="kg-okul-baslar" baslik={baslik} alt={alt} dip={dip}>
+      {zhVar && <div style={{ display: "flex", gap: 4, justifyContent: "center", marginBottom: 6 }}>
+        <button data-testid="kg-mod-gorusme" onClick={() => setMod("gorusme")} style={cipS(!tikMod, "#2F6FD0")}>Görüşme sayısı</button>
+        <button data-testid="kg-mod-tikanma" onClick={() => setMod("tikanma")} style={cipS(tikMod, "#2F6FD0")}>Tıkanma noktası</button>
+      </div>}
       <div style={{ display: "flex", gap: 4, flexWrap: "wrap", justifyContent: "center", marginBottom: 8 }}>
-        {["", ...duzeyler].map(d => <button key={d || "h"} data-testid={"kg-duzey-" + (d || "hepsi")} onClick={() => setDuzey(d)} style={{ padding: "3px 9px", borderRadius: 12, fontSize: 10.5, fontWeight: 700, cursor: "pointer", border: `1px solid ${duzey === d ? "#1A8C5B" : "#D6DAE0"}`, background: duzey === d ? "#1A8C5B" : "transparent", color: duzey === d ? "#fff" : "#6B7280" }}>{d ? `${d}. sınıf` : "Hepsi"}</button>)}
+        {["", ...duzeyler].map(d => <button key={d || "h"} data-testid={"kg-duzey-" + (d || "hepsi")} onClick={() => setDuzey(d)} style={cipS(duzey === d)}>{d ? `${d}. sınıf` : "Hepsi"}</button>)}
       </div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 3, justifyContent: "center" }}>
-        {veri.map((v, i) => <div key={i} title={`${v.sinif} · ${v.n} görüşme`} style={{ opacity: duzey && v.d !== duzey ? .18 : 1, transition: "opacity .2s" }}><KgBasOn renk={renk(v.n)} soluk={v.n === 0} parla={v.n >= 4} boyut={veri.length > 300 ? 12 : veri.length > 150 ? 14 : 17} /></div>)}
+        {veri.map((v, i) => <div key={i} title={`${v.sinif}${tikMod ? " · " + (v.tik ? boyutAd(v.tik) : "ölçülmedi") : ` · ${v.n} görüşme`}`} style={{ opacity: duzey && v.d !== duzey ? .18 : 1, transition: "opacity .2s" }}>
+          {tikMod ? <KgBasOn renk={v.tik ? boyutRenk(v.tik) : "#999"} soluk={!v.tik} parla={!!v.tik && v.tik !== "yok"} boyut={veri.length > 300 ? 12 : veri.length > 150 ? 14 : 17} />
+            : <KgBasOn renk={gRenk(v.n)} soluk={v.n === 0} parla={v.n >= 4} boyut={veri.length > 300 ? 12 : veri.length > 150 ? 14 : 17} />}
+        </div>)}
       </div>
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", justifyContent: "center", marginTop: 8 }}>
-        {KADEME.map(([ad, n]) => <span key={ad} style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 9.5, color: "#6B7280" }}><KgBasOn renk={renk(n)} soluk={n === 0} boyut={11} />{ad}</span>)}
+      {tikMod ? <div data-testid="kg-tik-lejant" style={{ display: "flex", gap: "4px 12px", flexWrap: "wrap", justifyContent: "center", marginTop: 8 }}>
+          {tikSira.map(([k, c]) => <span key={k} style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 10, color: "#4B5563" }}><KgBasOn renk={boyutRenk(k)} boyut={11} />{boyutAd(k)} <b>%{Math.round(100 * c / olculen.length)}</b> ({c})</span>)}
+        </div>
+        : <div style={{ display: "flex", gap: 10, flexWrap: "wrap", justifyContent: "center", marginTop: 8 }}>
+          {[["Görüşülmedi", 0], ["1 görüşme", 1], ["2-3 görüşme", 2], ["4 ve üzeri", 4]].map(([ad, n]) => <span key={ad} style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 9.5, color: "#6B7280" }}><KgBasOn renk={gRenk(n)} soluk={n === 0} boyut={11} />{ad}</span>)}
+        </div>}
+    </KgPanel>
+  );
+}
+// ── Tek-vaka (AB) deseni: müdahale işe yaradı mı? ──
+// A: müdahale öncesi başlangıç ölçümleri, B: müdahale sürecindeki ölçümler.
+// Etki: NAP (Nonoverlap of All Pairs; Parker ve Vannest, 2009) — her A-B çiftinde B'nin
+// daha iyi olma oranı (eşitlik yarım sayılır). <0,66 zayıf/belirsiz · 0,66-0,92 orta · ≥0,93 güçlü.
+function kgNap(a, b, iyiYon) {
+  if (!a.length || !b.length) return null;
+  let t = 0; a.forEach(x => b.forEach(y => { t += y === x ? .5 : ((iyiYon === "asagi" ? y < x : y > x) ? 1 : 0); }));
+  return t / (a.length * b.length);
+}
+function kgNapDuzey(n) { return n == null ? null : n >= .93 ? ["Güçlü etki", "#1A8C5B"] : n >= .66 ? ["Orta düzey etki", "#B45309"] : ["Zayıf ya da belirsiz etki", "#C0392B"]; }
+function MudahaleAB({ p, onGuncelle }) {
+  const sk = p.kaynak === "sinav-kaygisi-program";
+  const ab = p.ab || { ad: sk ? "Kaygı termometresi (0-10)" : "", iyiYon: "asagi", olcumler: [] };
+  const [acik, setAcik] = useState(!!(p.ab && p.ab.olcumler && p.ab.olcumler.length));
+  const [faz, setFaz] = useState(ab.olcumler.some(o => o.faz === "A") ? "B" : "A"), [deger, setDeger] = useState("");
+  // Sınav kaygısı programında oturum başı termometre puanları B evresine kendiliğinden eklenir
+  const otoB = sk ? (p.oturumlar || []).filter(o => o.tamamlandi && typeof o.kaygiBas === "number").map(o => ({ faz: "B", deger: o.kaygiBas, tarih: o.uygulamaTarihi || "", oto: true, etiket: `${o.no}. ot.` })) : [];
+  const A = ab.olcumler.filter(o => o.faz === "A"), B = [...ab.olcumler.filter(o => o.faz === "B"), ...otoB];
+  const nap = kgNap(A.map(o => o.deger), B.map(o => o.deger), ab.iyiYon), dz = kgNapDuzey(nap);
+  const ort = (l) => l.length ? Math.round(10 * l.reduce((t, o) => t + o.deger, 0) / l.length) / 10 : null;
+  const virgul = (x) => x == null ? "—" : String(x).replace(".", ",");
+  const kaydet = (yama) => onGuncelle({ ...ab, ...yama });
+  const ekle = () => { const v = parseFloat(String(deger).replace(",", ".")); if (!isFinite(v)) return; kaydet({ olcumler: [...ab.olcumler, { faz, deger: v, tarih: today() }] }); setDeger(""); };
+  const sil = (i) => kaydet({ olcumler: ab.olcumler.filter((_, j) => j !== i) });
+  if (!acik) return <button data-testid="ab-ac" onClick={() => setAcik(true)} style={{ width: "100%", padding: "8px", borderRadius: 9, border: "1px dashed #2F6FD0", background: "#F3F7FD", color: "#2F6FD0", fontSize: 11.5, fontWeight: 700, cursor: "pointer", margin: "6px 0" }}>📈 Müdahale işe yaradı mı? (başlangıç ve süreç ölçümü)</button>;
+  const nA = A.length, tum = [...A.map((o, i) => ({ ...o, x: i + 1 })), ...B.map((o, i) => ({ ...o, x: nA + i + 1 }))];
+  const yMax = Math.max(10, ...tum.map(o => o.deger)) * 1.1;
+  const inp = { padding: 5, borderRadius: 7, border: "1px solid #D6DAE0", fontSize: 11.5 };
+  return (
+    <KgPanel tema="mudahale" testid="kg-ab" baslik="Müdahale [işe yaradı] mı?" alt="Tek-vaka (AB) deseni: başlangıç ölçümleri (A) ile müdahale sürecindeki ölçümler (B) karşılaştırılır."
+      dip={`Etki puanı NAP (Parker ve Vannest, 2009): her başlangıç-süreç çiftinde süreç ölçümünün daha iyi olma oranı. 0,66 altı zayıf ya da belirsiz, 0,66-0,92 orta, 0,93 ve üstü güçlü etki. Güvenilir yorum için her evrede en az 3 ölçüm gerekir; başlangıç ölçümleri müdahaleden önce, aynı yolla alınmalıdır.${sk ? " Oturum başı kaygı termometresi puanları süreç (B) evresine kendiliğinden eklenir." : ""}`}>
+      <div style={{ display: "flex", gap: 5, flexWrap: "wrap", alignItems: "center", marginBottom: 6 }}>
+        <input data-testid="ab-ad" value={ab.ad} onChange={e => kaydet({ ad: e.target.value })} placeholder="Ölçülen şey (ör. derse geç kalma sayısı / hafta)" style={{ ...inp, flex: 1, minWidth: 170 }} />
+        <select data-testid="ab-yon" value={ab.iyiYon} onChange={e => kaydet({ iyiYon: e.target.value })} style={inp}><option value="asagi">Azalması iyi</option><option value="yukari">Artması iyi</option></select>
       </div>
+      <div style={{ display: "flex", gap: 5, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
+        <select data-testid="ab-faz" value={faz} onChange={e => setFaz(e.target.value)} style={inp}><option value="A">A · Başlangıç (müdahale öncesi)</option><option value="B">B · Müdahale süreci</option></select>
+        <input data-testid="ab-deger" value={deger} onChange={e => setDeger(e.target.value)} onKeyDown={e => e.key === "Enter" && ekle()} inputMode="decimal" placeholder="Değer" style={{ ...inp, width: 70 }} />
+        <button data-testid="ab-ekle" onClick={ekle} style={{ ...inp, background: "#127C7C", color: "#fff", border: "none", fontWeight: 800, cursor: "pointer" }}>Ekle</button>
+      </div>
+      {tum.length > 0 && <>
+        <KgLejant l={[["Başlangıç (A)", "#7A8699"], ["Müdahale (B)", "#127C7C"], ["Evre ortalaması", "#ffffff", true]]} />
+        <KgEgri yMax={yMax} bant={nA ? [1, nA + 0.5] : null}
+          seriler={[
+            ...(nA ? [{ ad: "A", renk: "#7A8699", noktalar: A.map((o, i) => [i + 1, o.deger]), isaretler: A.map((o, i) => ({ x: i + 1, y: o.deger })) }] : []),
+            ...(B.length ? [{ ad: "B", renk: "#127C7C", noktalar: B.map((o, i) => [nA + i + 1, o.deger]), isaretler: B.map((o, i) => ({ x: nA + i + 1, y: o.deger })) }] : []),
+            ...(nA ? [{ ad: "ortA", renk: "#ffffff", kesikli: true, noktalar: [[1, ort(A)], [Math.max(1.4, nA), ort(A)]] }] : []),
+            ...(B.length ? [{ ad: "ortB", renk: "#ffffff", kesikli: true, noktalar: [[nA + 1, ort(B)], [Math.max(nA + 1.4, nA + B.length), ort(B)]] }] : []),
+          ]}
+          xEtiketler={tum.map(o => [o.x, o.etiket || (o.x <= nA ? `A${o.x}` : `B${o.x - nA}`)])} />
+        <div style={{ display: "flex", gap: 6, margin: "8px 0" }}>
+          <div style={{ flex: 1, textAlign: "center", background: "#F6F7F9", borderRadius: 8, padding: 6 }}><div style={{ fontSize: 9.5, color: "#6B7280" }}>A ortalaması</div><b>{virgul(ort(A))}</b> <span style={{ fontSize: 9.5, color: "#6B7280" }}>({nA} ölçüm)</span></div>
+          <div style={{ flex: 1, textAlign: "center", background: "#F6F7F9", borderRadius: 8, padding: 6 }}><div style={{ fontSize: 9.5, color: "#6B7280" }}>B ortalaması</div><b>{virgul(ort(B))}</b> <span style={{ fontSize: 9.5, color: "#6B7280" }}>({B.length} ölçüm)</span></div>
+          <div data-testid="ab-nap" style={{ flex: 1.3, textAlign: "center", background: dz ? dz[1] + "14" : "#F6F7F9", border: `1.5px solid ${dz ? dz[1] : "#D6DAE0"}`, borderRadius: 8, padding: 6 }}><div style={{ fontSize: 9.5, color: "#6B7280" }}>Etki (NAP)</div><b style={{ color: dz ? dz[1] : "#6B7280" }}>{nap == null ? "—" : nap.toFixed(2).replace(".", ",")}</b><div style={{ fontSize: 9.5, color: dz ? dz[1] : "#6B7280", fontWeight: 700 }}>{dz ? dz[0] : "iki evre de gerekli"}</div></div>
+        </div>
+        {(nA < 3 || B.length < 3) && <div style={{ fontSize: 10.5, color: "#B45309", marginBottom: 6 }}>Her evrede en az 3 ölçüm olmadan sonuç güvenilir değildir (şu an A: {nA}, B: {B.length}).</div>}
+        <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+          {ab.olcumler.map((o, i) => <span key={i} style={{ fontSize: 10, background: o.faz === "A" ? "#EEF0F3" : "#E3F2F2", borderRadius: 10, padding: "2px 7px" }}>{o.faz} · {o.deger}{o.tarih ? ` · ${o.tarih}` : ""} <button onClick={() => sil(i)} style={{ background: "none", border: "none", color: "#C0392B", cursor: "pointer", padding: 0, fontSize: 10 }}>✕</button></span>)}
+          {otoB.length > 0 && <span style={{ fontSize: 10, color: "#6B7280" }}>+ {otoB.length} oturum termometresi (otomatik)</span>}
+        </div>
+      </>}
+      {!tum.length && <div style={{ fontSize: 11, color: "#6B7280", textAlign: "center" }}>Önce müdahaleden önceki birkaç ölçümü A evresi olarak ekleyin (ör. 3 hafta boyunca haftalık değer).</div>}
     </KgPanel>
   );
 }
@@ -45173,6 +45271,146 @@ function ZhLgsSecici({ form, setForm, cip }) {
     </div>
   );
 }
+// ── Sıradaki en faydalı adım: iki boyut arasında kararsızsa onları ayıracak soruyu öner ──
+const ZH_AYIRT = {
+  "anlama|tempo": { metin: "Uzun metinli bir soruyu süresiz sor. Süre kalkınca çözerse sorun hızdır; süresizken de ne istendiğini anlatamıyorsa anlama.", tur: ["anlama"], lgs: "uzun metinli Türkçe" },
+  "dikkat|tempo": { metin: "Olumsuz köklü kısa bir soru sor ve kronometreyi izle. Hızlı cevaplayıp yanılıyorsa dikkat (acele); yavaş ama doğruysa hız.", tur: ["dikkat"], lgs: "olumsuz köklü" },
+  "kaygi|tempo": { metin: "Aynı zorlukta iki soruyu önce süreli, sonra 'süre yok, acele etme' diyerek sor; ardından nasıl hissettiğini sor. Süresizde rahatlıyor ve gerginlik bildiriyorsa kaygı ağır basıyor.", tur: ["yol", "anlama"] },
+  "anlama|dikkat": { metin: "Soruyu kendi cümlesiyle anlatmasını iste. Doğru anlatıp yine yanılıyorsa dikkat; anlatamıyorsa anlama.", tur: ["anlama", "dikkat"] },
+  "dikkat|kaygi": { metin: "Kolay bir soruyu sakin ortamda, süre vermeden sor. Yine kaçırıyorsa dikkat; sakin ortamda hatasızsa kaygı.", tur: ["dikkat"] },
+  "anlama|kaygi": { metin: "Uzun metinli soruyu süresiz ve rahat bir ortamda sor. Rahatken anlıyorsa kaygı; rahatken de anlamıyorsa anlama.", tur: ["anlama"] },
+  "hatirlama|konu": { metin: "Kısa bir bilgi sorusu sor; çözemezse yalnızca kavramı hatırlat. Hatırlatınca çözüyorsa bilgi var ama çağrılamıyor; yine çözemiyorsa konu eksiği.", tur: ["hatirlama"] },
+  "konu|yol": { metin: "Çok adımlı bir soruda takılınca yalnızca ilk adımı göster. İlk adımla devam edebiliyorsa yol bulma; edemiyorsa konu eksiği.", tur: ["yol"] },
+  "hatirlama|yol": { metin: "Önce bilgiyi hatırlat, çözemezse ilk adımı göster. Hangi ipucunda çözdüğü, iki olasılığı ayırır.", tur: ["hatirlama", "yol"] },
+  "anlama|konu": { metin: "Soruyu kendi cümlesiyle anlatmasını iste. Doğru anlatıyor ama çözemiyorsa konu eksiği; anlatamıyorsa anlama.", tur: ["anlama", "yol"] },
+};
+function zhSiradakiAdim(A) {
+  const kullanilan = new Set(A.sorular.map(s => s.bid).filter(Boolean));
+  const bankadan = (turler, n = 4) => ZH_BANKA.filter(b => turler.includes(b.tur) && !kullanilan.has(b.id)).slice(0, n).map(b => b.id);
+  const notlar = [];
+  if (!A.oz) notlar.push("Öz bildirim eksik: 14 maddelik öz bildirimi doldurmak (3-4 dk) üçüncü bir kaynak ekler.");
+  if (A.n < 6) return { tur: "az", baslik: "Önce biraz daha kanıt", metin: `Şu ana kadar ${A.n} tamamlanmış soru var. Güvenilir bir tablo için en az 6 soru gerekir; farklı türlerden birkaç soru daha ekleyin.`, idler: ZH_HIZLI.filter(id => !kullanilan.has(id)).slice(0, Math.max(3, 6 - A.n)), notlar };
+  const s = A.sira.filter(x => x[2] >= 30);
+  if (s.length >= 2 && s[0][2] - s[1][2] <= 12) {
+    const anahtar = [s[0][0], s[1][0]].sort().join("|"), r = ZH_AYIRT[anahtar];
+    return { tur: "kararsiz", baslik: "İki olasılık neredeyse eşit", ikili: [s[0], s[1]], metin: r ? r.metin : `${ZH_KISA[s[0][0]]} ile ${ZH_KISA[s[1][0]]} arasında karar vermek için bu iki boyutu öne çıkaran birkaç soru daha deneyin.`, idler: bankadan(r ? r.tur : ["anlama", "dikkat", "yol", "hatirlama"]), lgs: r && r.lgs, notlar };
+  }
+  if (s.length) return { tur: "net", baslik: "Bulgu yeterince net", metin: `Ana tıkanma noktası ${ZH_KISA[s[0][0]].toLocaleLowerCase("tr")} (${s[0][2]}/100) ve diğerlerinden ayrışıyor. Yeni ölçüm yerine müdahaleye geçmek daha verimli${s[0][0] === "kaygi" ? "; Müdahale Planı'ndaki hazır Sınav Kaygısı programı uygun olabilir" : ""}. Birkaç hafta sonra aynı türde sorularla tekrar ölçüp gelişimi görün.`, idler: [], notlar };
+  return { tur: "yok", baslik: "Belirgin tıkanma yok", metin: "Hiçbir boyut belirgin değil. Daha zor ya da daha uzun sorularla (gerçek LGS'den 'zor' ve 'çok zor') sınırı zorlamak bilgi verir.", idler: [], lgs: "zor ve çok zor", notlar };
+}
+function ZhSiradaki({ A, onBaslat }) {
+  const r = zhSiradakiAdim(A);
+  return (
+    <KgPanel tema="zihin" testid="kg-siradaki" baslik="Sıradaki [en faydalı] adım" alt={r.baslik}>
+      {r.ikili && <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+        {r.ikili.map(([k, ad, p], i) => { const renk = (ZH_BOYUT.find(b => b[0] === k) || [])[2] || "#2F6FD0"; return (
+          <div key={k} style={{ flex: 1, borderRadius: 10, padding: "8px 6px", textAlign: "center", border: `1.5px solid ${renk}`, background: renk + "12" }}>
+            <div style={{ fontSize: 9.5, color: "#6B7280" }}>{i ? "2. olasılık" : "1. olasılık"}</div>
+            <div style={{ fontSize: 13, fontWeight: 800, color: renk }}>{ZH_KISA[k]}</div>
+            <div style={{ fontSize: 11, fontWeight: 700 }}>{p}/100</div>
+          </div>); })}
+      </div>}
+      <div style={{ fontSize: 12, lineHeight: 1.55, textAlign: "justify", hyphens: "auto" }} lang="tr">{r.metin}</div>
+      {r.lgs && <div style={{ fontSize: 10.5, color: "#6B7280", marginTop: 5 }}>Gerçek LGS'den seçmek isterseniz: {r.lgs} sorular.</div>}
+      {r.notlar.map((n, i) => <div key={i} style={{ fontSize: 10.5, color: "#B45309", marginTop: 5 }}>• {n}</div>)}
+      {r.idler.length > 0 && <button data-testid="zh-siradaki-baslat" onClick={() => onBaslat(r.idler)} style={{ marginTop: 9, width: "100%", padding: 9, borderRadius: 9, border: "none", background: "#1F5F8B", color: "#fff", fontWeight: 800, fontSize: 12, cursor: "pointer" }}>Bu soruları yeni oturumda aç ({r.idler.join(", ")})</button>}
+    </KgPanel>
+  );
+}
+// ── Sezgi ile ölçüm: danışmanın oturum öncesi tahmini ölçümle ne kadar örtüşüyor? ──
+function zhSezgiOzet(zihinHaritasi) {
+  const ot = Object.values(zihinHaritasi || {}).filter(Array.isArray).flat().filter(o => (o.tahmin || []).length && (o.sorular || []).length);
+  const boyut = Object.fromEntries(ZH_BOYUT.map(([k]) => [k, { tahmin: 0, dogru: 0, kacan: 0 }]));
+  const karisik = {};
+  let isabet = 0, n = 0;
+  ot.forEach(o => {
+    const A = zhAnaliz([o], [], []); if (A.n < 3) return;
+    const olc = A.sira.filter(x => x[2] >= 35).slice(0, 2).map(x => x[0]);
+    n++;
+    const tut = o.tahmin.some(t => olc.includes(t)); if (tut) isabet++;
+    o.tahmin.forEach(t => { if (!boyut[t]) return; boyut[t].tahmin++; if (olc.includes(t)) boyut[t].dogru++; else if (olc[0]) { const k = `${t}→${olc[0]}`; karisik[k] = (karisik[k] || 0) + 1; } });
+    olc.forEach(k => { if (!o.tahmin.includes(k) && boyut[k]) boyut[k].kacan++; });
+  });
+  return { n, isabet, boyut, karisik: Object.entries(karisik).sort((a, b) => b[1] - a[1]).slice(0, 3) };
+}
+function ZhSezgi({ zihinHaritasi }) {
+  const z = useMemo(() => zhSezgiOzet(zihinHaritasi), [zihinHaritasi]);
+  if (!z.n) return null;
+  const yuzde = Math.round(100 * z.isabet / z.n);
+  const satirlar = ZH_BOYUT.filter(([k]) => z.boyut[k].tahmin || z.boyut[k].kacan);
+  return (
+    <KgPanel tema="zihin" testid="kg-sezgi" baslik="Sezgim ne kadar [tuttu]?" alt={`Oturumdan önce işaretlediğin tahminler ile ölçüm sonucu · ${z.n} oturum, tüm öğrenciler`}
+      dip="Tahmin, ölçümden önce işaretlendiğinde anlamlıdır. Düşük isabet kötü bir şey değil: ölçmenin neden gerekli olduğunu gösterir. 'Gözden kaçan': ölçümde çıkıp tahmin edilmeyen boyut.">
+      <div style={{ textAlign: "center", marginBottom: 10 }}>
+        <div style={{ fontSize: 30, fontWeight: 700, color: yuzde >= 60 ? "#1A8C5B" : yuzde >= 35 ? "#B45309" : "#C0392B" }}>%{yuzde}</div>
+        <div style={{ fontSize: 11, color: "#6B7280" }}>{z.n} oturumun {z.isabet} tanesinde tahminin ölçülen ilk iki boyuttan biriyle örtüştü</div>
+      </div>
+      <KgKaynaklar kartlar={satirlar.map(([k, ad, renk]) => { const b = z.boyut[k]; return { ad: ZH_KISA[k], sembol: String(b.tahmin), renk, alt: `${b.tahmin} kez tahmin ettin · ${b.dogru} doğrulandı`, aciklama: b.kacan ? `${b.kacan} kez gözden kaçtı` : "gözden kaçmadı", deger: b.tahmin ? `%${Math.round(100 * b.dogru / b.tahmin)}` : "—", birim: b.tahmin ? "isabet" : "" }; })} />
+      {z.karisik.length > 0 && <div style={{ fontSize: 11, marginTop: 8, lineHeight: 1.55 }}><b>En sık karışanlar:</b> {z.karisik.map(([k, c]) => { const [t, o] = k.split("→"); return `"${ZH_KISA[t]}" dedin, "${ZH_KISA[o]}" çıktı (${c})`; }).join(" · ")}</div>}
+    </KgPanel>
+  );
+}
+function ZhTahminSecici({ form, setForm, cip }) {
+  const t = form.tahmin || [];
+  const tikla = (k) => setForm(f => { const l = f.tahmin || []; return { ...f, tahmin: l.includes(k) ? l.filter(x => x !== k) : [...l, k].slice(-2) }; });
+  return (
+    <div data-testid="zh-tahmin" style={{ background: "#F7F5FF", border: "1px dashed #6D5BD0", borderRadius: 8, padding: "6px 8px", margin: "6px 0" }}>
+      <div style={{ fontSize: 11, fontWeight: 700, color: "#6D5BD0" }}>Sezgin (isteğe bağlı): bu öğrenci sence en çok neden zorlanıyor?</div>
+      <div style={{ fontSize: 10, color: MUTED, marginBottom: 4 }}>Ölçümden önce en fazla 2 tane seç. Sonuç ekranında sezginle ölçüm karşılaştırılır.</div>
+      <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>{ZH_BOYUT.map(([k, ad, renk]) => <button key={k} data-testid={"zh-tahmin-" + k} onClick={() => tikla(k)} style={cip(t.includes(k), renk)}>{ZH_KISA[k]}</button>)}</div>
+    </div>
+  );
+}
+// ── Öğrenci ve veli için sade rapor (ad yerine numara, tanı ve emoji yok) ──
+const ZH_OGR = {
+  anlama: { zor: "Uzun soruları okurken sorunun senden ne istediğini kaçırabiliyorsun.", dene: ["Her soruda önce \"Bu soru benden ne istiyor?\" diye sor ve bunu bir cümleyle yaz.", "Uzun metinde önce soru kökünü oku, sonra metne dön.", "Her paragrafın yanına iki üç kelimelik not al."] },
+  tempo: { zor: "Soruları doğru çözebiliyorsun ama süre yetişmiyor.", dene: ["Önce doğru çöz, sonra süreyi azar azar kısalt.", "Uzun süren soruyu işaretle, geç, sonra dön.", "Her gün 10 dakika süre tutarak okuma yap."] },
+  dikkat: { zor: "Bildiğin sorularda küçük okuma ve işlem kaçırmaları puan kaybettiriyor.", dene: ["Sorudaki \"değildir, yanlıştır\" gibi kelimeleri daire içine al.", "Cevabı işaretlemeden önce beş saniye dur ve soru kökünü tekrar oku.", "Kısa çalış, kısa mola ver: 25 dakika çalışma, 5 dakika dinlenme."] },
+  hatirlama: { zor: "Bilgi aklında var ama sınav anında hemen gelmeyebiliyor.", dene: ["Tekrar okumak yerine kitabı kapat, boş kâğıda hatırladıklarını yaz.", "Konuları 1, 3 ve 7 gün sonra yeniden tekrar et.", "Formül ve kavram kartları hazırla."] },
+  yol: { zor: "Konuyu biliyorsun ama çözüme nereden başlayacağını bulmakta zorlanıyorsun.", dene: ["Çözümlü bir örneği incele, kapat, benzerini kendin çöz.", "Verilen, istenen, plan, çöz, kontrol et sırasını izle.", "Aynı tip soruların farklı örneklerini yan yana çöz."] },
+  konu: { zor: "Bazı konularda eksik var; çalışmayla kapanabilecek bir şey.", dene: ["Eksik konuları öğretmeninle birlikte listele.", "Konuyu baştan tekrar et, kolay sorudan başla.", "Eksik kapanana kadar deneme yerine konu çalış."] },
+  kaygi: { zor: "Bildiğin hâlde sınav anındaki gerginlik performansını düşürüyor.", dene: ["Gerildiğinde 4 saniye nefes al, 4 saniye tut, 6 saniyede ver.", "\"Bir soru sınavın tamamı değil\" cümlesini hatırla.", "Evde gerçek süreyle küçük deneme provaları yap."] },
+};
+const ZH_VELI = {
+  anlama: ["Birlikte kısa bir metin okuyun ve \"ne anlatıyor?\" diye sorun; cevabı yargılamadan dinleyin.", "Günlük okuma alışkanlığını destekleyin.", "Soruyu kendi cümlesiyle size anlatmasını isteyin."],
+  tempo: ["Evde süre baskısını artırmayın; önce doğruluk, sonra hız.", "Kısa ve düzenli günlük çalışmayı destekleyin.", "Okuma için sessiz bir ortam sağlayın."],
+  dikkat: ["Çalışırken telefonu ve ekranı başka odada tutun.", "Kısa çalışma ve mola düzenini destekleyin.", "Hataları \"dikkatsizlik\" diye etiketlemek yerine kontrol adımı önerin."],
+  hatirlama: ["\"Bana anlat\" diyerek konuyu size anlatmasını isteyin.", "Tekrar günlerini birlikte takvime yazın.", "Uyku düzenine dikkat edin; öğrenilen bilgi uykuda pekişir."],
+  yol: ["Soruyu sizin çözmeniz yerine \"ilk adımın ne olurdu?\" diye sorun.", "Takıldığında cevabı hemen söylemeyin, küçük bir ipucu verin.", "Sonucu değil çabasını takdir edin."],
+  konu: ["Eksik konular için öğretmeniyle iletişimde kalın.", "Konu tekrarına zaman ayırmasını destekleyin.", "Deneme sonucundan çok konu ilerlemesine odaklanın."],
+  kaygi: ["Sonuca değil emeğe odaklanın, başkalarıyla kıyaslamayın.", "Deneme sonrası suçlamak yerine \"ne öğrendin?\" diye sorun.", "Uyku, beslenme ve mola düzenini koruyun."],
+};
+function zhSadeRaporHtml(A, bilgi) {
+  const E = (t) => String(t == null ? "" : t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const ana = A.sira.filter(x => x[2] >= 35).slice(0, 2).map(x => x[0]);
+  const RAHAT_AD = { anlama: "soruyu anlama", tempo: "süreyi kullanma", dikkat: "dikkat", hatirlama: "bilgiyi hatırlama", yol: "çözüm yolunu bulma" };
+  const rahat = A.sira.filter(x => x[2] < 20 && RAHAT_AD[x[0]]).map(x => RAHAT_AD[x[0]]);
+  const ilkDogru = A.tamam.filter(s => s._i.ilk === "d").length;
+  const kurtarilan = A.tamam.filter(s => s._i.ilk !== "d" && s.suresiz === "d").length;
+  const guclu = [];
+  if (A.n) guclu.push(`${A.n} sorunun ${ilkDogru} tanesini ilk denemede doğru çözdün.`);
+  if (kurtarilan) guclu.push(`${kurtarilan} soruyu acele etmeden yeniden denediğinde kendi başına çözdün; bu, bilginin yerinde olduğunu gösteriyor.`);
+  if (rahat.length) guclu.push(`Şu alanlarda rahatsın: ${rahat.join(", ")}.`);
+  if (!guclu.length) guclu.push("Bu çalışmaya katılıp soruları sesli düşünerek çözmen çok değerliydi.");
+  const kimlik = `Öğrenci No: ${E(bilgi.numara || "—")} · Sınıf: ${E(bilgi.sinif || "—")} · Tarih: ${E(bilgi.tarih)}`;
+  const zorHtml = ana.length ? ana.map(k => `<p>${E(ZH_OGR[k].zor)}</p>`).join("") : "<p>Belirgin bir zorlanma görünmedi. Böyle devam!</p>";
+  const deneHtml = (ana.length ? ana : []).flatMap(k => ZH_OGR[k].dene).slice(0, 4).map(t => `<li>${E(t)}</li>`).join("") || "<li>Düzenli çalışmaya devam et; ara ara süreli deneme çöz.</li>";
+  const veliBul = ana.length ? `Çalışmada en çok şu konuda zorlandığı görüldü: <b>${ana.map(k => E(ZH_KISA[k].toLocaleLowerCase("tr"))).join(" ve ")}</b>. Bu bir tanı değildir; birlikte çalışarak geliştirilebilecek bir beceridir.` : "Çalışmada belirgin bir zorlanma görülmedi.";
+  const veliHtml = (ana.length ? ana : ["kaygi"]).flatMap(k => ZH_VELI[k]).slice(0, 5).map(t => `<li>${E(t)}</li>`).join("");
+  const css = `body{font-family:Arial,Helvetica,sans-serif;color:#1a1a1a;max-width:720px;margin:0 auto;padding:18px;line-height:1.55;font-size:13.5px}.s{page-break-after:always;border:2px solid #1F5F8B;border-radius:14px;padding:18px 20px;margin-bottom:18px}.s:last-child{page-break-after:auto}h1{font-size:20px;color:#1F5F8B;margin:0 0 2px}h2{font-size:14.5px;color:#1F5F8B;margin:14px 0 4px}.k{font-size:11.5px;color:#666;margin-bottom:8px}.g{background:#EEF7F2;border-left:4px solid #1A8C5B;padding:8px 12px;border-radius:6px}.z{background:#FFF6EC;border-left:4px solid #E0661B;padding:8px 12px;border-radius:6px}ul{margin:4px 0 0 18px;padding:0}li{margin:3px 0}.a{font-size:10.5px;color:#777;margin-top:12px}@media print{body{padding:0}}`;
+  return `<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><title>Soru çözme çalışması</title><style>${css}</style></head><body>
+<div class="s"><h1>Soru Çözme Çalışmam</h1><div class="k">${kimlik}</div>
+<h2>Güçlü yönlerin</h2><div class="g"><ul>${guclu.map(t => `<li>${E(t)}</li>`).join("")}</ul></div>
+<h2>Seni zorlayan şey</h2><div class="z">${zorHtml}</div>
+<h2>Birlikte deneyeceğimiz şeyler</h2><ul>${deneHtml}</ul>
+<div class="a">Bu çalışma bir sınav değildir; nasıl düşündüğünü anlamak için yapıldı. Birkaç hafta sonra tekrar bakıp ne kadar ilerlediğini birlikte göreceğiz.</div></div>
+<div class="s"><h1>Veli Bilgilendirmesi</h1><div class="k">${kimlik}</div>
+<h2>Ne yaptık?</h2><p>Öğrencimizle rehberlik servisinde ${A.n || "birkaç"} soruluk bir soru çözme çalışması yaptık. Sorular önce normal hızda, sonra süresiz ve ipuçlarıyla çözüldü; böylece zorlandığı noktanın bilgi eksiği mi, süre mi, dikkat mi, yoksa sınav gerginliği mi olduğunu anlamaya çalıştık.</p>
+<h2>Ne bulduk?</h2><p>${veliBul}</p>${A.n ? `<p>${E(`${A.n} sorunun ${ilkDogru} tanesini ilk denemede doğru çözdü${kurtarilan ? `; ${kurtarilan} soruyu acele etmeden yeniden denediğinde kendi başına çözdü` : ""}.`)}</p>` : ""}
+<h2>Evde nasıl destek olabilirsiniz?</h2><ul>${veliHtml}</ul>
+<div class="a">Sorularınız için rehberlik servisiyle görüşebilirsiniz. Bu belge yalnızca bilgilendirme amaçlıdır; tanı koymaz.</div></div>
+</body></html>`;
+}
 function ZihinHaritasiPaneli({ seciliAd, seciliSinif, seciliNumara, zihinHaritasi, zihinHaritasiKaydet, sinavZihni }) {
   const [acik, setAcik] = useState(false);
   const [form, setForm] = useState(null);
@@ -45277,6 +45515,7 @@ function ZihinHaritasiPaneli({ seciliAd, seciliSinif, seciliNumara, zihinHaritas
             </div>)}
             <button data-testid="zh-kendi-ekle" onClick={() => setForm(f => ({ ...f, sorular: [...f.sorular, { k: "kendi", ders: "", no: "", uzunluk: "orta", denemeSonuc: "y" }] }))} style={{ ...cip(false), marginBottom: 6 }}>+ Soru ekle</button>
           </>}
+          <ZhTahminSecici form={form} setForm={setForm} cip={cip} />
           <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
             <button data-testid="zh-basla" disabled={!form.sorular.length} onClick={() => setAdim(0)} style={{ flex: 1, padding: 9, borderRadius: 9, border: "none", background: form.sorular.length ? "#1F5F8B" : "#B9C9D6", color: "#fff", fontWeight: 800, cursor: form.sorular.length ? "pointer" : "default" }}>Başla ({form.sorular.length} soru)</button>
             <button onClick={() => setAdim("oz")} style={{ padding: "9px 10px", borderRadius: 9, border: `1px solid ${BORDER}`, background: CARD, fontSize: 11.5, cursor: "pointer" }}>Yalnız öz bildirim</button>
@@ -45408,6 +45647,8 @@ function ZihinHaritasiPaneli({ seciliAd, seciliSinif, seciliNumara, zihinHaritas
               {A.n > 0 && <div style={kart}>{baslik("Zihin kuyusu — sorular nerede takıldı?")}<ZhKuyu A={A} /></div>}
             </div>
             <ZhGorsel A={A} oturumlar={secOt} desenler={kapsam === "hepsi" ? desenler : []} otopsiler={kapsam === "hepsi" ? otopsiler : []} />
+            <ZhSiradaki A={A} onBaslat={(idler) => { yeni(); bankaSec(idler); }} />
+            <ZhSezgi zihinHaritasi={zihinHaritasi} />
             {A.yuk.length > 0 && <div style={kart}>{baslik("Okuma yükü — LGS süresi nereye gidiyor?")}<ZhYuk A={A} /></div>}
             <div style={kart}>{baslik("Üç kaynak karşılaştırması")}<ZhKaynak A={A} />{A.denNot.length > 0 && <div style={{ fontSize: 10, color: MUTED, marginTop: 5 }}>Deneme verisi: {A.denNot.slice(0, 4).join(" · ")}</div>}</div>
             {A.n > 0 && <div style={kart}>{baslik("Süre — okuma ve çözüm")}<ZhSure A={A} /></div>}
@@ -45435,6 +45676,7 @@ function ZihinHaritasiPaneli({ seciliAd, seciliSinif, seciliNumara, zihinHaritas
               <button data-testid="zh-yorum-kaydet" onClick={yorumKaydet} disabled={yorumTaslak === (yorumOt.yorum || "")} style={{ ...cip(yorumTaslak !== (yorumOt.yorum || ""), "#1F5F8B"), marginLeft: "auto" }}>💾 Yorumu kaydet</button>
             </div>
           </div>}
+          <button data-testid="zh-sade-rapor" onClick={() => ootBelgeAc(zhSadeRaporHtml(A, { numara: seciliNumara, sinif: seciliSinif, tarih: today() }), "Soru_Cozme_Calismasi_" + (seciliNumara || "ogrenci"))} style={{ width: "100%", padding: 8, borderRadius: 9, border: "1px solid #1A8C5B", background: "#EEF7F2", color: "#1A8C5B", fontWeight: 800, fontSize: 12, cursor: "pointer", marginBottom: 6 }}>Öğrenci ve veli için sade sayfa (ad yerine numara)</button>
           <button onClick={() => raporIndir(raporId, "Zihin_Haritasi_" + String(seciliAd).replace(/\s+/g, "_"))} style={{ width: "100%", padding: 8, borderRadius: 9, border: "1px solid #1F5F8B", background: CARD, color: "#1F5F8B", fontWeight: 800, cursor: "pointer" }}>📄 PDF olarak indir</button>
         </>) : <div style={{ fontSize: 11.5, color: MUTED }}>Henüz oturum yok. "Yeni zihin haritası oturumu" ile başlayın. Hazır bankadaki Hızlı set (8 soru) yaklaşık 25 dakika sürer.</div>)}
         <div style={{ position: "absolute", left: -10000, top: 0, width: 760 }} aria-hidden="true"><div id={kagitId}><ZhKagit idler={kagitIdler} /></div></div>
@@ -65117,6 +65359,7 @@ function pdrBaslangicSekmesi() {
                 </div>
               ))}
             </div>
+            <KgOkulBaslar ogrenciler={ogrenciler} records={kademeRecords} aktifYil={aktifYil} kademe={kademe} zihinHaritasi={zihinHaritasi} />
             <KgOkulBaslar ogrenciler={ogrenciler} records={kademeRecords} aktifYil={aktifYil} kademe={kademe} />
             <AylikGorusmeGrafigi records={kademeRecords} yil={aktifYil} />
             {takipListesi.length > 0 && (

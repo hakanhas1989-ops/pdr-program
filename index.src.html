@@ -7858,6 +7858,7 @@ function ButunlesikPaneli({ seciliAd, seciliSinif, seciliNumara, kademe,
         </div>
       ) : (
         <>
+          <ButunlesikGorsel b={b} />
           <div style={{background:"#fff", border:`1px solid ${BORDER}`, borderRadius:12, padding:12, marginBottom:12}}>
             <table style={{width:"100%", borderCollapse:"collapse"}}>
               <thead>
@@ -12106,6 +12107,7 @@ function BILPROPaneli({ seciliAd, seciliSinif, seciliNumara, bilproDegerlendirme
         </div>
       </div>
 
+      {(sonuc.uygulananToplam + sonuc.uygulananGorev) > 0 && <BilproGorsel sonuc={sonuc} />}
       {(sonuc.uygulananToplam + sonuc.uygulananGorev) > 0 && (
         <div style={{background:"#fff", border:`1px solid ${BORDER}`, borderRadius:12, padding:14, marginBottom:16}}>
           <div style={{textAlign:"center", marginBottom:12}}>
@@ -39830,6 +39832,7 @@ KURALLAR:
                       </div>
                     )}
 
+                    {sonuc.genelToplam !== null && <ScasGorsel sonuc={sonuc} gecmis={((testKayitlari && pdrSozlukOku(testKayitlari, seciliAd, seciliSinif, seciliNumara)) || []).filter(k => k.tip === "scas_cocuk").sort((x, y) => pdrTarihMs(x.tarih) - pdrTarihMs(y.tarih)).map(k => scasPuanla(k.veri?.cevaplar || [], k.veri?.cinsiyetKullanilan, k.veri?.yasGrubuKullanilan).genelToplam)} />}
                     <div style={{ fontSize:11, color:MUTED, marginBottom:8 }}>
                       Yüklemeden önce ya da sonra, aşağıdaki 44 maddeyi kağıtla karşılaştırıp işaretlemeyi düzeltebilirsin. Soluk görünen 6 madde olumlu/dolgu maddedir, puanlamaya dahil edilmez.
                     </div>
@@ -40503,6 +40506,7 @@ ${kademe ? "Planı öğrencinin yaş/gelişim dönemine uygun şekilde oluştur.
                         )}
                       </div>
                     )}
+                    <MudahaleGorsel p={p} />
                     {p.oturumlar && p.oturumlar.length > 0 && (() => {
                       const tamamlanan = p.oturumlar.filter(o=>o.tamamlandi).length;
                       const puanliOturumlar = p.oturumlar.filter(o=>o.tamamlandi && typeof o.puan === "number");
@@ -44239,6 +44243,361 @@ function SinavZihniPaneli({ seciliAd, seciliSinif, seciliNumara, sinavZihni, sin
   );
 }
 // ===== SINAV ZİHNİ BİTİŞ =====
+// ===== KANIT GÖRSEL KİTİ BAŞLANGIÇ =====
+// Koyu zeminli "bilimsel sunum" görsel dili (kullanıcı Aralık 2026'da beyin modeli
+// sunumundaki grafikleri örnek gösterdi). Hepsi programın kendi verisinden çizilir,
+// yapay zekâ kullanılmaz. Ortak parçalar: panel, kanıt haritası (bloklu sütunlar),
+// kaynak kartları, eğri, hesap şeması, gelişim eğrisi.
+const KG = { zemin: "#07090E", kart: "#10141C", cizgi: "#232A36", yazi: "#F2F4F8", soluk: "#8A93A6", mavi: "#3B82F6",
+  renkler: ["#3B82F6", "#22C3A0", "#8B5CF6", "#EC4899", "#F97316", "#EAB308", "#06B6D4"] };
+function kgAc(hex, t) { // rengi beyaza doğru t (0-1) kadar aç
+  const n = parseInt(String(hex).slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  const f = (c) => Math.round(c + (255 - c) * t);
+  return `rgb(${f(r)},${f(g)},${f(b)})`;
+}
+function kgKoyu(hex, t) { const n = parseInt(String(hex).slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255; const f = (c) => Math.round(c * (1 - t)); return `rgb(${f(r)},${f(g)},${f(b)})`; }
+function kgSayi(x) { return x >= 1000 ? (Math.round(x / 100) / 10).toString().replace(".", ",") + "k" : String(Math.round(x)); }
+// Başlıkta [mavi] ile işaretli kelime mavi yazılır: "Bu sonuç [nereden] geliyor?"
+function kgVurgu(t) { return String(t || "").split(/\[|\]/).map((p, i) => i % 2 ? <span key={i} style={{ color: KG.mavi }}>{p}</span> : p); }
+function KgPanel({ baslik, alt, dip, children, testid }) {
+  return (
+    <div data-testid={testid} style={{ background: KG.zemin, borderRadius: 14, padding: "14px 12px 12px", color: KG.yazi, margin: "8px 0", boxShadow: "0 6px 18px rgba(0,0,0,.25)", WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" }}>
+      {baslik && <div style={{ fontSize: 15, fontWeight: 600, letterSpacing: -.2, lineHeight: 1.3, textAlign: "center", marginBottom: alt ? 2 : 10 }}>{kgVurgu(baslik)}</div>}
+      {alt && <div style={{ fontSize: 10.5, color: KG.soluk, textAlign: "center", marginBottom: 10, lineHeight: 1.4 }}>{alt}</div>}
+      {children}
+      {dip && <div style={{ fontSize: 9.5, color: KG.soluk, marginTop: 10, lineHeight: 1.45, borderTop: `1px solid ${KG.cizgi}`, paddingTop: 7 }}>{dip}</div>}
+    </div>
+  );
+}
+// Bloklu sütunlar: her sütun bir kaynak; bloklar o kaynağın parçaları (oturum, deneme…)
+// sutunlar: [{ ad, renk, ust (ör. "24 soru"), ust2, parcalar: [{ deger, etiket }] }]
+function KgKanit({ sutunlar, ozet, ozetAlt }) {
+  const H = 170;
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 6 }}>
+        {sutunlar.map((s, si) => {
+          const top = s.parcalar.reduce((a, p) => a + (p.deger || 0), 0);
+          const bos = !top;
+          return (
+            <div key={si} style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: s.renk, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{s.ad}</div>
+              <div style={{ fontSize: 9.5, color: KG.yazi, opacity: .85 }}>{s.ust || "—"}</div>
+              <div style={{ fontSize: 9, color: KG.soluk, marginBottom: 4, minHeight: 11, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{s.ust2 || ""}</div>
+              <div style={{ height: H, display: "flex", flexDirection: "column", gap: 2 }}>
+                {bos ? <div style={{ flex: 1, border: `1px dashed ${KG.cizgi}`, borderRadius: 4, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 9, color: KG.soluk, textAlign: "center", padding: 3 }}>veri yok</div>
+                  : s.parcalar.filter(p => p.deger > 0).map((p, pi, l) => (
+                    <div key={pi} title={p.etiket} style={{ flex: `${p.deger} 1 0`, minHeight: 6, borderRadius: 3, background: pi === 0 ? kgKoyu(s.renk, .15) : kgAc(s.renk, Math.min(.75, pi / Math.max(3, l.length) * .9)), position: "relative", overflow: "hidden" }}>
+                      {p.deger / top >= .14 && <span style={{ position: "absolute", left: 4, top: 2, fontSize: 8.5, color: pi < 2 ? "rgba(255,255,255,.85)" : "rgba(0,0,0,.6)", whiteSpace: "nowrap" }}>{p.etiket}</span>}
+                    </div>
+                  ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {ozet && <div style={{ textAlign: "center", marginTop: 12 }}>
+        <div style={{ fontSize: 14, color: KG.yazi }}>{ozetAlt || "Bu değerlendirme"}</div>
+        <div style={{ fontSize: 19, fontWeight: 600, lineHeight: 1.25 }}>{kgVurgu(ozet)}</div>
+      </div>}
+    </div>
+  );
+}
+// Küçük dalga (ör. 7 boyutun değerleri) — kaynak kartının sağında
+function KgDalga({ degerler, renk, w = 74, h = 22 }) {
+  const l = (degerler || []).map(v => v == null ? null : v);
+  if (!l.filter(v => v != null).length) return <svg width={w} height={h}><line x1="0" y1={h / 2} x2={w} y2={h / 2} stroke={KG.cizgi} strokeDasharray="3 3" /></svg>;
+  const pts = l.map((v, i) => v == null ? null : [i * w / Math.max(1, l.length - 1), h - 2 - (h - 4) * v / 100]).filter(Boolean);
+  return <svg width={w} height={h} style={{ overflow: "visible" }}><polyline points={pts.map(p => p.join(",")).join(" ")} fill="none" stroke={renk} strokeWidth="1.6" strokeLinejoin="round" />{pts.map((p, i) => <circle key={i} cx={p[0]} cy={p[1]} r="1.6" fill={renk} />)}</svg>;
+}
+// Kaynak kartları ("beş cihaz" düzeni): kartlar: [{ ad, alt, aciklama, deger, birim, renk, dalga, sembol, pasif }]
+function KgKaynaklar({ kartlar }) {
+  return (
+    <div style={{ background: KG.kart, borderRadius: 10, padding: "4px 10px" }}>
+      {kartlar.map((k, i) => (
+        <div key={i} style={{ display: "flex", alignItems: "center", gap: 9, padding: "9px 0", borderTop: i ? `1px solid ${KG.cizgi}` : "none", opacity: k.pasif ? .45 : 1 }}>
+          <div style={{ width: 34, height: 34, borderRadius: "50%", flex: "none", background: `radial-gradient(circle at 35% 30%, ${kgAc(k.renk, .35)}, ${kgKoyu(k.renk, .35)})`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 800, color: "#fff", boxShadow: `0 0 10px ${k.renk}55` }}>{k.sembol || k.ad.slice(0, 1)}</div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: k.renk }}>{k.ad}</div>
+            {k.alt && <div style={{ fontSize: 9.5, color: KG.yazi, opacity: .8 }}>{k.alt}</div>}
+            {k.aciklama && <div style={{ fontSize: 9, color: KG.soluk, lineHeight: 1.35 }}>{k.aciklama}</div>}
+          </div>
+          <div style={{ textAlign: "right", flex: "none" }}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: k.renk }}>{k.deger}<span style={{ fontSize: 9, color: KG.soluk, fontWeight: 400 }}> {k.birim || ""}</span></div>
+            {k.dalga && <KgDalga degerler={k.dalga} renk={k.renk} />}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+// Eğri grafiği: seriler: [{ ad, renk, noktalar: [[x,y]], kesikli, isaretler: [{x,y,renk}] }]
+function KgEgri({ seriler, xEtiketler, yEtiket, refCizgi: ref, bant, yMax, yMin = 0, h = 150 }) {
+  const W = 340, H = h, P = { l: 26, r: 8, t: 10, b: 20 };
+  const tum = seriler.flatMap(s => s.noktalar);
+  if (!tum.length) return null;
+  const xMin = Math.min(...tum.map(p => p[0])), xMax = Math.max(...tum.map(p => p[0]), xMin + 1);
+  const yM = yMax != null ? yMax : Math.max(...tum.map(p => p[1]), ref != null ? ref * 1.3 : 0) * 1.1 || 1;
+  const X = (x) => P.l + (W - P.l - P.r) * (x - xMin) / (xMax - xMin), Y = (y) => H - P.b - (H - P.t - P.b) * (Math.min(yM, Math.max(yMin, y)) - yMin) / (yM - yMin);
+  const yol = (l) => l.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
+  const gid = "kgE" + Math.random().toString(36).slice(2, 7);
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", display: "block" }}>
+      <defs>{seriler.map((s, i) => <linearGradient key={i} id={`${gid}${i}`} x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor={s.renk} stopOpacity=".28" /><stop offset="1" stopColor={s.renk} stopOpacity="0" /></linearGradient>)}
+        <filter id={`${gid}p`}><feGaussianBlur stdDeviation="2.2" /></filter></defs>
+      {bant && <rect x={X(bant[0])} y={P.t} width={Math.max(2, X(bant[1]) - X(bant[0]))} height={H - P.t - P.b} fill="#ffffff" opacity=".06" />}
+      {[0, .5, 1].map(f => <line key={f} x1={P.l} x2={W - P.r} y1={Y(yMin + f * (yM - yMin))} y2={Y(yMin + f * (yM - yMin))} stroke={KG.cizgi} strokeWidth=".6" />)}
+      {ref != null && <><line x1={P.l} x2={W - P.r} y1={Y(ref)} y2={Y(ref)} stroke="#fff" strokeOpacity=".55" strokeDasharray="4 4" strokeWidth=".9" /><text x={W - P.r} y={Y(ref) - 3} fill={KG.soluk} fontSize="8" textAnchor="end">{yEtiket || ""}</text></>}
+      {seriler.map((s, i) => s.noktalar.length > 1 && !s.kesikli && <path key={"a" + i} d={`${yol(s.noktalar)} L${X(s.noktalar[s.noktalar.length - 1][0])},${Y(yMin)} L${X(s.noktalar[0][0])},${Y(yMin)} Z`} fill={`url(#${gid}${i})`} />)}
+      {seriler.map((s, i) => <path key={"g" + i} d={yol(s.noktalar)} fill="none" stroke={s.renk} strokeWidth="3" opacity={s.kesikli ? 0 : .5} filter={`url(#${gid}p)`} />)}
+      {seriler.map((s, i) => <path key={"c" + i} d={yol(s.noktalar)} fill="none" stroke={s.renk} strokeWidth={s.kesikli ? 1.1 : 1.8} strokeDasharray={s.kesikli ? "3 3" : "none"} strokeLinejoin="round" />)}
+      {seriler.flatMap((s, i) => (s.isaretler || []).map((m, j) => <circle key={i + "-" + j} cx={X(m.x)} cy={Y(m.y)} r="3.2" fill={m.renk || s.renk} stroke={KG.zemin} strokeWidth="1" />))}
+      {(xEtiketler || []).map(([x, t], i) => <text key={i} x={X(x)} y={H - 6} fill={KG.soluk} fontSize="8" textAnchor="middle">{t}</text>)}
+      <text x={P.l - 4} y={Y(yM) + 3} fill={KG.soluk} fontSize="8" textAnchor="end">{kgSayi(yM)}</text>
+      <text x={P.l - 4} y={Y(yMin) + 3} fill={KG.soluk} fontSize="8" textAnchor="end">{yMin}</text>
+    </svg>
+  );
+}
+function KgLejant({ l }) {
+  return <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 12px", justifyContent: "center", fontSize: 9.5, color: KG.soluk, margin: "2px 0 6px" }}>
+    {l.map(([ad, renk, kesikli], i) => <span key={i} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}><span style={{ width: 14, height: 0, borderTop: `2px ${kesikli ? "dashed" : "solid"} ${renk}` }} />{ad}</span>)}
+  </div>;
+}
+// Hesap şeması ("tek kodlayıcı" düzeni): girdiler → program → çıktılar
+// girdiler: [{ ad, renk, dolu (0-4 kutu), not }]; ciktilar: [{ ad, deger (0-100|null), renk }]
+function KgAkis({ girdiler, ciktilar, ortaAd = "Program", ortaAlt = "hesaplar" }) {
+  return (
+    <div style={{ display: "flex", alignItems: "stretch", gap: 6 }}>
+      <div style={{ flex: "0 0 38%", display: "flex", flexDirection: "column", justifyContent: "space-around", gap: 6 }}>
+        <div style={{ fontSize: 9, color: KG.soluk }}>Girdi</div>
+        {girdiler.map((g, i) => (
+          <div key={i}>
+            <div style={{ fontSize: 10, fontWeight: 700, color: g.renk }}>{g.ad}</div>
+            <div style={{ display: "flex", gap: 2, alignItems: "center" }}>
+              {[0, 1, 2, 3].map(k => <span key={k} style={{ width: 11, height: 11, borderRadius: 2, border: `1px solid ${k < g.dolu ? g.renk : KG.cizgi}`, background: k < g.dolu ? g.renk : "transparent" }} />)}
+              <span style={{ fontSize: 9, color: KG.soluk, marginLeft: 3 }}>→</span>
+            </div>
+            {g.not && <div style={{ fontSize: 8.5, color: KG.soluk }}>{g.not}</div>}
+          </div>
+        ))}
+      </div>
+      <div style={{ flex: "0 0 18%", borderRadius: 8, background: "linear-gradient(180deg,#3B82F6,#8B5CF6 35%,#EC4899 65%,#F97316)", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 0 16px rgba(139,92,246,.45)" }}>
+        <div style={{ writingMode: "vertical-rl", transform: "rotate(180deg)", fontSize: 11, fontWeight: 800, color: "#fff", letterSpacing: .5, textAlign: "center" }}>{ortaAd}<span style={{ fontWeight: 400, fontSize: 9 }}> · {ortaAlt}</span></div>
+      </div>
+      <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-around", gap: 3 }}>
+        <div style={{ fontSize: 9, color: KG.soluk }}>Sonuç</div>
+        {ciktilar.map((c, i) => (
+          <div key={i} style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <span style={{ fontSize: 9, color: KG.soluk }}>→</span>
+            <span style={{ fontSize: 9.5, color: KG.yazi, width: 58, flex: "none", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{c.ad}</span>
+            <div style={{ flex: 1, height: 7, background: KG.kart, borderRadius: 4, overflow: "hidden" }}>{c.deger != null && <div style={{ width: `${Math.max(3, c.deger)}%`, height: "100%", background: c.renk || KG.mavi, borderRadius: 4, boxShadow: `0 0 6px ${c.renk || KG.mavi}` }} />}</div>
+            <span style={{ fontSize: 9, color: c.deger == null ? KG.soluk : KG.yazi, width: 18, textAlign: "right" }}>{c.deger == null ? "—" : c.deger}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+// Doğrusal eğilim + R² (en küçük kareler)
+function kgEgilim(y) {
+  const p = y.map((v, i) => [i + 1, v]).filter(x => x[1] != null), n = p.length;
+  if (n < 2) return null;
+  const mx = p.reduce((a, x) => a + x[0], 0) / n, my = p.reduce((a, x) => a + x[1], 0) / n;
+  const sxx = p.reduce((a, x) => a + (x[0] - mx) ** 2, 0), sxy = p.reduce((a, x) => a + (x[0] - mx) * (x[1] - my), 0), syy = p.reduce((a, x) => a + (x[1] - my) ** 2, 0);
+  const egim = sxx ? sxy / sxx : 0, kes = my - egim * mx;
+  return { egim, kes, r2: syy && sxx ? (sxy * sxy) / (sxx * syy) : 0, n };
+}
+// Gelişim eğrileri ("ölçeklendirme" düzeni): satırlar: [{ ad, renk, degerler: [..], birim, iyiYon: "asagi"|"yukari" }]
+function KgGelisim({ satirlar, xAd = "oturum" }) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      {satirlar.map((s, i) => {
+        const e = kgEgilim(s.degerler), l = s.degerler.map((v, j) => v == null ? null : [j + 1, v]).filter(Boolean);
+        const yon = e ? (Math.abs(e.egim) < 0.015 * (s.yMax != null ? s.yMax : 100) ? "yatay" : (e.egim < 0) === (s.iyiYon !== "yukari") ? "iyi" : "kotu") : null;
+        const yonAd = { yatay: "yatay seyir", iyi: "iyileşiyor", kotu: "kötüleşiyor" }[yon] || "";
+        const yonRenk = { yatay: KG.soluk, iyi: "#22C3A0", kotu: "#F87171" }[yon] || KG.soluk;
+        return (
+          <div key={i} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ width: 70, flex: "none" }}>
+              <div style={{ fontSize: 10.5, fontWeight: 700, color: s.renk }}>{s.ad}</div>
+              {e && <div style={{ fontSize: 8.5, color: KG.soluk }}>R² = {e.r2.toFixed(2).replace(".", ",")}</div>}
+              {yon && <div style={{ fontSize: 8.5, color: yonRenk, fontWeight: 700 }}>{yonAd}</div>}
+            </div>
+            <div style={{ flex: 1 }}>
+              <KgEgri h={64} yMax={s.yMax != null ? s.yMax : 100} seriler={[
+                { ad: s.ad, renk: s.renk, noktalar: l, isaretler: l.map(([x, y]) => ({ x, y })) },
+                ...(e ? [{ ad: "eğilim", renk: "#ffffff", kesikli: true, noktalar: [[1, e.kes + e.egim], [s.degerler.length, e.kes + e.egim * s.degerler.length]] }] : [])
+              ]} xEtiketler={s.degerler.map((_, j) => [j + 1, `${j + 1}`])} />
+            </div>
+          </div>
+        );
+      })}
+      <div style={{ fontSize: 9, color: KG.soluk, textAlign: "center" }}>yatay eksen: {xAd} · kesikli çizgi: eğilim (en küçük kareler) · R²: noktaların çizgiye ne kadar oturduğu</div>
+    </div>
+  );
+}
+// ── Zihin Haritası: görsel değerlendirme (koyu) ──
+function ZhGorsel({ A, oturumlar, desenler, otopsiler }) {
+  const ot = oturumlar || [], ds = desenler || [], op = otopsiler || [];
+  const ozSayi = ot.reduce((t, o) => t + Object.keys(o.oz || {}).length, 0);
+  const denSoru = ds.reduce((t, d) => t + (d.dersler || []).reduce((a, x) => a + (x.n || 0), 0), 0);
+  const opSoru = op.reduce((t, o) => t + (o.sorular || []).length, 0);
+  const sutunlar = [
+    { ad: "Görüşme", renk: "#8B5CF6", ust: `${A.n} soru`, ust2: `${ot.length} oturum`, parcalar: ot.map((o, i) => ({ deger: (o.sorular || []).length, etiket: `${i + 1}. ot.` })) },
+    { ad: "Öz bildirim", renk: "#22C3A0", ust: `${ozSayi} madde`, ust2: "öğrencinin algısı", parcalar: ot.map((o, i) => ({ deger: Object.keys(o.oz || {}).length, etiket: `${i + 1}. ot.` })) },
+    { ad: "Deneme", renk: "#F97316", ust: `${denSoru} soru`, ust2: `${ds.length} Çözdür`, parcalar: ds.map((d, i) => ({ deger: (d.dersler || []).reduce((a, x) => a + (x.n || 0), 0), etiket: d.ad || `${i + 1}.` })) },
+    { ad: "Otopsi", renk: "#EC4899", ust: `${opSoru} soru`, ust2: `${op.length} deneme`, parcalar: op.map((o, i) => ({ deger: (o.sorular || []).length, etiket: `${i + 1}.` })) },
+  ];
+  const kaynakSayisi = sutunlar.filter(s => s.parcalar.some(p => p.deger > 0)).length;
+  const toplam = A.n + ozSayi + denSoru + opSoru;
+  const dalga = (src) => src ? ZH_BOYUT.map(([k]) => src[k]) : null;
+  const kartlar = [
+    { ad: "Görüşme performansı", sembol: "G", renk: "#8B5CF6", alt: "yapabiliyor: süreli + süresiz çözüm, ipucu", aciklama: "Ağırlık %60 · en güçlü kanıt", deger: A.n, birim: "soru", dalga: dalga(A.perf), pasif: !A.perf },
+    { ad: "Öz bildirim", sembol: "Ö", renk: "#22C3A0", alt: "inanıyor: öğrencinin kendi algısı", aciklama: "Ağırlık %25", deger: ozSayi, birim: "madde", dalga: dalga(A.oz), pasif: !A.oz },
+    { ad: "Deneme desenleri", sembol: "D", renk: "#F97316", alt: "sınav ortamı: Çözdür + Sınav Zihni", aciklama: "Ağırlık %15", deger: denSoru + opSoru, birim: "soru", dalga: dalga(A.den), pasif: !A.den },
+  ];
+  const dolu = (n, bolen) => n ? Math.max(1, Math.min(4, Math.ceil(n / bolen))) : 0;
+  const sureli = A.tamam.filter(s => s.cozumSn > 0);
+  const kat = (x, h) => Math.round(100 * x / h) / 100;
+  // Gelişim: her oturum ayrı hesaplanır; en yüksek ortalamalı 3 boyut çizilir
+  const oturumPerf = ot.length >= 2 ? ot.map(o => (zhAnaliz([o], [], []).perf || {})) : [];
+  const gelisimSatir = oturumPerf.length ? ZH_BOYUT.map(([k, ad, renk]) => ({ k, ad: ZH_KISA[k] || ad, renk: renk || KG.mavi, degerler: oturumPerf.map(p => p[k] != null ? p[k] : null) }))
+    .filter(s => s.degerler.filter(v => v != null).length >= 2)
+    .sort((a, b) => b.degerler.reduce((t, v) => t + (v || 0), 0) - a.degerler.reduce((t, v) => t + (v || 0), 0)).slice(0, 3) : [];
+  return (
+    <div data-testid="zh-gorsel">
+      <KgPanel testid="kg-kanit" baslik="Bu sonuç [neye] dayanıyor?" alt="Her sütun bir kaynak, her blok bir oturum ya da deneme. Blok büyüdükçe kanıt artar."
+        dip={kaynakSayisi < 2 ? "Tek kaynaktan gelen sonuç zayıf kanıttır. Öz bildirim ya da deneme verisi eklendikçe güven artar." : "Kaynaklar aynı boyutu gösteriyorsa bulgu güçlüdür; çelişiyorsa görüşmede konuşulacak bir konu vardır."}>
+        <KgKanit sutunlar={sutunlar} ozetAlt="Bu değerlendirme" ozet={`[${toplam} veri noktası], ${kaynakSayisi} kaynaktan`} />
+      </KgPanel>
+      <KgPanel testid="kg-kaynak" baslik="Üç kaynak, [her biri] farklı bir şey ölçer" alt="Sağdaki dalga: o kaynağın 7 boyuttaki değerleri (soldan sağa: anlama → kaygı)">
+        <KgKaynaklar kartlar={kartlar} />
+      </KgPanel>
+      <KgPanel testid="kg-akis" baslik="Program [nasıl] hesapladı?" alt="Yapay zekâ değil: üç kaynak ağırlıklarıyla birleşir, her boyut 0-100 arası puanlanır."
+        dip="Kutular kaynağın veri miktarını gösterir (4 kutu = yeterli). Puan aynı öğrencinin boyutlarını birbiriyle karşılaştırır; norm puanı değildir.">
+        <KgAkis ortaAd="Program" ortaAlt="ağırlıklı ortalama" girdiler={[
+          { ad: "Görüşme", renk: "#8B5CF6", dolu: dolu(A.n, 3), not: "%60" },
+          { ad: "Öz bildirim", renk: "#22C3A0", dolu: dolu(ozSayi, 4), not: "%25" },
+          { ad: "Deneme", renk: "#F97316", dolu: dolu(denSoru + opSoru, 15), not: "%15" },
+        ]} ciktilar={ZH_BOYUT.map(([k, ad, renk]) => ({ ad: ZH_KISA[k] || ad, deger: A.birlesik[k], renk: renk || KG.mavi }))} />
+      </KgPanel>
+      {sureli.length >= 2 && <KgPanel testid="kg-sure" baslik="Soru soru [zaman] eğrisi" alt="Her noktada süre, LGS ortalamasının kaç katı? (1 = ortalama)"
+        dip="Yeşil nokta: ilk denemede doğru · kırmızı: yanlış/boş. Tepeler takıldığı soruları, çizginin altına düşen kırmızılar aceleyi gösterir.">
+        <KgLejant l={[["Toplam süre", "#3B82F6"], ["Okuma süresi", "#22C3A0"], ["LGS ortalaması", "#ffffff", true]]} />
+        <KgEgri refCizgi={1} yEtiket="LGS ortalaması" yMax={Math.max(2, ...sureli.map(s => kat(s.cozumSn, s._i.hedef))) * 1.05}
+          seriler={[
+            { ad: "Toplam", renk: "#3B82F6", noktalar: sureli.map((s, i) => [i + 1, kat(s.cozumSn, s._i.hedef)]), isaretler: sureli.map((s, i) => ({ x: i + 1, y: kat(s.cozumSn, s._i.hedef), renk: s._i.ilk === "d" ? "#22C3A0" : "#F87171" })) },
+            { ad: "Okuma", renk: "#22C3A0", noktalar: sureli.map((s, i) => [i + 1, kat(Math.min(s.okumaSn || 0, s.cozumSn), s._i.hedef)]) },
+          ]}
+          xEtiketler={sureli.map((s, i) => { const b = s.k === "banka" ? zhBanka(s.bid) : null; return [i + 1, b ? b.id : String(i + 1)]; })} />
+      </KgPanel>}
+      <KgPanel testid="kg-gelisim" baslik="Oturumdan oturuma [gelişim]" alt={gelisimSatir.length ? "En belirgin 3 boyut. Puan düştükçe o alandaki zorlanma azalıyor." : null}>
+        {gelisimSatir.length ? <KgGelisim satirlar={gelisimSatir.map(s => ({ ...s, iyiYon: "asagi" }))} />
+          : <div style={{ fontSize: 11, color: KG.soluk, textAlign: "center", padding: "6px 0" }}>İkinci oturumdan sonra çizilir. Aynı öğrenciyle birkaç hafta arayla yeni oturum yapın.</div>}
+      </KgPanel>
+    </div>
+  );
+}
+// ── Bütünleşik Değerlendirme: yapabiliyor / inanıyor / istiyor ──
+function ButunlesikGorsel({ b }) {
+  const ort = (l) => { const v = l.filter(x => x != null); return v.length ? Math.round(v.reduce((a, x) => a + x, 0) / v.length) : null; };
+  const olc = b.satirlar.map(r => r.olculen), alg = b.satirlar.map(r => r.algi);
+  const m = b.meslek, ust = m ? m.sirali[0] : null;
+  const kartlar = [
+    { ad: "Yapabiliyor", sembol: "Y", renk: "#22C3A0", alt: "Düzey Taraması · ölçülmüş performans", aciklama: "En güçlü kanıt", deger: ort(olc) != null ? `%${ort(olc)}` : "—", dalga: b.perfKayit ? olc : null, pasif: !b.perfKayit },
+    { ad: "İnanıyor", sembol: "İ", renk: "#8B5CF6", alt: "Akademik Benlik Ölçeği · öğrencinin algısı", aciklama: "Öğrencinin kendine bakışı", deger: ort(alg) != null ? `%${ort(alg)}` : "—", dalga: b.benlikSonuc ? alg : null, pasif: !b.benlikSonuc },
+    { ad: "İstiyor", sembol: "M", renk: "#F97316", alt: "Mesleki Eğilim · ilgi beyanı", aciklama: ust ? `En belirgin: ${ust.harf} sütunu` : "Yetenek ölçmez", deger: ust ? ust.puan : "—", birim: ust ? "/160" : "", dalga: m ? m.sirali.slice().sort((x, y) => String(x.harf).localeCompare(String(y.harf), "tr")).map(s => Math.round(100 * s.puan / 160)) : null, pasif: !m },
+  ];
+  const ikisi = b.satirlar.filter(r => r.olculen != null || r.algi != null);
+  return (
+    <div data-testid="butunlesik-gorsel">
+      <KgPanel testid="kg-but-kaynak" baslik="Üç araç, [üç farklı] soru" alt="Sağdaki dalga: derslere göre değerler (Mesleki Eğilim'de A → İ sütunları)">
+        <KgKaynaklar kartlar={kartlar} />
+      </KgPanel>
+      {ikisi.length >= 2 && <KgPanel testid="kg-but-egri" baslik="Yapabildiği ile [inandığı] arasındaki mesafe" alt="Çizgiler ayrıştığı yerde konuşulacak bir konu var."
+        dip={`Kesikli çizgi: geçme eşiği (%${b.perfEsik}). Yeşil çizgi inanılandan yukarıdaysa "gizli güç" (yapabiliyor ama inanmıyor), aşağıdaysa "aşırı güven" olabilir.`}>
+        <KgLejant l={[["Yapabiliyor", "#22C3A0"], ["İnanıyor", "#8B5CF6"], ["Eşik", "#ffffff", true]]} />
+        <KgEgri yMax={100} refCizgi={b.perfEsik} yEtiket="eşik"
+          seriler={[
+            { ad: "Yapabiliyor", renk: "#22C3A0", noktalar: b.satirlar.map((r, i) => r.olculen != null ? [i + 1, r.olculen] : null).filter(Boolean), isaretler: b.satirlar.map((r, i) => r.olculen != null ? { x: i + 1, y: r.olculen, renk: r.belirgin ? "#FBBF24" : "#22C3A0" } : null).filter(Boolean) },
+            { ad: "İnanıyor", renk: "#8B5CF6", noktalar: b.satirlar.map((r, i) => r.algi != null ? [i + 1, r.algi] : null).filter(Boolean) },
+          ]}
+          xEtiketler={b.satirlar.map((r, i) => [i + 1, (r.kisaAd || r.ad).slice(0, 7)])} />
+      </KgPanel>}
+    </div>
+  );
+}
+// ── BİLPRO: kanıt ve kişi-içi profil ──
+function BilproGorsel({ sonuc }) {
+  const alanlar = BILPRO_ALANLAR.map(a => ({ a, s: sonuc.alanSonuclari[a.key] }));
+  const sutunlar = alanlar.map(({ a, s }) => ({
+    ad: a.kod, renk: a.renk || KG.mavi, ust: s && s.yuzde != null ? `%${s.yuzde}` : "—", ust2: a.ad.split(" ")[0],
+    parcalar: a.altTestler.map(at => { const r = sonuc.altTestSonuclari[at.key]; return { deger: r ? (r.gorev ? (r.uygulanan ? 5 : 0) : r.uygulanan) : 0, etiket: at.ad.split(" ")[0] }; }),
+  }));
+  const olculen = alanlar.filter(x => x.s && x.s.yuzde != null);
+  return (
+    <div data-testid="bilpro-gorsel">
+      <KgPanel testid="kg-bilpro-kanit" baslik="Profil [neye] dayanıyor?" alt="Her sütun bir alan, her blok bir alt test (blok boyu = uygulanan madde)"
+        dip="Durdurma kuralı yüzünden kısa kalan sütunlar normaldir. Hiç blok yoksa o alan uygulanmamıştır, profilde yorumlanmaz.">
+        <KgKanit sutunlar={sutunlar} ozetAlt="Bu profil" ozet={`[${sonuc.uygulananToplam} madde + ${sonuc.uygulananGorev} görev]`} />
+      </KgPanel>
+      {olculen.length >= 2 && <KgPanel testid="kg-bilpro-egri" baslik="Kişi içi profil: [güçlü] ve [zorlanan] alanlar" alt="Kesikli çizgi öğrencinin kendi ortalaması. Karşılaştırma başka çocuklarla değil, kendisiyle."
+        dip="Zekâ puanı değildir, tanı koymaz. Çizginin belirgin üstü güçlü yön, belirgin altı destek gereken alan olarak okunur.">
+        <KgEgri yMax={100} refCizgi={sonuc.genelOrtalama} yEtiket="kendi ortalaması"
+          seriler={[{ ad: "Alan", renk: "#3B82F6", noktalar: olculen.map((x, i) => [i + 1, x.s.yuzde]), isaretler: olculen.map((x, i) => ({ x: i + 1, y: x.s.yuzde, renk: x.a.renk || "#3B82F6" })) }]}
+          xEtiketler={olculen.map((x, i) => [i + 1, x.a.kod])} />
+      </KgPanel>}
+    </div>
+  );
+}
+// ── SCAS-Çocuk: alt ölçek kartları + ölçümden ölçüme gelişim ──
+function ScasGorsel({ sonuc, gecmis }) {
+  const kartlar = sonuc.altOlcekler.map((a, i) => ({
+    ad: a.ad, sembol: String(i + 1), renk: a.duzey ? (a.duzey.ad === "Normal" ? "#22C3A0" : a.duzey.ad === "Hafif Yüksek" ? "#EAB308" : "#F87171") : "#64748B",
+    alt: `${a.toplam ?? "—"} / ${a.maddeSayisi * 3} ham puan`, aciklama: a.duzey ? a.duzey.ad : "norm yok", deger: a.yuzdelik != null ? `%${Math.round(a.yuzdelik)}` : "—", birim: a.yuzdelik != null ? "yüzdelik" : "",
+    dalga: a.maddeler.map(no => { const p = (a.katkiMaddeleri.find(m => m.no === no) || {}).puan; return p != null ? Math.round(100 * p / 3) : 0; }), pasif: a.toplam == null,
+  }));
+  const seri = (gecmis || []).filter(x => x != null);
+  return (
+    <div data-testid="scas-gorsel">
+      <KgPanel testid="kg-scas" baslik="Altı alt ölçek, [her biri] ayrı bir kaygı türü" alt="Yüzdelik: aynı yaş ve cinsiyetteki çocuklara göre konum (84 ve üstü yüksek sayılır)"
+        dip="Dalga: o alt ölçekte 2-3 puan verilen maddeler (yükselen tepe = sık yaşanan). Tarama aracıdır, tanı koymaz.">
+        <KgKaynaklar kartlar={kartlar} />
+      </KgPanel>
+      {seri.length >= 2 && <KgPanel testid="kg-scas-gelisim" baslik="Ölçümden ölçüme [kaygı]" dip="Toplamda 14 puan ve üzeri değişim anlamlı sayılır (güvenilir değişim). Daha küçük farklar ölçüm oynamasıdır.">
+        <KgGelisim xAd="ölçüm" satirlar={[{ ad: "Toplam", renk: "#EC4899", degerler: seri, yMax: Math.min(114, Math.max(20, Math.ceil(Math.max(...seri) * 1.3))), iyiYon: "asagi" }]} />
+      </KgPanel>}
+    </div>
+  );
+}
+// ── Müdahale planı: oturum puanı gelişimi + sınav kaygısı termometresi ──
+function MudahaleGorsel({ p }) {
+  const ot = (p.oturumlar || []).filter(o => o.tamamlandi);
+  const kaygili = ot.filter(o => typeof o.kaygiBas === "number" || typeof o.kaygiSon === "number");
+  const gruplar = {};
+  ot.filter(o => typeof o.puan === "number").forEach(o => { const k = o.alanKey || "_"; (gruplar[k] = gruplar[k] || { ad: o.alanAd || "Genel", l: [] }).l.push(o.puan); });
+  const puanSatir = Object.values(gruplar).filter(g => g.l.length >= 2).map((g, i) => ({ ad: g.ad.slice(0, 12), renk: KG.renkler[i % KG.renkler.length], degerler: g.l, yMax: 5, iyiYon: "yukari" }));
+  if (!kaygili.length && !puanSatir.length) return null;
+  const ilk = kaygili[0], son = kaygili[kaygili.length - 1];
+  return (
+    <div data-testid="mudahale-gorsel">
+      {kaygili.length > 0 && <KgPanel testid="kg-kaygi" baslik="Kaygı [oturum oturum]" alt="Her oturumun başında ve sonunda öğrencinin verdiği puan (0-10)"
+        dip={`İlk oturum başı ${ilk.kaygiBas ?? "—"} → son oturum sonu ${son.kaygiSon ?? "—"}. Oturum içi düşüş tekniklerin işe yaradığını, oturum başı puanların zamanla düşmesi kalıcı etkiyi gösterir.`}>
+        <KgLejant l={[["Oturum başı", "#F97316"], ["Oturum sonu", "#22C3A0"]]} />
+        <KgEgri yMax={10}
+          seriler={[
+            { ad: "Başta", renk: "#F97316", noktalar: kaygili.filter(o => typeof o.kaygiBas === "number").map(o => [o.no, o.kaygiBas]), isaretler: kaygili.filter(o => typeof o.kaygiBas === "number").map(o => ({ x: o.no, y: o.kaygiBas })) },
+            { ad: "Sonda", renk: "#22C3A0", noktalar: kaygili.filter(o => typeof o.kaygiSon === "number").map(o => [o.no, o.kaygiSon]), isaretler: kaygili.filter(o => typeof o.kaygiSon === "number").map(o => ({ x: o.no, y: o.kaygiSon })) },
+          ]}
+          xEtiketler={kaygili.map(o => [o.no, `${o.no}. ot.`])} />
+      </KgPanel>}
+      {puanSatir.length > 0 && <KgPanel testid="kg-mud-puan" baslik="Oturum puanlarında [eğilim]" alt="1-5 arası oturum puanı; yükseliyorsa iyileşme">
+        <KgGelisim satirlar={puanSatir} />
+      </KgPanel>}
+    </div>
+  );
+}
+// ===== KANIT GÖRSEL KİTİ BİTİŞ =====
 // ===== ZİHİN HARİTASI BAŞLANGIÇ =====
 // Öğrenci çalıştığı hâlde denemede neden çözemiyor? Sorunun hangi katta olduğunu ayırt eder:
 // okuduğunu anlama, hız (tempo), dikkat, bilgiyi hatırlama, yol bulma, konu eksiği, sınav kaygısı.
@@ -44849,6 +45208,7 @@ function ZihinHaritasiPaneli({ seciliAd, seciliSinif, seciliNumara, zihinHaritas
               <div style={kart}>{baslik("Zihin profili")}<ZhRadar A={A} />{A.oz && <div style={{ fontSize: 9.5, color: MUTED, textAlign: "center" }}>Dolu alan: birleşik puan · kesikli çizgi: öğrencinin öz bildirimi</div>}</div>
               {A.n > 0 && <div style={kart}>{baslik("Zihin kuyusu — sorular nerede takıldı?")}<ZhKuyu A={A} /></div>}
             </div>
+            <ZhGorsel A={A} oturumlar={secOt} desenler={kapsam === "hepsi" ? desenler : []} otopsiler={kapsam === "hepsi" ? otopsiler : []} />
             {A.yuk.length > 0 && <div style={kart}>{baslik("Okuma yükü — LGS süresi nereye gidiyor?")}<ZhYuk A={A} /></div>}
             <div style={kart}>{baslik("Üç kaynak karşılaştırması")}<ZhKaynak A={A} />{A.denNot.length > 0 && <div style={{ fontSize: 10, color: MUTED, marginTop: 5 }}>Deneme verisi: {A.denNot.slice(0, 4).join(" · ")}</div>}</div>
             {A.n > 0 && <div style={kart}>{baslik("Süre — okuma ve çözüm")}<ZhSure A={A} /></div>}

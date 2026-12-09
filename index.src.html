@@ -29498,6 +29498,186 @@ function ScoreSlider({ dim, value, onChange }) {
 // Orta, 30-63 Şiddetli). Diğer "toplam puan" tipi testlerde kesin klinik eşik
 // değerleri güvenilir şekilde doğrulanamadığı için otomatik hesaplama YAPILMAZ —
 // danışman toplam puanı girer, düzeyi kendi bildiği referansa göre kendisi yazar.
+// ===== MESLEKİ FOTO OKUMA BAŞLANGIÇ =====
+// Mesleki Eğilim cevap kâğıdını (fotoğraf ya da PDF) ÜCRETSİZ Gemini ile okur.
+// Gizlilik: kâğıdın üstündeki "Adı Soyadı / No" satırı, görüntü telefondan çıkmadan
+// ÖNCE beyaz bantla kapatılır; danışman önizlemede bandı ayarlayıp onaylar. Yapay
+// zekâ yalnızca hangi kutunun işaretli olduğunu okur; puanlama yine programda yapılır.
+const MES_FOTO_EN_UZUN = 2000;     // gönderilen görüntünün uzun kenarı (px)
+const MES_FOTO_EN_FAZLA_SAYFA = 4; // 2 sayfalık form + yanlışlıkla çekilen fazlalık
+const MES_FOTO_SISTEM = `Sen bir optik form okuma asistanısın. Sana "Mesleki Eğilim Belirleme Testi" adlı 160 maddelik bir ilgi envanterinin öğrenci tarafından doldurulmuş sayfalarının fotoğrafları verilir.
+BİÇİM: Her maddenin başında bir parantez "( )" ve madde numarası vardır (ör. "( ) 23.Liderlerin hayat hikayelerini okumak"). Maddeler iki sütun hâlinde dizilidir. 1. sayfada genellikle 1-73, 2. sayfada 74-160 arası bulunur. Öğrenci ilgilendiği maddenin parantezine X, çarpı, tik ya da karalama koyar. Sayfanın üstündeki beyaz alan gizlilik için kapatılmıştır, yok say. Son sayfadaki puanlama tablosu (A-İ sütunları) cevap DEĞİLDİR, okuma.
+GÖREVİN: Parantezi işaretli olan madde numaralarını bul. Her satırı sırayla, parantezin içine bakarak kontrol et; madde numarasını satırdaki yazıdan oku.
+KURALLAR:
+- Sadece işaretli maddeleri listele. Emin olmadığın (bulanık, kırpılmış) maddeyi EKLEME; danışman zaten kontrol edecek.
+- Numaralar 1-160 arası tam sayı olmalı.
+- Yanıtın SADECE şu JSON olsun, başka hiçbir şey yazma: {"isaretliMaddeler": [1, 4, 7], "okunamayanSatirlar": "varsa kısa not"}`;
+const mesBekle = (ms) => new Promise(ok => setTimeout(ok, ms));
+// Ücretsiz Gemini (pdr-gemini worker) — görselli istek; meşgul modelde sıradaki yedeğe geçer
+async function pdrGeminiGorselIste(system, content, maxTok, ilerle) {
+  const yon = (typeof pdrCozumYontemOku === "function" ? pdrCozumYontemOku() : null) || {};
+  const url = yon.url || PDR_GEMINI_VARSAYILAN.url;
+  const ilk = yon.model || PDR_GEMINI_VARSAYILAN.model;
+  if (typeof pdrAsistanKalkanaEkle === "function") pdrAsistanKalkanaEkle(url);
+  const sira = [ilk, ...PDR_GEMINI_YEDEK.filter(m => m !== ilk)];
+  let son = "";
+  for (const model of sira) {
+    if (ilerle) ilerle(model);
+    for (let deneme = 0; deneme < 2; deneme++) {
+      let res;
+      // __kalkanDosyaOnayli: ad satırı telefonda kapatıldı ve danışman önizlemede onayladı
+      try { res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model, max_tokens: maxTok, __kalkanDosyaOnayli: true, system, messages: [{ role: "user", content }] }) }); }
+      catch (e) { son = "bağlantı koptu"; await mesBekle(1500); continue; }
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && !d.error) return { metin: (d.content || []).map(b => b.text || "").join(""), model };
+      son = String((d.error && (d.error.message || d.error)) || `HTTP ${res.status}`);
+      if (/high demand|overloaded|UNAVAILABLE|try again/i.test(son) || res.status === 503 || res.status === 500) { await mesBekle(2500); continue; }
+      break; // kota dolu / model yok → sıradaki model
+    }
+  }
+  const h = new Error(son || "yanıt yok"); h.geminiYogun = true; throw h;
+}
+function mesJsonCoz(metin) {
+  const t = String(metin || "").replace(/```json|```/g, "");
+  const a = t.indexOf("{"), b = t.lastIndexOf("}");
+  const j = JSON.parse(a >= 0 && b > a ? t.slice(a, b + 1) : t);
+  const liste = [...new Set((j.isaretliMaddeler || []).map(n => parseInt(n, 10)).filter(n => Number.isInteger(n) && n >= 1 && n <= 160))].sort((x, y) => x - y);
+  return { liste, not: String(j.okunamayanSatirlar || "").trim() };
+}
+// Dosyayı (fotoğraf ya da PDF) sayfa tuvallerine çevirir
+async function mesDosyaSayfalari(file) {
+  const kucult = (gen, yuk) => { const o = Math.min(1, MES_FOTO_EN_UZUN / Math.max(gen, yuk)); return [Math.round(gen * o), Math.round(yuk * o)]; };
+  const pdfMi = (file.type === "application/pdf") || /\.pdf$/i.test(file.name || "");
+  if (pdfMi) {
+    const lib = await pdrPdfJsYukle();
+    const pdf = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    const out = [];
+    for (let i = 1; i <= Math.min(pdf.numPages, MES_FOTO_EN_FAZLA_SAYFA); i++) {
+      const sf = await pdf.getPage(i); const v1 = sf.getViewport({ scale: 1 });
+      const [g] = kucult(v1.width * 3, v1.height * 3); const vp = sf.getViewport({ scale: g / v1.width });
+      const c = document.createElement("canvas"); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+      const cx = c.getContext("2d"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height);
+      await sf.render({ canvasContext: cx, viewport: vp }).promise; out.push(c);
+    }
+    return out;
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, hata) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => hata(new Error("Fotoğraf açılamadı (JPG/PNG seçin).")); im.src = url; });
+    const [g, y] = kucult(img.naturalWidth, img.naturalHeight);
+    const c = document.createElement("canvas"); c.width = g; c.height = y;
+    c.getContext("2d").drawImage(img, 0, 0, g, y);
+    return [c];
+  } finally { URL.revokeObjectURL(url); }
+}
+// Bandı uygulanmış kopya; onizleme=true ise bandın sınırı kırmızı çizgiyle gösterilir
+function mesMaskeliTuval(kaynak, ustYuzde, enGenis, onizleme) {
+  const o = Math.min(1, (enGenis || kaynak.width) / kaynak.width);
+  const c = document.createElement("canvas"); c.width = Math.round(kaynak.width * o); c.height = Math.round(kaynak.height * o);
+  const cx = c.getContext("2d"); cx.drawImage(kaynak, 0, 0, c.width, c.height);
+  const h = Math.round(c.height * (ustYuzde || 0) / 100);
+  if (h > 0) {
+    cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, h);
+    if (onizleme) {
+      cx.fillStyle = "rgba(18,124,124,0.10)"; cx.fillRect(0, 0, c.width, h);
+      cx.strokeStyle = "#D9534F"; cx.lineWidth = Math.max(2, c.width / 200); cx.setLineDash([10, 6]);
+      cx.beginPath(); cx.moveTo(0, h); cx.lineTo(c.width, h); cx.stroke();
+      cx.fillStyle = "#0B5555"; cx.font = `bold ${Math.max(12, Math.round(c.width / 26))}px sans-serif`; cx.textAlign = "center";
+      cx.fillText("🔒 Bu alan gönderilmez", c.width / 2, Math.min(h - 6, Math.max(18, h / 2 + 6)));
+    }
+  }
+  return c;
+}
+function MesFotoOkuyucu({ onSonuc }) {
+  const [sayfalar, setSayfalar] = React.useState([]); // [{ tuval, ust }]
+  const [durum, setDurum] = React.useState("");
+  const [hata, setHata] = React.useState("");
+  const [calisiyor, setCalisiyor] = React.useState(false);
+  const [sonuc, setSonuc] = React.useState(null);
+  const girdi = React.useRef(null);
+  const onizlemeler = React.useMemo(() => sayfalar.map(s => mesMaskeliTuval(s.tuval, s.ust, 420, true).toDataURL("image/jpeg", 0.7)), [sayfalar]);
+  async function dosyaSec(liste) {
+    setHata(""); setSonuc(null);
+    const yeni = [];
+    try {
+      for (const f of Array.from(liste || [])) {
+        setDurum("Hazırlanıyor…");
+        const tv = await mesDosyaSayfalari(f);
+        tv.forEach(t => yeni.push({ tuval: t, ust: 0 }));
+      }
+    } catch (e) { setHata(e.message || String(e)); }
+    setDurum("");
+    setSayfalar(eski => {
+      const hepsi = [...eski, ...yeni].slice(0, MES_FOTO_EN_FAZLA_SAYFA);
+      // Ad satırı yalnızca ilk sayfanın üstünde; varsayılan bant %16 (danışman ayarlar)
+      return hepsi.map((s, i) => (i === 0 && eski.length === 0 && s.ust === 0) ? { ...s, ust: 16 } : s);
+    });
+    if (girdi.current) girdi.current.value = "";
+  }
+  const ustAyarla = (i, v) => setSayfalar(l => l.map((s, j) => j === i ? { ...s, ust: v } : s));
+  async function oku() {
+    if (!sayfalar.length) return;
+    setCalisiyor(true); setHata(""); setSonuc(null);
+    const content = [];
+    sayfalar.forEach((s, i) => {
+      content.push({ type: "text", text: `Sayfa ${i + 1}:` });
+      content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: mesMaskeliTuval(s.tuval, s.ust, MES_FOTO_EN_UZUN, false).toDataURL("image/jpeg", 0.85).split(",")[1] } });
+    });
+    content.push({ type: "text", text: "Bu sayfalardaki işaretli maddeleri talimata göre SADECE JSON olarak ver." });
+    try {
+      let r;
+      try { r = await pdrGeminiGorselIste(MES_FOTO_SISTEM, content, 8000, m => setDurum(`Ücretsiz okuma (${m})…`)); }
+      catch (e) {
+        if (!e.geminiYogun) throw e;
+        if (!window.confirm("Ücretsiz Gemini şu an yoğun ya da günlük kotası dolu.\n\nClaude ile (ücretli) okunsun mu? Ad satırı yine kapalı gider.\n\n'İptal' dersen birkaç dakika sonra tekrar deneyebilirsin.")) throw new Error("Ücretsiz okuma şu an yapılamadı (Gemini yoğun). Birkaç dakika sonra tekrar dene.");
+        setDurum("Claude ile okunuyor…");
+        const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 2000, __kalkanDosyaOnayli: true, system: MES_FOTO_SISTEM, messages: [{ role: "user", content }] }) });
+        const d = await res.json(); if (d.error) throw new Error(d.error.message || d.error);
+        r = { metin: (d.content || []).map(b => b.text || "").join(""), model: "Claude" };
+      }
+      const { liste, not } = mesJsonCoz(r.metin);
+      if (!liste.length) throw new Error("İşaretli madde okunamadı. Fotoğraf net ve düz mü? Daha yakından, ışıklı yerde tekrar çekmeyi dene.");
+      setSonuc({ sayi: liste.length, not, model: r.model });
+      onSonuc(liste);
+    } catch (e) { setHata("Okunamadı: " + (e.message || String(e))); }
+    setDurum(""); setCalisiyor(false);
+  }
+  const kutu = { border: `2px dashed ${typeof PURPLE !== "undefined" ? PURPLE : "#6B4FA0"}`, borderRadius: 12, padding: 12, background: "#fff", marginBottom: 10 };
+  const renk = typeof PURPLE !== "undefined" ? PURPLE : "#6B4FA0";
+  return (
+    <div data-testid="mes-foto" style={kutu}>
+      <div style={{ fontSize: 13, fontWeight: 800, color: renk, marginBottom: 4 }}>📷 Cevap kâğıdını fotoğrafla oku (ücretsiz)</div>
+      <div style={{ fontSize: 10.5, color: "#555", lineHeight: 1.5, marginBottom: 8 }}>İki sayfanın fotoğrafını ya da PDF'ini seç. Ad-soyad satırı telefonda beyaz bantla kapatılır, yapay zekâya gitmez. Puanlamayı program yapar.</div>
+      <input ref={girdi} data-testid="mes-foto-dosya" type="file" accept="image/*,application/pdf" multiple onChange={e => dosyaSec(e.target.files)} style={{ display: "none" }} />
+      {sayfalar.length < MES_FOTO_EN_FAZLA_SAYFA && (
+        <button onClick={() => girdi.current && girdi.current.click()} disabled={calisiyor} style={{ width: "100%", padding: 11, borderRadius: 10, border: `1.5px solid ${renk}`, background: "#F5F0FF", color: renk, fontWeight: 800, fontSize: 12.5, cursor: "pointer", marginBottom: 8 }}>
+          {sayfalar.length ? "➕ Sayfa ekle" : "📄 Fotoğraf / PDF seç (1. ve 2. sayfa)"}
+        </button>
+      )}
+      {durum && <div style={{ fontSize: 11, color: renk, textAlign: "center", margin: "4px 0" }}>⏳ {durum}</div>}
+      {sayfalar.map((s, i) => (
+        <div key={i} data-testid="mes-foto-sayfa" style={{ border: "1px solid #ddd", borderRadius: 10, padding: 8, marginBottom: 8, background: "#FAFAFA" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+            <b style={{ fontSize: 11.5 }}>{i + 1}. sayfa</b>
+            <button onClick={() => setSayfalar(l => l.filter((_, j) => j !== i))} disabled={calisiyor} style={{ background: "none", border: "1px solid #ccc", borderRadius: 6, fontSize: 10.5, padding: "2px 7px", cursor: "pointer", color: "#777" }}>✕ Çıkar</button>
+          </div>
+          <img src={onizlemeler[i]} alt={`${i + 1}. sayfa önizleme`} style={{ width: "100%", borderRadius: 6, display: "block" }} />
+          <div style={{ fontSize: 10.5, color: "#333", marginTop: 6 }}>Üstten kapatılan alan: <b>%{s.ust}</b> {i === 0 && s.ust === 0 ? <span style={{ color: "#D9534F" }}>— ad satırı açık!</span> : null}</div>
+          <input data-testid="mes-foto-bant" type="range" min="0" max="45" step="1" value={s.ust} onChange={e => ustAyarla(i, parseInt(e.target.value, 10))} disabled={calisiyor} style={{ width: "100%" }} />
+          <div style={{ fontSize: 9.5, color: "#777" }}>Ad-soyad ve numara beyaz alanın içinde kalacak ama ilk maddeler açıkta kalacak şekilde ayarla.</div>
+        </div>
+      ))}
+      {sayfalar.length > 0 && (
+        <button data-testid="mes-foto-oku" onClick={oku} disabled={calisiyor} style={{ width: "100%", padding: 11, borderRadius: 10, border: "none", background: calisiyor ? "#ccc" : renk, color: "#fff", fontWeight: 800, fontSize: 13, cursor: "pointer" }}>
+          {calisiyor ? "⏳ Okunuyor…" : `🔍 İşaretleri oku (${sayfalar.length} sayfa)`}
+        </button>
+      )}
+      {hata && <div data-testid="mes-foto-hata" style={{ fontSize: 11, color: "#B91C1C", background: "#FEF2F2", borderRadius: 8, padding: "6px 9px", marginTop: 8, lineHeight: 1.45 }}>{hata}</div>}
+      {sonuc && <div data-testid="mes-foto-sonuc" style={{ fontSize: 11, color: "#166534", background: "#F0FDF4", borderRadius: 8, padding: "6px 9px", marginTop: 8, lineHeight: 1.45 }}>✓ {sonuc.sayi} işaretli madde okundu ({sonuc.model}). Aşağıdaki listede kâğıtla karşılaştırıp yanlışları düzelt, sonra kaydet.{sonuc.not ? ` Not: ${sonuc.not}` : ""}</div>}
+    </div>
+  );
+}
+// ===== MESLEKİ FOTO OKUMA BİTİŞ =====
 // ── Mesleki Eğilim Belirleme Testi (160 Madde) ───────────────────────────────
 // Kaynak: rehberlikservisim.com — kağıt üzerinde 160 maddelik ilgi envanteri.
 // Danışman öğrenciyle uyguladıktan sonra ya işaretli PDF/fotoğrafı yükler (AI
@@ -38953,7 +39133,6 @@ function TestlerEkrani({ kayitliListesi, ogrenciler, aktifOgrenci, setAktifOgren
   const [seciliTest, setSeciliTest] = useState(null); // TEST_LISTESI'nden bir test tanımı objesi
   const [form, setForm] = useState({ ...TEST_FORM_BOS });
   const [kaydedildi, setKaydedildi] = useState(false);
-  const [mesEgilimYukleniyor, setMesEgilimYukleniyor] = useState(false);
   const [beierYukleniyor, setBeierYukleniyor] = useState(false);
   const [scasYukleniyor, setScasYukleniyor] = useState(false);
   const [acikTestId, setAcikTestId] = useState(null);
@@ -38995,61 +39174,6 @@ function TestlerEkrani({ kayitliListesi, ogrenciler, aktifOgrenci, setAktifOgren
     await saveTestKayitlari(guncel);
   }
 
-  // Mesleki Eğilim Belirleme Testi'nin işaretli cevap kağıdını (PDF/fotoğraf)
-  // okuyup hangi madde numaralarının işaretli olduğunu çıkarır. Puanlama
-  // burada YAPILMAZ (o tamamen yerel/deterministik, mesleklEgilimSonucHesapla
-  // ile hesaplanır) — AI sadece hangi kutunun işaretli olduğunu okur, danışman
-  // aşağıdaki 160 maddelik listede kaydetmeden önce kontrol edip düzeltebilir.
-  async function handleMesEgilimPdfSec(file) {
-    if (!file) return;
-    setMesEgilimYukleniyor(true);
-    try {
-      const base64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = e => resolve(e.target.result.split(",")[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-      const mediaType = file.type || (file.name.toLocaleLowerCase("tr").endsWith(".pdf") ? "application/pdf" : "image/jpeg");
-      const icerikTipi = mediaType === "application/pdf" ? "document" : "image";
-      const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: "claude-sonnet-4-6",
-          max_tokens: 2000,
-          system: `Sen bir veri çıkarma asistanısın. Sana yüklenen belge, "Mesleki Eğilim Belirleme Testi" adlı 160 maddelik bir ilgi envanterinin öğrenci tarafından doldurulmuş cevap kağıdıdır — PDF ya da bu kağıdın fotoğrafı olabilir. Her madde "( ) N.Madde metni" formatındadır; öğrenci ilgisini çeken maddelerin parantez içine X (ya da benzeri bir işaret) koymuştur, boş parantez ise ilgisini çekmediği anlamına gelir.
-
-GÖREVİN: Hangi madde numaralarının parantezinde işaret (X, çarpı, tik, karalama) olduğunu belirle ve SADECE aşağıdaki JSON formatında döndür. Başka hiçbir açıklama, markdown, yorum EKLEME — cevabın SADECE geçerli JSON olsun.
-
-{"isaretliMaddeler": [1, 4, 7, 23]}
-
-KURALLAR:
-- Sadece işaretli (parantezi dolu) madde numaralarını listele, boş bırakılanları listeleme.
-- Bir işaretin var olup olmadığından emin olamıyorsan (bulanık, kırpılmış, belirsiz), o maddeyi listeye EKLEME — danışman zaten kaydetmeden önce gözden geçirip elle düzeltecek, yanlış pozitif eklemek yanlış negatiften daha kötü olabilir.
-- Madde numaraları 1 ile 160 arasında tam sayı olmalı.`,
-          messages: [{
-            role: "user",
-            content: [
-              { type: icerikTipi, source: { type: "base64", media_type: mediaType, data: base64 } },
-              { type: "text", text: "Bu cevap kağıdını yukarıdaki talimata göre SADECE JSON formatında çıkar." }
-            ]
-          }]
-        }),
-      });
-      const data = await res.json();
-      if (data.error) throw new Error(data.error);
-      const text = data.content?.[0]?.text || "{}";
-      const temiz = text.replace(/```json|```/g, "").trim();
-      const parsed = JSON.parse(temiz);
-      const gecerliMaddeler = (parsed.isaretliMaddeler||[]).filter(n => Number.isInteger(n) && n>=1 && n<=160);
-      if (gecerliMaddeler.length === 0) throw new Error("Belgeden işaretli madde okunamadı — belge formatı desteklenmiyor olabilir.");
-      setForm(f => ({ ...f, isaretliMaddeler: gecerliMaddeler }));
-    } catch (e) {
-      alert("Cevap kağıdı okunamadı: " + e.message);
-    }
-    setMesEgilimYukleniyor(false);
-  }
 
   // BEİER Cümle Tamamlama Testi (Form A) — doldurulmuş kağıdın fotoğrafını/PDF'ini
   // okuyup her maddenin öğrenci cevabını VE kılavuza göre +/-/0 puanını çıkarır.
@@ -39512,11 +39636,7 @@ KURALLAR:
                 return (
                   <>
                     <PdrBosFormDugme testid="mesleki-bos-form" ad="Mesleki Egilim Formu" olustur={() => pdrBosFormHtml({ baslik: "Mesleki Eğilim Belirleme Formu", tip: "isaret", ad: seciliAd, sinif: seciliSinif, yonerge: "Aşağıdaki etkinlikleri oku. Yapmaktan hoşlanacağını düşündüğün her etkinliğin başındaki kutuyu işaretle. İstediğin kadar madde işaretleyebilirsin; hoşlanmayacaklarını boş bırak.", gruplar: [{ maddeler: MESLEKI_EGILIM_MADDELERI }] })} />
-                    <label style={{ display:"block", width:"100%", padding:14, background:"#fff", border:`2px dashed ${PURPLE}`, borderRadius:12, textAlign:"center", color:PURPLE, fontWeight:700, cursor:"pointer", marginBottom:12, boxSizing:"border-box" }}>
-                      {mesEgilimYukleniyor ? "⏳ Cevap kağıdı okunuyor…" : "📄 İşaretli Cevap Kağıdını Yükle (PDF ya da Fotoğraf)"}
-                      <input type="file" accept="application/pdf,image/*" onChange={e=>handleMesEgilimPdfSec(e.target.files?.[0])} style={{ display:"none" }} disabled={mesEgilimYukleniyor} />
-                    </label>
-                    <div style={{ fontSize:11, color:"#92400E", background:"#FFFBEB", borderRadius:8, padding:"6px 9px", marginTop:-6, marginBottom:10, lineHeight:1.45 }}>🔒 Kâğıtta öğrencinin adı yazıyorsa fotoğraflamadan önce kapat — görüntünün içindeki ad gizlenemez.</div>
+                    <MesFotoOkuyucu onSonuc={(liste)=>setForm(f=>({ ...f, isaretliMaddeler: liste }))} />
                     <div style={{ fontSize:11, color:MUTED, marginBottom:10 }}>
                       Yüklemeden önce ya da sonra, aşağıdaki 160 maddeden işaretlemeleri kontrol edip düzeltebilirsin. İşaretli: {isaretli.length} / 160
                     </div>

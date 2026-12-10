@@ -2461,6 +2461,7 @@ function zgGecDuzey(r, n) { if (n >= 5 && r == null) return ["puanlar değişmiy
 function ZhGuvenirlikRaporu({ zihinHaritasi, denemeler, ogrenciler, sinavTuru }) {
   const [acik, setAcik] = useState(false);
   const G = useMemo(() => acik ? zhGuvenirlikHesapla(zihinHaritasi, denemeler, ogrenciler, aktifDersler(sinavTuru)) : null, [acik, zihinHaritasi, denemeler, ogrenciler, sinavTuru]);
+  useEffect(() => { if (G) zhZayifYaz(G); }, [G]);
   const th = { textAlign: "left", fontSize: 10.5, color: "#6B7280", fontWeight: 700, padding: "3px 4px", borderBottom: "1px solid #E5E7EB" };
   const td = { fontSize: 11.5, padding: "4px 4px", borderBottom: "1px dashed #EEF0F3" };
   const baslik = (t, a) => <div style={{ marginTop: 12 }}><div style={{ fontSize: 12.5, fontWeight: 800, color: "#1F2937" }}>{t}</div><div style={{ fontSize: 10.5, color: "#6B7280", lineHeight: 1.45, margin: "2px 0 4px" }}>{a}</div></div>;
@@ -2492,6 +2493,39 @@ function ZhGuvenirlikRaporu({ zihinHaritasi, denemeler, ogrenciler, sinavTuru })
         <div style={{ fontSize: 10, color: "#9CA3AF", marginTop: 8 }}>Köşeli parantez: %95 güven aralığı (5 ve üstü öğrencide). "Az veri": 10'dan az öğrenci; sonuç yalnız yön gösterir.</div>
       </div>}
     </KgPanel>);
+}
+// Zayıf boyutlar: güvenirlik raporu hesaplanınca cihazda saklanır (yalnız boyut adı ve katsayı; öğrenci verisi yok)
+const ZH_ZAYIF_ANAHTAR = "pdr_zh_zayif_boyut";
+function zhZayifOku() { try { const v = JSON.parse(localStorage.getItem(ZH_ZAYIF_ANAHTAR) || "null"); return v && v.boyutlar ? v : null; } catch (e) { return null; } }
+function zhZayifYaz(G) {
+  try {
+    if (!G || G.ogrSay < 10) return;
+    const b = {}; G.icT.forEach(s => { if (s.n >= 10 && s.sb != null && s.sb < .7) b[s.k] = Math.round(100 * s.sb) / 100; });
+    localStorage.setItem(ZH_ZAYIF_ANAHTAR, JSON.stringify({ tarih: today(), n: G.ogrSay, boyutlar: b }));
+  } catch (e) {}
+}
+// "Karar vermeden önce doğrulayın" kutusu: kaygı her zaman, okul raporunda zayıf çıkan boyutlar da
+function zmTestIste(test, ad, sinif) { try { window.dispatchEvent(new CustomEvent("pdr-zm-test", { detail: { test, ad, sinif } })); } catch (e) {} }
+function ZhDogrulaKutusu({ boyutlar, ogr, onBaslat }) {
+  const z = zhZayifOku(), l = [...new Set(boyutlar || [])];
+  const uyar = l.filter(k => k === "kaygi" || (z && z.boyutlar[k] != null));
+  if (!uyar.length) return null;
+  const ekSoru = (k) => ZH_BANKA.filter(b => b.tur === k).slice(0, 4).map(b => b.id);
+  const btn = (renk) => ({ width: "100%", padding: "8px 10px", borderRadius: 9, border: `1.5px solid ${renk}`, background: "#fff", color: renk, fontWeight: 800, fontSize: 11.5, cursor: "pointer", textAlign: "left", marginTop: 5 });
+  return (
+    <div data-testid="zh-dogrula" style={{ marginTop: 9, background: "#FFF8E8", border: "1.5px solid #E0A019", borderRadius: 10, padding: "9px 10px" }}>
+      <div style={{ fontSize: 12, fontWeight: 800, color: "#8A5A00" }}>⚠️ Karar vermeden önce doğrulayın</div>
+      {uyar.map(k => <div key={k} style={{ fontSize: 11.5, lineHeight: 1.5, color: "#5B4300", marginTop: 4 }}>
+        <b>{ZH_KISA[k]}:</b> {k === "kaygi" ? "Kaygı duruma göre değişir; tek oturumdaki birkaç soru onu güvenilir biçimde yakalayamayabilir. Bir standart ölçek ya da tarama formuyla birlikte karar verin." : ""}
+        {z && z.boyutlar[k] != null ? ` Okulunuzun güvenirlik raporunda bu boyutun tutarlılığı ${String(z.boyutlar[k]).replace(".", ",")} (${z.n} öğrenci, ${z.tarih}); tek oturumla kesin sonuç çıkarmayın.` : ""}
+      </div>)}
+      {uyar.includes("kaygi") && ogr && ogr.ad && <>
+        <button data-testid="zh-dogrula-scas" onClick={() => zmTestIste("scas_cocuk", ogr.ad, ogr.sinif)} style={btn("#6B4FA0")}>🧪 Spence Çocuk Kaygı Ölçeği'ni uygula (Testler ekranında açılır)</button>
+        <button data-testid="zh-dogrula-form" onClick={() => { try { pdrPdfGoruntule(MUDAHALE_PDF_MAP["sinav-kaygisi-bireysel"], 17); } catch (e) {} }} style={btn("#127C7C")}>📄 Sınav kaygısı tarama formu (12 madde, kâğıt kalem)</button>
+        <div style={{ fontSize: 10.5, color: "#7A6320", marginTop: 4 }}>Ayrıca kaygı ile hızı ayırmak için: aynı zorlukta iki soruyu önce süreli, sonra "süre yok" diyerek sorun ve nasıl hissettiğini sorun.</div>
+      </>}
+      {uyar.filter(k => k !== "kaygi" && ekSoru(k).length).map(k => <button key={k} data-testid="zh-dogrula-ek" onClick={() => onBaslat && onBaslat(ekSoru(k))} style={btn("#1F5F8B")}>➕ {ZH_KISA[k]} için 4 soruluk ek oturum başlat</button>)}
+    </div>);
 }
 // ===== ZH GÜVENİRLİK BİTİŞ =====
 const MUDAHALE_PROGRAMLARI = [
@@ -39609,6 +39643,10 @@ function TestlerEkrani({ kayitliListesi, ogrenciler, aktifOgrenci, setAktifOgren
     if (aktifOgrenci?.name) setSeciliAd(aktifOgrenci.name);
     else setSeciliAd("");
   }, [aktifOgrenci?.name]);
+  // Zihin Haritası'ndaki doğrulama düğmesinden gelen istek: ilgili testi doğrudan aç
+  useEffect(() => { const b = window.__testBekleyen; if (!b || !seciliAd || b.ad !== seciliAd) return; window.__testBekleyen = null;
+    const t = Object.keys(TEST_LISTESI).flatMap(k => TEST_LISTESI[k].map(x => [k, x])).find(([, x]) => x.tip === b.test);
+    if (t) { setKategori(t[0]); setSeciliTest(t[1]); setForm({ ...TEST_FORM_BOS }); } }, [seciliAd]);
 
   const seciliOgr = pdrSeciliOgr(kayitliListesi, seciliAd, aktifOgrenci);
   const seciliSinif = seciliOgr?.className || aktifOgrenci?.className || "";
@@ -45826,6 +45864,7 @@ function ZhSiradaki({ A, onBaslat, ogr }) {
       <div style={{ fontSize: 12, lineHeight: 1.55, textAlign: "justify", hyphens: "auto" }} lang="tr">{r.metin}</div>
       {r.lgs && <div style={{ fontSize: 10.5, color: "#6B7280", marginTop: 5 }}>Gerçek LGS'den seçmek isterseniz: {r.lgs} sorular.</div>}
       {r.notlar.map((n, i) => <div key={i} style={{ fontSize: 10.5, color: "#B45309", marginTop: 5 }}>• {n}</div>)}
+      <ZhDogrulaKutusu boyutlar={zmBoyut} ogr={ogr} onBaslat={onBaslat} />
       <ZmOneriDugmeleri boyutlar={zmBoyut} ogr={ogr} />
       {r.idler.length > 0 && <button data-testid="zh-siradaki-baslat" onClick={() => onBaslat(r.idler)} style={{ marginTop: 9, width: "100%", padding: 9, borderRadius: 9, border: "none", background: "#1F5F8B", color: "#fff", fontWeight: 800, fontSize: 12, cursor: "pointer" }}>Bu soruları yeni oturumda aç ({r.idler.join(", ")})</button>}
     </KgPanel>
@@ -62275,6 +62314,10 @@ export default function App() {
     } catch (e) {}
     return { name: "", className: "" };
   });
+  useEffect(() => {
+    const h = (e) => { const d = e.detail || {}; if (!d.ad) return; window.__testBekleyen = d; setAktifOgrenci(a => (a && a.name === d.ad) ? a : { ...(a || {}), name: d.ad, className: d.sinif || "" }); setTab("testler"); };
+    window.addEventListener("pdr-zm-test", h); return () => window.removeEventListener("pdr-zm-test", h);
+  }, []);
   useEffect(() => {
     const h = (e) => { const d = e.detail || {}; if (!d.ad) return; window.__zmBekleyen = d; setAktifOgrenci(a => (a && a.name === d.ad) ? a : { ...(a || {}), name: d.ad, className: d.sinif || "" }); setTab("mudahale"); };
     window.addEventListener("pdr-zm-program", h); return () => window.removeEventListener("pdr-zm-program", h);

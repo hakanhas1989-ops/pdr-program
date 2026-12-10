@@ -2528,6 +2528,115 @@ function ZhDogrulaKutusu({ boyutlar, ogr, onBaslat, ayirtYazildi }) {
     </div>);
 }
 // ===== ZH GÜVENİRLİK BİTİŞ =====
+// ===== NOT KANITI BAŞLANGIÇ =====
+// Görüşme notlarından çıkan temaların kanıt gücü, temaya uygun ölçek önerisi ve notlar ile ölçüm arasındaki çelişkiler.
+// Kapalı sistemin kelime taraması (ksTara) kullanılır; hesap cihazda yapılır, notlar hiçbir yere gönderilmez.
+const NK_KRITIK = ["Öz Zarar", "İhmal-İstismar", "Toplumsal Cinsiyet Temelli Şiddet", "Madde Kullanımı"];
+const NK_KAYGI = /kaygi|endise|korku|kork|panik|stres|gergin|tedirgin|heyecan|sinav/;
+const NK_DEPRESIF = /mutsuz|uzgun|uzul|aglam|aglay|degersiz|umutsuz|isteksiz|yalniz|keyifsiz|bikkin|hicbir sey yapmak/;
+const NK_DIKKAT = /dikkat|odaklan|dalgin|dagil|unutkan|yerinde duram|durdurama|hiperaktif|kipir/;
+function nkKaynak(r) { const t = String(r.meetingType || "Öğrenci"); return /veli|anne|baba/i.test(t) ? "Veli" : /ogretmen|öğretmen/i.test(t) ? "Öğretmen" : t === "Öğrenci" ? "Öğrenci" : t; }
+function nkTemaAd(b) {
+  if (b.tur !== "Duygusal") return b.tur;
+  const s = ksSade(b.ifade);
+  return NK_KAYGI.test(s) ? "Kaygı" : NK_DEPRESIF.test(s) ? "Depresif belirti" : "Duygusal (genel)";
+}
+function notKanitHesapla(gorusmeler) {
+  const l = pdrAnalizGorusmeleri((gorusmeler || []).filter(g => g && String(pdrKayitMetni(g) || "").trim())).sort(ksTarihSirala);
+  const T = {};
+  l.forEach((g, i) => {
+    const src = nkKaynak(g);
+    ksTara(g.summary, ksTarihYaz(g.date) || `Görüşme ${i + 1}`).filter(b => !b.olumsuz && !b.ucuncu).forEach(b => {
+      let ad = nkTemaAd(b);
+      if (b.tur === "Akademik" && NK_DIKKAT.test(ksSade(b.ifade))) ad = "Dikkat";
+      const t = T[ad] = T[ad] || { ad, tur: b.tur, gorusme: new Set(), kaynak: new Set(), guncel: false, son: null, sonI: -1, guc: 0 };
+      t.gorusme.add(i); t.kaynak.add(src); t.guc = Math.max(t.guc, b.guc || 1);
+      if (!b.gecmis) t.guncel = true;
+      if (i >= t.sonI) { t.sonI = i; t.son = { ifade: b.ifade, etiket: b.etiket, kaynak: src }; }
+    });
+    // Sözlükte ayrı bir dikkat türü yok: dikkat ve hareketlilik ifadeleri ayrıca taranır (olumsuzlananlar hariç)
+    ksCumlecikler(g.summary).forEach(c => {
+      if (!NK_DIKKAT.test(c.s) || /(^|[^a-z])(degil|yok|sorun(u)? yok|gorulmedi)(?=[^a-z]|$)/.test(c.s)) return;
+      const t = T["Dikkat"] = T["Dikkat"] || { ad: "Dikkat", tur: "Dikkat", gorusme: new Set(), kaynak: new Set(), guncel: false, son: null, sonI: -1, guc: 1 };
+      if (t.gorusme.has(i) && t.sonI === i) return;
+      t.gorusme.add(i); t.kaynak.add(src); t.guncel = true;
+      if (i >= t.sonI) { t.sonI = i; t.son = { ifade: c.o.length > 110 ? c.o.slice(0, 108) + "…" : c.o, etiket: ksTarihYaz(g.date) || `Görüşme ${i + 1}`, kaynak: src }; }
+    });
+  });
+  const liste = Object.values(T).map(t => {
+    const g = t.gorusme.size, k = t.kaynak.size;
+    const duzey = g >= 3 && k >= 2 ? "guclu" : (g >= 2 || k >= 2) ? "orta" : "zayif";
+    return { ...t, nGor: g, nKay: k, kaynaklar: [...t.kaynak], duzey, kritik: NK_KRITIK.includes(t.tur) };
+  }).sort((a, b) => (b.kritik - a.kritik) || ({ guclu: 3, orta: 2, zayif: 1 }[b.duzey] - { guclu: 3, orta: 2, zayif: 1 }[a.duzey]) || (b.nGor - a.nGor));
+  return { toplam: l.length, liste };
+}
+// Notlar ile ölçüm (SCAS, Zihin Haritası) arasındaki uyumsuzluklar
+function notKanitCeliski(K, testler, zhOturumlar) {
+  const c = [];
+  const kaygi = K.liste.find(t => t.ad === "Kaygı" && t.guncel);
+  const scas = (testler || []).find(x => x.tip === "scas_cocuk");
+  if (scas) {
+    let s = null; try { const v = scas.veri || {}; s = scasPuanla(v.cevaplar || [], v.cinsiyetKullanilan, v.yasGrubuKullanilan); } catch (e) {}
+    if (s && s.genelYuzdelik != null) {
+      if (kaygi && kaygi.duzey !== "zayif" && s.genelYuzdelik <= 84) c.push({ t: "Notlarda kaygı var, SCAS normal aralıkta", m: `Kaygı ${kaygi.nGor} görüşmede geçiyor ama ${scas.tarih || "son"} tarihli SCAS genel yüzdeliği ${Math.round(s.genelYuzdelik)} (normal). Kaygı yalnız belirli durumlara özgü olabilir (sınav gibi) ya da öğrenci ölçekte kendini olduğundan iyi göstermiş olabilir. Sınav kaygısı tarama formu bu ayrımı yapmaya yardım eder.` });
+      if (!kaygi && s.genelYuzdelik > 84) c.push({ t: "SCAS yüksek, notlarda kaygı yok", m: `SCAS genel yüzdeliği ${Math.round(s.genelYuzdelik)} (${(s.genelDuzey || {}).ad || "yüksek"}) ama görüşme notlarında kaygıya dair ifade yok. Bir sonraki görüşmede kaygıyı doğrudan sormayı düşünün.` });
+    }
+  }
+  if ((zhOturumlar || []).length) {
+    let A = null; try { A = zhAnaliz(zhOturumlar, [], []); } catch (e) {}
+    if (A && A.perf && A.n >= 6) {
+      const k = A.perf.kaygi || 0;
+      if (k >= 40 && !kaygi) c.push({ t: "Zihin Haritası kaygı diyor, notlarda kaygı yok", m: `Zihin Haritası'nda kaygı puanı ${k}/100 ama notlarda kaygı ifadesi yok. Kaygı soru çözerken ortaya çıkıyor ama görüşmede konuşulmamış olabilir.` });
+      if (kaygi && kaygi.duzey === "guclu" && k < 15) c.push({ t: "Notlarda güçlü kaygı, Zihin Haritası'nda kaygı yok", m: `Kaygı notlarda güçlü (${kaygi.nGor} görüşme, ${kaygi.nKay} kaynak) ama soru çözerken kaygı belirtisi görülmedi (${k}/100). Kaygı sınavdan çok başka alanlarda (aile, arkadaş) olabilir.` });
+    }
+  }
+  return c;
+}
+function NkOlcekDugmeleri({ t, ad, sinif }) {
+  const b = (renk) => ({ padding: "4px 9px", borderRadius: 7, border: `1.5px solid ${renk}`, background: "#fff", color: renk, fontWeight: 800, fontSize: 10.5, cursor: "pointer", marginRight: 5, marginTop: 5 });
+  if (t.kritik) return <div style={{ fontSize: 11, color: "#B03A2E", fontWeight: 700, marginTop: 5 }}>Ölçek değil, önce okulun risk ve bildirim prosedürü. Bu tema kapalı sistemin risk analizinde ayrıca değerlendirilir.</div>;
+  const l = [];
+  if (t.ad === "Kaygı") { l.push(<button key="s" data-testid="nk-olcek" onClick={() => zmTestIste("scas_cocuk", ad, sinif)} style={b("#6B4FA0")}>🧪 SCAS</button>);
+    l.push(<button key="f" data-testid="nk-olcek" onClick={() => { try { pdrPdfGoruntule(MUDAHALE_PDF_MAP["sinav-kaygisi-bireysel"], 17); } catch (e) {} }} style={b("#127C7C")}>📄 Sınav kaygısı formu</button>); }
+  if (t.ad === "Depresif belirti") l.push(<button key="c" data-testid="nk-olcek" onClick={() => zmTestIste("Çocuklar İçin Depresyon Ölçeği (CDI)", ad, sinif)} style={b("#6B4FA0")}>🧪 Depresyon ölçeği (CDI)</button>);
+  if (t.ad === "Dikkat" || (t.tur === "Davranış" && t.guncel)) l.push(<button key="n" data-testid="nk-olcek" onClick={() => zmTestIste("Conners Derecelendirme Ölçeği", ad, sinif)} style={b("#6B4FA0")}>🧪 Conners</button>);
+  if (t.ad === "Akademik") l.push(<span key="z" style={{ fontSize: 10.5, color: "#1F5F8B", fontWeight: 700, marginRight: 5 }}>🗺️ Nedenini ölçmek için: Zihin Haritası (Net Haritası ekranı)</span>);
+  if (t.ad === "Özel Öğrenme Güçlüğü") l.push(<span key="o" style={{ fontSize: 10.5, color: "#1F5F8B", fontWeight: 700 }}>🧪 Testler ekranındaki ÖÖG ön değerlendirmesi</span>);
+  return l.length ? <div>{l}</div> : null;
+}
+const NK_DUZEY = { guclu: ["Güçlü kanıt", "#1A8C5B", "#E6F5EC"], orta: ["Orta kanıt", "#B45309", "#FDF3E1"], zayif: ["Zayıf kanıt", "#C0392B", "#FCEBEA"] };
+function NotKanitPaneli({ ad, sinif, numara, gorusmeler, testKayitlari, zihinHaritasi }) {
+  const K = useMemo(() => notKanitHesapla(gorusmeler), [gorusmeler]);
+  const testler = useMemo(() => pdrSozlukOku(testKayitlari || {}, ad, sinif, numara) || [], [testKayitlari, ad, sinif, numara]);
+  const zh = useMemo(() => pdrSozlukOku(zihinHaritasi || {}, ad, sinif, numara) || [], [zihinHaritasi, ad, sinif, numara]);
+  const C = useMemo(() => notKanitCeliski(K, testler, zh), [K, testler, zh]);
+  const [hepsi, setHepsi] = useState(false);
+  if (!K.toplam || (!K.liste.length && !C.length)) return null;
+  const gos = hepsi ? K.liste : K.liste.slice(0, 5);
+  return (
+    <KgPanel tema="butunlesik" testid="not-kanit" baslik="Notlardan çıkan temalar: [kanıt] ne kadar güçlü?" alt={`${K.toplam} görüşme notu tarandı. Kanıt; kaç görüşmede ve kaç farklı kaynaktan (öğrenci, veli, öğretmen) geldiğine göre belirlenir.`}
+      dip="Kelime taramasıdır, danışman yargısının yerine geçmez. Zayıf kanıt yanlış demek değildir; tek görüşmeye ve tek kaynağa dayandığı için doğrulanması gerekir. Hesap cihazda yapılır, notlar hiçbir yere gönderilmez.">
+      {gos.map(t => { const [da, dr, dz] = t.kritik ? ["Kritik: kanıt beklemeden ele alın", "#B03A2E", "#FCE4E1"] : NK_DUZEY[t.duzey];
+        return (
+          <div key={t.ad} data-testid="nk-tema" style={{ border: `1px solid ${t.kritik ? "#E3A29B" : "#E5E7EB"}`, background: t.kritik ? "#FFF6F5" : "#fff", borderRadius: 10, padding: "8px 10px", marginBottom: 7 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <b style={{ fontSize: 13 }}>{t.ad}</b>
+              <span data-testid="nk-duzey" style={{ fontSize: 10, fontWeight: 800, color: dr, background: dz, borderRadius: 10, padding: "2px 7px" }}>{da}</span>
+              {!t.guncel && <span style={{ fontSize: 10, color: "#6B7280" }}>· geçmişte kalmış</span>}
+              <span style={{ fontSize: 10.5, color: "#6B7280", marginLeft: "auto" }}>{t.nGor} görüşme · {t.kaynaklar.join(", ")}</span>
+            </div>
+            {t.son && <div style={{ fontSize: 11, color: "#4B5563", fontStyle: "italic", marginTop: 3, lineHeight: 1.45 }}>"{t.son.ifade}" <span style={{ fontStyle: "normal", color: "#9CA3AF" }}>({t.son.etiket})</span></div>}
+            {t.duzey === "zayif" && !t.kritik && <div data-testid="nk-dogrula" style={{ fontSize: 10.5, color: "#8A5A00", marginTop: 4 }}>⚠️ Tek görüşmeye ve tek kaynağa dayanıyor: {t.kaynaklar[0] === "Öğrenci" ? "veli ya da öğretmenle görüşerek" : "öğrenciyle görüşerek"} ya da bir ölçekle doğrulayın.</div>}
+            <NkOlcekDugmeleri t={t} ad={ad} sinif={sinif} />
+          </div>); })}
+      {K.liste.length > 5 && <button onClick={() => setHepsi(h => !h)} style={{ width: "100%", padding: 6, borderRadius: 8, border: "1px dashed #CBD5E1", background: "#fff", color: "#475569", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>{hepsi ? "Daha az göster" : `Tüm temalar (${K.liste.length})`}</button>}
+      {C.length > 0 && <div data-testid="nk-celiski" style={{ marginTop: 8, background: "#F5F3FF", border: "1.5px solid #8B7BD8", borderRadius: 10, padding: "8px 10px" }}>
+        <div style={{ fontSize: 12, fontWeight: 800, color: "#4C3BA0" }}>🔀 Notlar ile ölçüm birbirini tutmuyor</div>
+        {C.map((x, i) => <div key={i} style={{ fontSize: 11.5, lineHeight: 1.5, marginTop: 4, color: "#3B3270" }}><b>{x.t}.</b> {x.m}</div>)}
+      </div>}
+    </KgPanel>);
+}
+// ===== NOT KANITI BİTİŞ =====
 const MUDAHALE_PROGRAMLARI = [
   {"key": "zh-hatirlama-bireysel", "ad": "Aklımda Kalsın — Bireysel Hatırlama ve Kalıcı Öğrenme Programı", "hedefKitle": "Zihin Haritası'nda hatırlama boyutu zayıf çıkan; çalıştığını düşündüğü hâlde bilgiyi sınavda çağıramayan, \"çalışıyorum ama aklımda kalmıyor\" diyen ortaokul (özellikle 7-8. sınıf) öğrencileri; bireysel görüşme", "oturumlar": [{"modul": "Tanışma ve ön ölçüm", "baslik": "Hafıza Profilim ve Unutma Deneyi", "sayfa": 5, "ozet": "Güvenli bir çalışma ilişkisi kurmak, hatırlamanın başlangıç ölçümünü ve öğrencinin şu anki çalışma yöntemlerini belirlemek, unutmanın doğal olduğunu küçük bir deneyle göstermek ve hedef belirlemek."}, {"modul": "Geri getirme çalışması", "baslik": "Kendini Sına: Bakma, Hatırla", "sayfa": 6, "ozet": "Tekrar okumanın yarattığı \"biliyorum\" yanılsamasını fark ettirmek ve boş sayfa, kapat-hatırla-kontrol et ve soru sorma yoluyla kendini sınamayı öğretmek."}, {"modul": "Aralıklı tekrar", "baslik": "Aralıklı Tekrar ve Kart Kutuları", "sayfa": 7, "ozet": "Unutma eğrisini göstererek aralıklı tekrarın mantığını öğretmek; soru kartlarıyla kart kutusu sistemini ve 1-3-7-14 gün tekrar takvimini kurmak."}, {"modul": "Ayrıntılı sorgulama, kendine açıklama, ikili kodlama", "baslik": "Anlamlandır: Neden, Nasıl, Çiz", "sayfa": 8, "ozet": "Bilgiyi ezberlemek yerine anlamlandırarak öğrenmeyi; \"neden?\" sorusu sormayı, kendine açıklamayı, bilgiyi çizimle birleştirmeyi ve hafızadan kavram haritası kurmayı öğretmek."}, {"modul": "Liste bilgileri, karışık tekrar ve sınavda hatırlama", "baslik": "Hafıza Teknikleri, Karışık Tekrar ve Sınav Anı", "sayfa": 9, "ozet": "Sıra ve liste bilgileri için hafıza tekniklerini, konuları karıştırarak tekrar etmeyi ve sınavda hatırlayamadığında kullanılacak stratejileri öğretmek."}, {"modul": "Son ölçüm ve kalıcılık", "baslik": "Çalışma Sistemim ve Kapanış", "sayfa": 10, "ozet": "Son ölçümü almak, ön ölçümle ve yöntem anketiyle karşılaştırmak, kişisel haftalık çalışma sistemini yazmak ve süreci güçlü yönlerle kapatmak."}]},
   {"key": "zh-yol-bireysel", "ad": "Adım Adım Çözüm Yolu — Bireysel Problem Çözme Programı", "hedefKitle": "Zihin Haritası'nda çözüm yolu boyutu zayıf çıkan; soruyu anladığı hâlde nereden başlayacağını bilemeyen, ipucuyla çözebilen ama tek başına yol kuramayan ortaokul (özellikle 7-8. sınıf) öğrencileri; bireysel görüşme", "oturumlar": [{"modul": "Tanışma ve ön ölçüm", "baslik": "Problem Çözücü Profilim ve Başlangıç", "sayfa": 5, "ozet": "Güvenli bir çalışma ilişkisi kurmak, çözüm yolu bulmanın başlangıç ölçümünü almak, öğrencinin problem çözerken nerede koptuğunu sesli düşünmeyle görmek ve hedef belirlemek."}, {"modul": "Problem çözme süreci ve kendini izleme", "baslik": "Dört Adım ve Kendime Sorularım", "sayfa": 6, "ozet": "Problemi dört adımda (anla, planla, uygula, kontrol et) ele almayı ve her adımda kendine soracağı soruları kullanmayı öğretmek."}, {"modul": "Şema temelli öğretim", "baslik": "Türünü Tanı 1 · Parça-Bütün ve Karşılaştırma", "sayfa": 7, "ozet": "Parça-bütün ve karşılaştırma problemlerini yapılarına göre tanımayı ve şemalarını çizerek çözmeyi öğretmek."}, {"modul": "Şema temelli öğretim", "baslik": "Türünü Tanı 2 · Oran-Orantı, Yüzde ve Değişim", "sayfa": 8, "ozet": "Oran-orantı (doğru ve ters), yüzde ve değişim problemlerini tanımayı, oran tablosu ve değişim şemasıyla çözmeyi öğretmek."}, {"modul": "Çözümlü ve hatalı örnekler", "baslik": "Çözümlü Örnekten Öğren", "sayfa": 9, "ozet": "Çözümlü bir örneği adım adım açıklayarak benzer problemi aynı yolla çözmeyi, adımları giderek kendisi tamamlamayı ve hatalı çözümdeki hatayı bulmayı öğretmek."}, {"modul": "Görsel temsil: sözel mantık ve fen", "baslik": "Tablo, Şekil ve Değişken", "sayfa": 10, "ozet": "Sözel mantık ve fen deney sorularında bilgiyi tabloya, listeye ya da şekle dönüştürmeyi ve deneylerde değişkenleri ayırmayı öğretmek."}, {"modul": "Karışık çalışma ve strateji menüsü", "baslik": "Karışık Set ve Hangi Yol?", "sayfa": 11, "ozet": "Türleri karışık bir problem setinde önce türü belirleyip yolu seçmeyi ve takıldığında strateji menüsünden bir strateji kullanmayı öğretmek."}, {"modul": "Son ölçüm ve kalıcılık", "baslik": "Yol Kartım ve Kapanış", "sayfa": 12, "ozet": "Son ölçümü almak, ön ölçümle karşılaştırmak, kişisel yol kartını ve haftalık planını hazırlamak ve süreci güçlü yönlerle kapatmak."}]},
@@ -39645,7 +39754,7 @@ function TestlerEkrani({ kayitliListesi, ogrenciler, aktifOgrenci, setAktifOgren
   }, [aktifOgrenci?.name]);
   // Zihin Haritası'ndaki doğrulama düğmesinden gelen istek: ilgili testi doğrudan aç
   useEffect(() => { const b = window.__testBekleyen; if (!b || !seciliAd || b.ad !== seciliAd) return; window.__testBekleyen = null;
-    const t = Object.keys(TEST_LISTESI).flatMap(k => TEST_LISTESI[k].map(x => [k, x])).find(([, x]) => x.tip === b.test);
+    const t = Object.keys(TEST_LISTESI).flatMap(k => TEST_LISTESI[k].map(x => [k, x])).find(([, x]) => x.tip === b.test || x.ad === b.test);
     if (t) { setKategori(t[0]); setSeciliTest(t[1]); setForm({ ...TEST_FORM_BOS }); } }, [seciliAd]);
 
   const seciliOgr = pdrSeciliOgr(kayitliListesi, seciliAd, aktifOgrenci);
@@ -50860,7 +50969,7 @@ function OgrenciYonetim({
   ilerlemeNotlari, setIlerlemeNotlari,
   onRaporAc, setAktifOgrenci, aktifOgrenci, setTab, onSinifGuncelle, onOgrenciSil, onSinifSil, sinifListesi, sinavTuru, sevkler, setSevkler, testKayitlari, setTestKayitlari, kademe,
   bireyiTanima, setBireyiTanima, bdtAnaliz, setBdtAnaliz, sinavKaygisi, setSinavKaygisi, konuHaritasiVerisi, setKonuHaritasiVerisi,
-  asistanNotlari, setAsistanNotlari,
+  asistanNotlari, setAsistanNotlari, zihinHaritasi,
   sosyometri, setSosyometri,
   hatirlatmalar, setHatirlatmalar, mudahaleOnerileri, setMudahaleOnerileri,
   netHaritasiKayitlari, setNetHaritasiKayitlari, oogDegerlendirmeler, setOogDegerlendirmeler, profNotlari, setProfNotlari
@@ -51881,6 +51990,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
             />
           )}
           {/* GÖRÜŞME */}
+          {aktifSekme === "ozet" && seciliOgrenci && <NotKanitPaneli ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} gorusmeler={ogrRec} testKayitlari={testKayitlari} zihinHaritasi={zihinHaritasi} />}
           {aktifSekme === "gorusme" && (
             <div>
               {/* Hızlı not ekle butonu */}
@@ -64976,6 +65086,7 @@ function pdrBaslangicSekmesi() {
 
         {tab === "ogrenciler" && !yilEkranı && (
           <OgrenciYonetim
+            zihinHaritasi={zihinHaritasi}
             ogrenciler={ogrenciler}
             setOgrenciler={setOgrenciler}
             records={records}

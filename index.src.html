@@ -2390,6 +2390,110 @@ function ZmOneriDugmeleri({ boyutlar, ogr }) {
     </div>);
 }
 // ===== ZH MÜDAHALE EKRAN BİTİŞ =====
+// ===== ZH GÜVENİRLİK BAŞLANGIÇ =====
+// Zihin Haritası'nın kendi verisinden güvenirlik ve geçerlik ön raporu. Hesap cihazda yapılır; hiçbir veri dışarı gitmez.
+// 1) İç tutarlılık: her öğrencinin soruları tek-çift diye ikiye bölünür, iki yarının boyut puanları öğrenciler arasında
+//    karşılaştırılır (Pearson r, Spearman-Brown düzeltmesi). 2) Oturumlar arası tutarlılık: ilk ve son oturum.
+// 3) Yakınsak geçerlik: ölçülen performans ile öğrencinin öz bildirimi (aynı boyut / farklı boyut). 4) Ölçüt geçerliği:
+//    Zihin Haritası'ndaki ilk deneme başarısı ile okul denemelerindeki ortalama net.
+function zgPearson(xs, ys) {
+  const n = xs.length; if (n < 3) return null;
+  const mx = xs.reduce((a, b) => a + b, 0) / n, my = ys.reduce((a, b) => a + b, 0) / n;
+  let sxy = 0, sx = 0, sy = 0; for (let i = 0; i < n; i++) { const a = xs[i] - mx, b = ys[i] - my; sxy += a * b; sx += a * a; sy += b * b; }
+  return sx && sy ? sxy / Math.sqrt(sx * sy) : null;
+}
+function zgGuven(r, n) { if (r == null || n < 5) return null; const z = Math.atanh(Math.max(-.999, Math.min(.999, r))), se = 1 / Math.sqrt(n - 3); return [Math.tanh(z - 1.96 * se), Math.tanh(z + 1.96 * se)]; }
+function zgKappa(a, b) {
+  const n = a.length; if (n < 3) return null;
+  const kat = [...new Set([...a, ...b])], po = a.filter((x, i) => x === b[i]).length / n;
+  const pe = kat.reduce((t, k) => t + (a.filter(x => x === k).length / n) * (b.filter(x => x === k).length / n), 0);
+  return pe < 1 ? (po - pe) / (1 - pe) : null;
+}
+function zgAnaTikanma(perf) { if (!perf) return "yok"; const e = Object.entries(perf).sort((a, b) => b[1] - a[1])[0]; return e && e[1] >= 30 ? e[0] : "yok"; }
+function zhGuvenirlikHesapla(zihinHaritasi, denemeler, ogrenciler, dersler) {
+  const B = ZH_BOYUT.map(b => b[0]);
+  const yari = Object.fromEntries(B.map(k => [k, [[], []]])), tekrar = Object.fromEntries(B.map(k => [k, [[], []]])), yak = Object.fromEntries(B.map(k => [k, [[], []]]));
+  const anaA = [], anaB = [], olc = [[], [], []], farkli = [];
+  let ogrSay = 0, otSay = 0, soruSay = 0;
+  (ogrenciler || []).forEach(o => {
+    const ot = (pdrSozlukOku(zihinHaritasi || {}, o.name, o.className, o.numara) || []).filter(x => x && (x.sorular || []).length);
+    if (!ot.length) return;
+    const tum = ot.flatMap(x => (x.sorular || []).filter(s => zhSeviye(s) !== "eksik"));
+    if (!tum.length) return;
+    ogrSay++; otSay += ot.length; soruSay += tum.length;
+    // 1) yarıya bölme
+    if (tum.length >= 6) {
+      const A1 = zhAnaliz([{ id: "t", sorular: tum.filter((_, i) => i % 2 === 0) }], [], []), A2 = zhAnaliz([{ id: "c", sorular: tum.filter((_, i) => i % 2 === 1) }], [], []);
+      if (A1.perf && A2.perf) B.forEach(k => { yari[k][0].push(A1.perf[k]); yari[k][1].push(A2.perf[k]); });
+    }
+    // 2) ilk ve son oturum
+    const dolu = ot.filter(x => (x.sorular || []).filter(s => zhSeviye(s) !== "eksik").length >= 3);
+    if (dolu.length >= 2) {
+      const P1 = zhAnaliz([dolu[0]], [], []).perf, P2 = zhAnaliz([dolu[dolu.length - 1]], [], []).perf;
+      if (P1 && P2) { B.forEach(k => { tekrar[k][0].push(P1[k]); tekrar[k][1].push(P2[k]); }); anaA.push(zgAnaTikanma(P1)); anaB.push(zgAnaTikanma(P2)); }
+    }
+    // 3) öz bildirim
+    const A = zhAnaliz(ot, [], []);
+    if (A.perf && A.oz) {
+      B.forEach(k => { if (A.oz[k] != null) { yak[k][0].push(A.perf[k]); yak[k][1].push(A.oz[k]); } });
+      B.forEach(k => B.forEach(j => { if (j !== k && A.oz[j] != null) farkli.push([k, j, A.perf[k], A.oz[j]]); }));
+    }
+    // 4) deneme neti
+    const den = pdrSozlukOku(denemeler || {}, o.name, o.className, o.numara) || {};
+    const netler = Object.keys(den).filter(k => /^\d+$/.test(k) && den[k]).map(k => pdrToplamNetHesapla(den[k], dersler)).filter(x => isFinite(x));
+    if (netler.length) {
+      const basari = tum.filter(s => zhIlk(s) === "d").length / tum.length;
+      olc[0].push(100 * basari); olc[1].push(netler.reduce((a, b) => a + b, 0) / netler.length); olc[2].push(A.perf ? Math.max(...B.map(k => A.perf[k])) : 0);
+    }
+  });
+  const satir = (o) => B.map(k => { const [x, y] = o[k], r = zgPearson(x, y); return { k, n: x.length, r }; });
+  const icT = satir(yari).map(s => ({ ...s, sb: s.r == null ? null : (2 * s.r) / (1 + s.r) }));
+  const ayniR = satir(yak).filter(s => s.r != null);
+  const farkliR = B.map(k => B.filter(j => j !== k).map(j => { const l = farkli.filter(f => f[0] === k && f[1] === j); return zgPearson(l.map(f => f[2]), l.map(f => f[3])); })).flat().filter(x => x != null);
+  const ort = (l) => l.length ? l.reduce((a, b) => a + b, 0) / l.length : null;
+  return { ogrSay, otSay, soruSay, icT, tekrar: satir(tekrar), anaUyum: anaA.length ? { n: anaA.length, oran: anaA.filter((x, i) => x === anaB[i]).length / anaA.length, kappa: zgKappa(anaA, anaB) } : null,
+    yakinsak: satir(yak), ayniOrt: ort(ayniR.map(s => s.r)), farkliOrt: ort(farkliR),
+    olcut: olc[0].length ? { n: olc[0].length, rBasari: zgPearson(olc[0], olc[1]), rTikanma: zgPearson(olc[2], olc[1]) } : null };
+}
+function zgVirgul(x, b = 2) { return x == null || !isFinite(x) ? "—" : x.toFixed(b).replace(".", ","); }
+function zgGuvDuzey(v, n) { if (n >= 5 && v == null) return ["puanlar değişmiyor", "#9CA3AF"]; if (v == null || n < 5) return ["hesaplanamadı", "#9CA3AF"]; const ek = n < 10 ? " (az veri)" : ""; return v >= .8 ? ["iyi" + ek, "#1A8C5B"] : v >= .7 ? ["kabul edilebilir" + ek, "#2E7D5B"] : v >= .6 ? ["sınırda" + ek, "#B45309"] : ["zayıf" + ek, "#C0392B"]; }
+function zgGecDuzey(r, n) { if (n >= 5 && r == null) return ["puanlar değişmiyor", "#9CA3AF"]; if (r == null || n < 5) return ["hesaplanamadı", "#9CA3AF"]; const a = Math.abs(r), ek = n < 10 ? " (az veri)" : ""; return a >= .5 ? ["güçlü" + ek, "#1A8C5B"] : a >= .3 ? ["orta" + ek, "#B45309"] : a >= .1 ? ["zayıf" + ek, "#C0392B"] : ["ilişki yok" + ek, "#C0392B"]; }
+function ZhGuvenirlikRaporu({ zihinHaritasi, denemeler, ogrenciler, sinavTuru }) {
+  const [acik, setAcik] = useState(false);
+  const G = useMemo(() => acik ? zhGuvenirlikHesapla(zihinHaritasi, denemeler, ogrenciler, aktifDersler(sinavTuru)) : null, [acik, zihinHaritasi, denemeler, ogrenciler, sinavTuru]);
+  const th = { textAlign: "left", fontSize: 10.5, color: "#6B7280", fontWeight: 700, padding: "3px 4px", borderBottom: "1px solid #E5E7EB" };
+  const td = { fontSize: 11.5, padding: "4px 4px", borderBottom: "1px dashed #EEF0F3" };
+  const baslik = (t, a) => <div style={{ marginTop: 12 }}><div style={{ fontSize: 12.5, fontWeight: 800, color: "#1F2937" }}>{t}</div><div style={{ fontSize: 10.5, color: "#6B7280", lineHeight: 1.45, margin: "2px 0 4px" }}>{a}</div></div>;
+  const tablo = (satirlar, deger, duzey, kolon, sb) => (
+    <table style={{ width: "100%", borderCollapse: "collapse" }}><thead><tr><th style={th}>Boyut</th><th style={th}>n</th><th style={th}>{kolon}</th><th style={th}>Yorum</th></tr></thead>
+      <tbody>{satirlar.map(s => { const v = deger(s), [ad, renk] = duzey(v, s.n), ci0 = zgGuven(s.r, s.n), ci = ci0 && sb ? ci0.map(c => (2 * c) / (1 + c)) : ci0;
+        return <tr key={s.k}><td style={td}>{ZH_KISA[s.k]}</td><td style={td}>{s.n}</td><td style={{ ...td, fontWeight: 800 }}>{zgVirgul(v)}{ci && <span style={{ fontWeight: 400, color: "#9CA3AF", fontSize: 9.5 }}> [{zgVirgul(ci[0])}; {zgVirgul(ci[1])}]</span>}</td><td style={{ ...td, color: renk, fontWeight: 700 }}>{ad}</td></tr>; })}</tbody></table>);
+  return (
+    <KgPanel tema="zihin" testid="zh-guvenirlik" baslik="Zihin Haritası [güvenirlik] raporu" alt="Programın kendi verisinden: ölçüm tutarlı mı, ölçtüğünü ölçüyor mu?"
+      dip="Hesap cihazda yapılır, hiçbir veri dışarı gönderilmez. Bu bir ön çalışmadır: örneklem okulunuzla sınırlıdır ve sorular öğrenciden öğrenciye değişir. Sonuçlar araştırma ve programı geliştirme amaçlıdır; öğrenci hakkında karar için tek başına kullanılmaz.">
+      {!acik ? <button data-testid="zh-guv-hesapla" onClick={() => setAcik(true)} style={{ width: "100%", padding: 10, borderRadius: 9, border: "none", background: "#1F5F8B", color: "#fff", fontWeight: 800, fontSize: 12.5, cursor: "pointer" }}>📐 Raporu hesapla</button>
+      : G && <div data-testid="zh-guv-rapor">
+        <div style={{ display: "flex", gap: 6 }}>{[["öğrenci", G.ogrSay], ["oturum", G.otSay], ["soru", G.soruSay]].map(([a, v]) => <div key={a} style={{ flex: 1, textAlign: "center", background: "#F3F6FA", borderRadius: 9, padding: "6px 2px" }}><div style={{ fontSize: 18, fontWeight: 800, color: "#1F5F8B" }}>{v}</div><div style={{ fontSize: 10, color: "#6B7280" }}>{a}</div></div>)}</div>
+        {G.ogrSay < 5 && <div style={{ fontSize: 11, color: "#B45309", marginTop: 8 }}>Henüz çok az veri var. Güvenilir sonuç için en az 10, tercihen 30 öğrencide Zihin Haritası gerekir; her öğrencide en az 6 soru.</div>}
+        {baslik("1. İç tutarlılık (yarıya bölme)", "Öğrencinin soruları tek ve çift diye ikiye ayrılır; iki yarının puanı birbirine ne kadar benziyor? Spearman-Brown ile tam uzunluğa düzeltilir. 0,70 ve üstü kabul edilebilir.")}
+        {tablo(G.icT, s => s.sb, zgGuvDuzey, "Güvenirlik", true)}
+        {baslik("2. Oturumlar arası tutarlılık", "Aynı öğrencinin ilk ve son oturumu. Arada müdahale yapıldıysa düşük çıkması beklenebilir; bu yüzden müdahalesiz tekrarlar daha anlamlıdır.")}
+        {tablo(G.tekrar, s => s.r, zgGuvDuzey, "r")}
+        {G.anaUyum && <div data-testid="zh-guv-ana" style={{ fontSize: 11.5, marginTop: 5 }}>Ana tıkanma noktası iki oturumda aynı: <b>%{Math.round(100 * G.anaUyum.oran)}</b> ({G.anaUyum.n} öğrenci) · uyum (kappa) <b>{zgVirgul(G.anaUyum.kappa)}</b> <span style={{ color: "#6B7280" }}>(0,40 üstü orta, 0,60 üstü iyi)</span></div>}
+        {baslik("3. Yakınsak geçerlik (ölçüm ve öz bildirim)", "Aynı boyutta ölçülen performans ile öğrencinin kendi bildirimi ilişkili mi? Farklı boyutlar arasındaki ilişkiden yüksek olmalı.")}
+        {tablo(G.yakinsak.filter(s => s.n > 0), s => s.r, zgGecDuzey, "r")}
+        <div style={{ fontSize: 10, color: "#9CA3AF", marginTop: 3 }}>Yol bulma ve konu eksiği öz bildirimde sorulmadığı için bu karşılaştırmada yer almaz.</div>
+        {G.ayniOrt != null && G.farkliOrt != null && <div data-testid="zh-guv-mtmm" style={{ fontSize: 11.5, marginTop: 5 }}>Aynı boyut ortalama r <b>{zgVirgul(G.ayniOrt)}</b> · farklı boyut ortalama r <b>{zgVirgul(G.farkliOrt)}</b> → {G.ayniOrt > G.farkliOrt + .1 ? <b style={{ color: "#1A8C5B" }}>boyutlar birbirinden ayrışıyor</b> : <b style={{ color: "#B45309" }}>boyutlar yeterince ayrışmıyor</b>}</div>}
+        {baslik("4. Ölçüt geçerliği (okul denemeleri)", "Zihin Haritası'ndaki ilk deneme başarısı okul denemelerindeki ortalama netle ilişkili mi? Ana tıkanma şiddeti ise netle ters yönde ilişkili olmalı.")}
+        {G.olcut ? <div data-testid="zh-guv-olcut" style={{ fontSize: 11.5, lineHeight: 1.7 }}>
+            {[["Başarı ↔ net", G.olcut.rBasari, "pozitif beklenir", 1], ["Tıkanma şiddeti ↔ net", G.olcut.rTikanma, "negatif beklenir", -1]].map(([a, r, b, yon]) => { const ters = r != null && G.olcut.n >= 5 && Math.abs(r) >= .1 && Math.sign(r) !== yon, [ad, renk] = ters ? ["beklenmeyen yön", "#C0392B"] : zgGecDuzey(r, G.olcut.n), ci = zgGuven(r, G.olcut.n);
+              return <div key={a}>{a}: <b>r = {zgVirgul(r)}</b>{ci && <span style={{ color: "#9CA3AF", fontSize: 10 }}> [{zgVirgul(ci[0])}; {zgVirgul(ci[1])}]</span>} · <span style={{ color: renk, fontWeight: 700 }}>{ad}</span> <span style={{ color: "#6B7280", fontSize: 10.5 }}>({b}, n = {G.olcut.n})</span></div>; })}
+          </div> : <div style={{ fontSize: 11, color: "#6B7280" }}>Zihin Haritası olan öğrencilerde henüz deneme neti yok.</div>}
+        <div style={{ fontSize: 10, color: "#9CA3AF", marginTop: 8 }}>Köşeli parantez: %95 güven aralığı (5 ve üstü öğrencide). "Az veri": 10'dan az öğrenci; sonuç yalnız yön gösterir.</div>
+      </div>}
+    </KgPanel>);
+}
+// ===== ZH GÜVENİRLİK BİTİŞ =====
 const MUDAHALE_PROGRAMLARI = [
   {"key": "zh-hatirlama-bireysel", "ad": "Aklımda Kalsın — Bireysel Hatırlama ve Kalıcı Öğrenme Programı", "hedefKitle": "Zihin Haritası'nda hatırlama boyutu zayıf çıkan; çalıştığını düşündüğü hâlde bilgiyi sınavda çağıramayan, \"çalışıyorum ama aklımda kalmıyor\" diyen ortaokul (özellikle 7-8. sınıf) öğrencileri; bireysel görüşme", "oturumlar": [{"modul": "Tanışma ve ön ölçüm", "baslik": "Hafıza Profilim ve Unutma Deneyi", "sayfa": 5, "ozet": "Güvenli bir çalışma ilişkisi kurmak, hatırlamanın başlangıç ölçümünü ve öğrencinin şu anki çalışma yöntemlerini belirlemek, unutmanın doğal olduğunu küçük bir deneyle göstermek ve hedef belirlemek."}, {"modul": "Geri getirme çalışması", "baslik": "Kendini Sına: Bakma, Hatırla", "sayfa": 6, "ozet": "Tekrar okumanın yarattığı \"biliyorum\" yanılsamasını fark ettirmek ve boş sayfa, kapat-hatırla-kontrol et ve soru sorma yoluyla kendini sınamayı öğretmek."}, {"modul": "Aralıklı tekrar", "baslik": "Aralıklı Tekrar ve Kart Kutuları", "sayfa": 7, "ozet": "Unutma eğrisini göstererek aralıklı tekrarın mantığını öğretmek; soru kartlarıyla kart kutusu sistemini ve 1-3-7-14 gün tekrar takvimini kurmak."}, {"modul": "Ayrıntılı sorgulama, kendine açıklama, ikili kodlama", "baslik": "Anlamlandır: Neden, Nasıl, Çiz", "sayfa": 8, "ozet": "Bilgiyi ezberlemek yerine anlamlandırarak öğrenmeyi; \"neden?\" sorusu sormayı, kendine açıklamayı, bilgiyi çizimle birleştirmeyi ve hafızadan kavram haritası kurmayı öğretmek."}, {"modul": "Liste bilgileri, karışık tekrar ve sınavda hatırlama", "baslik": "Hafıza Teknikleri, Karışık Tekrar ve Sınav Anı", "sayfa": 9, "ozet": "Sıra ve liste bilgileri için hafıza tekniklerini, konuları karıştırarak tekrar etmeyi ve sınavda hatırlayamadığında kullanılacak stratejileri öğretmek."}, {"modul": "Son ölçüm ve kalıcılık", "baslik": "Çalışma Sistemim ve Kapanış", "sayfa": 10, "ozet": "Son ölçümü almak, ön ölçümle ve yöntem anketiyle karşılaştırmak, kişisel haftalık çalışma sistemini yazmak ve süreci güçlü yönlerle kapatmak."}]},
   {"key": "zh-yol-bireysel", "ad": "Adım Adım Çözüm Yolu — Bireysel Problem Çözme Programı", "hedefKitle": "Zihin Haritası'nda çözüm yolu boyutu zayıf çıkan; soruyu anladığı hâlde nereden başlayacağını bilemeyen, ipucuyla çözebilen ama tek başına yol kuramayan ortaokul (özellikle 7-8. sınıf) öğrencileri; bireysel görüşme", "oturumlar": [{"modul": "Tanışma ve ön ölçüm", "baslik": "Problem Çözücü Profilim ve Başlangıç", "sayfa": 5, "ozet": "Güvenli bir çalışma ilişkisi kurmak, çözüm yolu bulmanın başlangıç ölçümünü almak, öğrencinin problem çözerken nerede koptuğunu sesli düşünmeyle görmek ve hedef belirlemek."}, {"modul": "Problem çözme süreci ve kendini izleme", "baslik": "Dört Adım ve Kendime Sorularım", "sayfa": 6, "ozet": "Problemi dört adımda (anla, planla, uygula, kontrol et) ele almayı ve her adımda kendine soracağı soruları kullanmayı öğretmek."}, {"modul": "Şema temelli öğretim", "baslik": "Türünü Tanı 1 · Parça-Bütün ve Karşılaştırma", "sayfa": 7, "ozet": "Parça-bütün ve karşılaştırma problemlerini yapılarına göre tanımayı ve şemalarını çizerek çözmeyi öğretmek."}, {"modul": "Şema temelli öğretim", "baslik": "Türünü Tanı 2 · Oran-Orantı, Yüzde ve Değişim", "sayfa": 8, "ozet": "Oran-orantı (doğru ve ters), yüzde ve değişim problemlerini tanımayı, oran tablosu ve değişim şemasıyla çözmeyi öğretmek."}, {"modul": "Çözümlü ve hatalı örnekler", "baslik": "Çözümlü Örnekten Öğren", "sayfa": 9, "ozet": "Çözümlü bir örneği adım adım açıklayarak benzer problemi aynı yolla çözmeyi, adımları giderek kendisi tamamlamayı ve hatalı çözümdeki hatayı bulmayı öğretmek."}, {"modul": "Görsel temsil: sözel mantık ve fen", "baslik": "Tablo, Şekil ve Değişken", "sayfa": 10, "ozet": "Sözel mantık ve fen deney sorularında bilgiyi tabloya, listeye ya da şekle dönüştürmeyi ve deneylerde değişkenleri ayırmayı öğretmek."}, {"modul": "Karışık çalışma ve strateji menüsü", "baslik": "Karışık Set ve Hangi Yol?", "sayfa": 11, "ozet": "Türleri karışık bir problem setinde önce türü belirleyip yolu seçmeyi ve takıldığında strateji menüsünden bir strateji kullanmayı öğretmek."}, {"modul": "Son ölçüm ve kalıcılık", "baslik": "Yol Kartım ve Kapanış", "sayfa": 12, "ozet": "Son ölçümü almak, ön ölçümle karşılaştırmak, kişisel yol kartını ve haftalık planını hazırlamak ve süreci güçlü yönlerle kapatmak."}]},
@@ -65796,6 +65900,7 @@ function pdrBaslangicSekmesi() {
               ))}
             </div>
             <KgOkulBaslar ogrenciler={ogrenciler} records={kademeRecords} aktifYil={aktifYil} kademe={kademe} zihinHaritasi={zihinHaritasi} />
+            <ZhGuvenirlikRaporu zihinHaritasi={zihinHaritasi} denemeler={denemeler} ogrenciler={ogrenciler} sinavTuru={sinavTuru} />
             <AylikGorusmeGrafigi records={kademeRecords} yil={aktifYil} />
             {takipListesi.length > 0 && (
               <div style={{ background: "#FFF8E7", border: "1px solid #F0D68A", borderRadius: 12, padding: 16, marginBottom: 16 }}>

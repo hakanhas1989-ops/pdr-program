@@ -6999,7 +6999,7 @@ const PDR_NOT_AI_MODELLER = [
   { id: "gemma", ad: "Gemma 4 (ücretsiz)", model: "@cf/google/gemma-4-26b-a4b-it" },
   { id: "gemini", ad: "Gemini Flash (ücretsiz, kotası sınırlı)", model: "gemini-3.6-flash" },
 ];
-const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", ozet: "claude", kutuphane: "claude" };
+const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", ozet: "claude", kutuphane: "claude", icHarita: "claude" };
 function pdrNotAiOku() { try { return { ...PDR_NOT_AI_VARSAYILAN, ...(JSON.parse(localStorage.getItem("pdr_not_ai_model") || "{}")) }; } catch (e) { return { ...PDR_NOT_AI_VARSAYILAN }; } }
 function pdrNotAiYaz(alan, deger) { try { const v = pdrNotAiOku(); v[alan] = deger; localStorage.setItem("pdr_not_ai_model", JSON.stringify(v)); } catch (e) {} try { window.dispatchEvent(new Event("pdr-not-ai-model")); } catch (e) {} }
 function pdrNotAiUcretsizMi(alan) { return pdrNotAiOku()[alan] !== "claude"; }
@@ -25502,14 +25502,19 @@ async function pdrKatAiDegerlendir(kayitlar) {
   const l = (kayitlar || []).slice().sort((a, b) => pdrTarihMs(b.date) - pdrTarihMs(a.date)).slice(0, 8).reverse()
     .map(r => `(${r.date || "tarih yok"}${r.meetingType ? " · " + r.meetingType + " görüşmesi" : ""}) ${String(pdrKayitMetni(r) || "").trim()}${r.ozelNot ? " " + r.ozelNot : ""}`).filter(x => x.length > 20);
   if (!l.length) throw new Error("Değerlendirilecek görüşme notu yok.");
+  const icerik = "GÖRÜŞME NOTLARI (eskiden yeniye):\n\n" + l.join("\n\n");
+  let tx = "";
+  if (pdrNotAiUcretsizMi("icHarita")) tx = (await pdrNotAiUcretsiz("icHarita", PDR_KAT_AI_SISTEM, icerik)).metin || "";
+  else {
   const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 1800, system: PDR_KAT_AI_SISTEM,
-      messages: [{ role: "user", content: "GÖRÜŞME NOTLARI (eskiden yeniye):\n\n" + l.join("\n\n") }] }),
+      messages: [{ role: "user", content: icerik }] }),
   });
   let data = {}; try { data = await res.json(); } catch (e) {}
   if (!res.ok || data.error) { const m = typeof data.error === "string" ? data.error : (data.error && data.error.message) || ("HTTP " + res.status); throw new Error(m); }
-  const tx = (data.content && data.content[0] && data.content[0].text) || "";
+  tx = (data.content && data.content[0] && data.content[0].text) || "";
+  }
   const m = tx.match(/\{[\s\S]*\}/); let j = null;
   try { j = m && JSON.parse(m[0]); } catch (e) {}
   if (!j) throw new Error("Yapay zekânın yanıtı okunamadı. Tekrar dene.");
@@ -25591,9 +25596,12 @@ function PdrIcHaritaKarti({ kayitlar, kayitli, onKaydet }) {
   const [acik, setAcik] = useState(false);
   // AI değerlendirmeleri öğrenci kaydında saklanır (icHaritaAi); en yenisi açılışta gösterilir
   const liste = Array.isArray(kayitli) ? kayitli : [];
-  const [secId, setSecId] = useState(null), [yerel, setYerel] = useState(false), [aiDurum, setAiDurum] = useState(""), [taze, setTaze] = useState(null);
+  // yerel: null = otomatik (en yeni AI değerlendirmesi sonraki notları içermiyorsa notlardan güncel tahmin gösterilir)
+  const [secId, setSecId] = useState(null), [yerel, setYerel] = useState(null), [aiDurum, setAiDurum] = useState(""), [taze, setTaze] = useState(null);
   const tumu = taze && !liste.some(x => x.id === taze.id) ? [...liste, taze] : liste;
-  const secili = yerel ? null : (tumu.find(x => x.id === secId) || tumu[tumu.length - 1] || null);
+  const sonAi = tumu[tumu.length - 1] || null;
+  const otomatikGuncel = yerel === null && !secId && !!sonAi && pdrKatEskiMi(sonAi, kayitlar);
+  const secili = (yerel === true || otomatikGuncel) ? null : (tumu.find(x => x.id === secId) || sonAi);
   const ai = secili ? secili.sonuc : null, eski = secili && pdrKatEskiMi(secili, kayitlar);
   const h = useMemo(() => pdrIcHarita(kayitlar), [kayitlar]);
   const aiYap = async (e) => {
@@ -25616,7 +25624,7 @@ function PdrIcHaritaKarti({ kayitlar, kayitli, onKaydet }) {
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
           <div style={{ fontSize: 11, color: MUTED, fontWeight: 800, letterSpacing: 0.4 }}>🦔 İÇSEL HARİTA · HANGİ KATTA?</div>
           <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
-            <span style={{ whiteSpace: "nowrap", fontSize: 11, fontWeight: 800, padding: "2px 7px", borderRadius: 12, background: g.kaynak === "ai" ? PURPLE : "#E2E8F0", color: g.kaynak === "ai" ? "#fff" : "#475569" }}>{g.kaynak === "ai" ? `✨ AI · ${secili.tarih}` : "Yerel tahmin"}</span>
+            <span style={{ whiteSpace: "nowrap", fontSize: 11, fontWeight: 800, padding: "2px 7px", borderRadius: 12, background: g.kaynak === "ai" ? PURPLE : "#E2E8F0", color: g.kaynak === "ai" ? "#fff" : "#475569" }}>{g.kaynak === "ai" ? `✨ AI · ${secili.tarih}` : otomatikGuncel ? "Güncel tahmin (notlardan)" : "Yerel tahmin"}</span>
             {guvenAd && <span data-ic-harita-guven style={{ whiteSpace: "nowrap", fontSize: 11, fontWeight: 800, padding: "2px 7px", borderRadius: 12, background: "#fff", border: `1px solid ${BORDER}`, color: TEXT }}>güven: {guvenAd}</span>}
           </div>
         </div>
@@ -25632,6 +25640,13 @@ function PdrIcHaritaKarti({ kayitlar, kayitli, onKaydet }) {
             </> : <div data-ic-harita-bos style={{ fontSize: 12.5, color: MUTED, lineHeight: 1.45 }}>{g.kaynak === "ai" ? "Notlar bir kat belirlemek için yeterli değil. " + (g.aciklama || "") : "Notlarda kat ifadesi bulunamadı. Notlara öğrencinin yüz ifadesi, beden dili, davranışı ve sözlerine dair gözlemler (gergin, sessiz, rahat, ağladı, gülümsedi gibi) eklendikçe harita belirginleşir."}</div>}
           </div>
         </div>
+        {otomatikGuncel && <div data-ic-harita-otomatik onClick={(e) => e.stopPropagation()} style={{ marginTop: 8, background: "#EEF4FB", border: "1.5px solid #9DBFE3", color: "#1F5F8B", borderRadius: 12, padding: "6px 9px", fontSize: 12.5, fontWeight: 600 }}>
+          <div>Son AI değerlendirmesi ({sonAi.tarih}) sonraki notları içermiyor; notlardan yapılan güncel tahmin gösteriliyor.</div>
+          <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+            <button data-ic-harita-guncelle onClick={aiYap} disabled={aiDurum === "yukleniyor"} style={{ padding: "4px 9px", borderRadius: 8, border: "none", background: PURPLE, color: "#fff", fontSize: 11, fontWeight: 800, cursor: "pointer" }}>{aiDurum === "yukleniyor" ? "…" : "AI ile güncelle"}</button>
+            <button data-ic-harita-eskisini-gor onClick={(e) => { e.stopPropagation(); setYerel(false); setSecId(sonAi.id); }} style={{ padding: "4px 9px", borderRadius: 8, border: "1px solid #9DBFE3", background: "#fff", color: "#1F5F8B", fontSize: 11, fontWeight: 800, cursor: "pointer" }}>Eski AI değerlendirmesini gör</button>
+          </div>
+        </div>}
         {eski && <div data-ic-harita-eski style={{ marginTop: 8, background: "#FFF6E5", border: "1.5px solid #FCD34D", color: "#B45309", borderRadius: 12, padding: "6px 9px", fontSize: 12.5, fontWeight: 600, display: "flex", gap: 8, alignItems: "center", justifyContent: "space-between" }}>
           <span>Bu değerlendirmeden sonra yeni not eklendi ya da notlar değişti.</span>
           <button data-ic-harita-guncelle onClick={aiYap} disabled={aiDurum === "yukleniyor"} style={{ flexShrink: 0, padding: "4px 9px", borderRadius: 8, border: "none", background: PURPLE, color: "#fff", fontSize: 11, fontWeight: 800, cursor: "pointer" }}>{aiDurum === "yukleniyor" ? "…" : "Güncelle"}</button>
@@ -25674,6 +25689,7 @@ function PdrIcHaritaKarti({ kayitlar, kayitli, onKaydet }) {
           {ai && <button data-ic-harita-yerel onClick={(e) => { e.stopPropagation(); setYerel(true); }} style={{ padding: "7px 12px", borderRadius: 8, border: `1px solid ${BORDER}`, background: "#fff", color: TEXT, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>Yerel tahmine dön</button>}
           <button data-ic-harita-psiko onClick={(e) => { e.stopPropagation(); window.dispatchEvent(new CustomEvent("pdr-panel-ac", { detail: "psiko:sinir_sistemi" })); }} style={{ padding: "7px 12px", borderRadius: 8, border: `1px solid ${ACCENT}`, background: "#fff", color: ACCENT, fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}>🧠 Psikoeğitim metni</button>
         </div>
+        <div onClick={(e) => e.stopPropagation()}><PdrNotAiSecim alan="icHarita" etiket="AI değerlendirme modeli" /></div>
         {aiDurum && aiDurum !== "yukleniyor" && <div style={{ fontSize: 12.5, color: "#C0392B", marginTop: 6 }}>{aiDurum}</div>}
         {tumu.length > 1 && <div data-ic-harita-gecmis style={{ marginTop: 10 }}>
           <div style={baslik}>AI DEĞERLENDİRME GEÇMİŞİ</div>

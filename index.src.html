@@ -6989,15 +6989,53 @@ function pdrKonuOnerYerel(metin) {
   PDR_KONU_IPUCU.forEach(([ana, alt, re]) => { const m = t.match(re); if (m && !out.some(o => o.topic === ana && o.altKonu === alt)) out.push({ topic: ana, altKonu: alt, kanit: m[0], kaynak: "yerel" }); });
   return out.slice(0, 8);
 }
+// ── Konu önerisi ve AI Özetle için model seçimi ──────────────────────────────
+// Claude: danışmanın anahtarıyla, ücretli. Gemma 4: Cloudflare (pdr-asistan worker), ücretsiz; Cloudflare
+// veriyi eğitimde kullanmaz. Gemini Flash: Google ücretsiz katmanı (pdr-gemini worker), kotası sınırlı.
+// Ücretsiz yollar asistanın çağrı katmanını (ksAsistanModelCagir) kullanır: yoğunsa sırayla diğer ücretsiz
+// modellere geçer; giden metin gizlilik kalkanından geçer (adlar kodlanır, yanıtta geri çevrilir).
+const PDR_NOT_AI_MODELLER = [
+  { id: "claude", ad: "Claude Sonnet (ücretli, en iyi kalite)" },
+  { id: "gemma", ad: "Gemma 4 (ücretsiz)", model: "@cf/google/gemma-4-26b-a4b-it" },
+  { id: "gemini", ad: "Gemini Flash (ücretsiz, kotası sınırlı)", model: "gemini-3.6-flash" },
+];
+const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", ozet: "claude" };
+function pdrNotAiOku() { try { return { ...PDR_NOT_AI_VARSAYILAN, ...(JSON.parse(localStorage.getItem("pdr_not_ai_model") || "{}")) }; } catch (e) { return { ...PDR_NOT_AI_VARSAYILAN }; } }
+function pdrNotAiYaz(alan, deger) { try { const v = pdrNotAiOku(); v[alan] = deger; localStorage.setItem("pdr_not_ai_model", JSON.stringify(v)); } catch (e) {} try { window.dispatchEvent(new Event("pdr-not-ai-model")); } catch (e) {} }
+function pdrNotAiUcretsizMi(alan) { return pdrNotAiOku()[alan] !== "claude"; }
+// Model adını kısa göstermek için (yedek modele geçildiyse gerçek model görünür)
+function pdrNotAiModelAd(id) {
+  const m = PDR_ASISTAN_MODELLER.ucretsiz.find(x => x.id === id);
+  return m ? m.ad.split(" — ")[0] : String(id || "");
+}
+// Ücretsiz modelle tek seferlik metin isteği; { metin, model, yedek } döner
+async function pdrNotAiUcretsiz(alan, sistem, metin) {
+  const sec = PDR_NOT_AI_MODELLER.find(m => m.id === pdrNotAiOku()[alan]) || PDR_NOT_AI_MODELLER[1];
+  const a = pdrAsistanAyarOku();
+  const ayar = { ...a, saglayici: "ucretsiz", ucretsizModel: sec.model, ucretsizUrl: a.ucretsizUrl || PDR_ASISTAN_VARSAYILAN_AYAR.ucretsizUrl, onbellek: false };
+  const r = await ksAsistanModelCagir(ayar, sistem, [{ role: "user", content: metin }], null);
+  try { window.__pdrNotAiSon = { ...(window.__pdrNotAiSon || {}), [alan]: { model: pdrNotAiModelAd(r.model), yedek: !!r.yedek } }; window.dispatchEvent(new Event("pdr-not-ai-model")); } catch (e) {}
+  return r;
+}
+// Küçük model seçim kutusu (konu önerisi ve AI Özetle altında)
+function PdrNotAiSecim({ alan, etiket }) {
+  const [, yenile] = useState(0);
+  useEffect(() => { const h = () => yenile(x => x + 1); window.addEventListener("pdr-not-ai-model", h); return () => window.removeEventListener("pdr-not-ai-model", h); }, []);
+  const v = pdrNotAiOku()[alan], son = (window.__pdrNotAiSon || {})[alan];
+  return (
+    <div data-testid={"not-ai-secim-" + alan} style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 11, color: MUTED, margin: "4px 0" }}>
+      <span>{etiket}:</span>
+      <select value={v} onChange={e => pdrNotAiYaz(alan, e.target.value)} style={{ fontSize: 11, padding: "3px 6px", borderRadius: 8, border: `1px solid ${BORDER}`, background: CARD, color: TEXT, maxWidth: "100%" }}>
+        {PDR_NOT_AI_MODELLER.map(m => <option key={m.id} value={m.id}>{m.ad}</option>)}
+      </select>
+      {v !== "claude" && son && <span>son: {son.model}{son.yedek ? " (yedek)" : ""}</span>}
+    </div>
+  );
+}
 async function pdrKonuOnerAI(metin, odak) {
   const liste = KONU_LISTESI.filter(k => !["Genel Sohbet", "Diğer"].includes(k)).map(k => `- ${k}: ${(KONU_ALT_SECENEKLERI[k] || []).filter(a => a !== "Diğer").join(" | ")}`).join("\n");
-  const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      ...(odak ? { __kalkanOdak: odak } : {}),
-      model: "claude-sonnet-4-6", max_tokens: 900, temperature: 0,
-      system: "Okul psikolojik danışmanının görüşme notunu konu kategorilerine ayırırsın. Yalnız JSON döndür, açıklama yazma.",
-      messages: [{ role: "user", content: `Konu listesi (ana konu: alt konular):
+  const konuSistem = "Okul psikolojik danışmanının görüşme notunu konu kategorilerine ayırırsın. Yalnız JSON döndür, açıklama yazma.";
+  const konuMesaj = `Konu listesi (ana konu: alt konular):
 ${liste}
 
 Görüşme notu:
@@ -7005,11 +7043,22 @@ Görüşme notu:
 
 Görev: Notun ele aldığı konuları belirle. En önemli olanı "ana" yap, diğerlerini "ek" listesine koy (en çok 4). Önce listedeki alt konuları kullan. Listede karşılığı olmayan ama notta açıkça ele alınan önemli bir kavram varsa onu en uygun ana konunun altına YENİ alt konu olarak öner (kısa, 2–5 kelime, tanı adı değil; "yeni": true). Notta dayanağı olmayan konu ekleme.
 Yanıt biçimi:
-{"ana":{"topic":"...","altKonu":"...","yeni":false,"kanit":"nottan kısa alıntı"},"ek":[{"topic":"...","altKonu":"...","yeni":false,"kanit":"..."}]}` }],
+{"ana":{"topic":"...","altKonu":"...","yeni":false,"kanit":"nottan kısa alıntı"},"ek":[{"topic":"...","altKonu":"...","yeni":false,"kanit":"..."}]}`;
+  let txt = "";
+  if (pdrNotAiUcretsizMi("konu")) txt = (await pdrNotAiUcretsiz("konu", konuSistem, konuMesaj)).metin || "";
+  else {
+  const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...(odak ? { __kalkanOdak: odak } : {}),
+      model: "claude-sonnet-4-6", max_tokens: 900, temperature: 0,
+      system: konuSistem,
+      messages: [{ role: "user", content: konuMesaj }],
     }),
   });
   const data = await res.json();
-  const txt = (data.content && data.content[0] && data.content[0].text) || "";
+  txt = (data.content && data.content[0] && data.content[0].text) || "";
+  }
   const j = JSON.parse((txt.match(/\{[\s\S]*\}/) || ["{}"])[0]);
   const duzelt = (o) => {
     if (!o || !o.topic) return null;
@@ -7058,6 +7107,7 @@ function KonuOneriPaneli({ metin, odak, topic, altKonu, ekKonular, setKonu, setE
         <button onClick={ai} disabled={durum === "AI konu öneriyor…"} style={dug(PURPLE)}>🤖 AI ile öner</button>
         <span style={{ fontSize: 11, color: MUTED }}>Birden çok konu eklenebilir</span>
       </div>
+      <PdrNotAiSecim alan="konu" etiket="AI ile öner modeli" />
       {durum && <div style={{ fontSize: 12.5, color: MUTED, marginTop: 6 }}>{durum}</div>}
       {oneriler && oneriler.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 7 }}>
@@ -22191,13 +22241,7 @@ function GorusmeRehberiKarti({ form, records, bireyiTanima, hatirlatmalar, durum
 // ===== GÖRÜŞME REHBERİ BİTİŞ =====
 
 async function getAISummary(rawText, odakOgrenci) {
-  const istek = () => fetch("https://pdr-api.hakanhas1989.workers.dev", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      ...(odakOgrenci ? { __kalkanOdak: odakOgrenci } : {}),
-      model: "claude-sonnet-4-6", max_tokens: 3500, temperature: 0,
-      system: `Sen Dr. Ayse Kara'sin - 20 yillik klinik deneyime sahip, okul psikolojik danismanligi alaninda uzmanlasmis bir psikolog ve PDR uzmanisin. Bilissel Davranisci Terapi (BDT) temel yonelimindir: otomatik dusunceler, bilissel carpitmalar, sema teorisi, davranissal aktivasyon ve maruz birakma tekniklerini klinik pratikte ustaca kullanirsin. Baglanma teorisi (Bowlby, Ainsworth), aile sistemleri terapisi (Minuchin, Bowen) ve gelisim psikolojisi (Piaget, Vygotsky, Erikson) perspektifinden bireyi cevresiyle birlikte degerlendirirsin. Sosyolojide Bourdieu'nun habitus ve kulturel sermaye kavramlari, Giddens'in yapilasmasi ve sosyal tabakalasmanin psikolojik etkilerini Turkiye baglaminda okursun: aile baskisi, toplumsal cinsiyet rolleri, sinav odakli egitimin cocuk uzerindeki yukunu sosyolojik zemine oturtursun. Felsefi temetin: Frankl anlam terapisi, Sartre sorumluluk etigi, Stoa kontrol alani, fenomenolojinin oznel deneyim odagi. Uslubun: yargilamayan, merak eden, guclu yonlere odaklanan, somut ve uygulanabilir oneriler sunan, Turkce yazan, PDR diline hakim bir klinisyen.
+  const ozetSistem = `Sen Dr. Ayse Kara'sin - 20 yillik klinik deneyime sahip, okul psikolojik danismanligi alaninda uzmanlasmis bir psikolog ve PDR uzmanisin. Bilissel Davranisci Terapi (BDT) temel yonelimindir: otomatik dusunceler, bilissel carpitmalar, sema teorisi, davranissal aktivasyon ve maruz birakma tekniklerini klinik pratikte ustaca kullanirsin. Baglanma teorisi (Bowlby, Ainsworth), aile sistemleri terapisi (Minuchin, Bowen) ve gelisim psikolojisi (Piaget, Vygotsky, Erikson) perspektifinden bireyi cevresiyle birlikte degerlendirirsin. Sosyolojide Bourdieu'nun habitus ve kulturel sermaye kavramlari, Giddens'in yapilasmasi ve sosyal tabakalasmanin psikolojik etkilerini Turkiye baglaminda okursun: aile baskisi, toplumsal cinsiyet rolleri, sinav odakli egitimin cocuk uzerindeki yukunu sosyolojik zemine oturtursun. Felsefi temetin: Frankl anlam terapisi, Sartre sorumluluk etigi, Stoa kontrol alani, fenomenolojinin oznel deneyim odagi. Uslubun: yargilamayan, merak eden, guclu yonlere odaklanan, somut ve uygulanabilir oneriler sunan, Turkce yazan, PDR diline hakim bir klinisyen.
 
 ONEMLI - IMLA: Bu talimat metni pratik nedenlerle Turkce ozel karakterler (c,s,g,i,o,u) olmadan yazilmis olsa da, SENIN yazacagin ozet/cevap bundan ETKILENMESIN. Kendi cevabinda Turkce imla kurallarina eksiksiz uy: ç, ş, ğ, ı/İ, ö, ü harflerini gerektigi her yerde MUTLAKA dogru kullan (ornegin "carpisma" degil "çarpışma", "baslamis" degil "başlamış", "gorusme" degil "görüşme" yaz). Bu talimatin kendi yaziminin ASCII olmasi, senin cevabin icin ornek alinacak bir uslup DEGILDIR.
 
@@ -22259,7 +22303,19 @@ Boyle bir bilgi YOKSA sadece "Yok" yaz. Tahmin yurutme, sadece notta ACIKCA beli
 
 Bundan sonra, YENI bir satirda, su formatta "Eksik Kalanlar" tespiti ekle:
 ---EKSIK_KALANLAR---
-(Gorusmenin konusu icin bir okul psikolojik danismaninin genelde ele aldigi temel basliklarla GUNCEL notu karsilastir. Notta HIC gecmeyen ya da yarim kalan ve bir SONRAKI gorusmede sorulmasi yararli olacak EN FAZLA 5 madde yaz. Her madde ayri satirda "- " ile baslasin, kisa olsun (en fazla 15 kelime) ve danismana hitap eden bir hatirlatma gibi yazilsin (ornek: "- Uyku duzeni ve aksam ekran suresi sorulmadi", "- Matematikte hangi konularda zorlandigi netlestirilmeli"). Notta zaten yanitlanmis bir seyi yazma. Danismanin isaretledigi basliklar verildiyse: "Konusuldu" olanlari eksik sayma; "Takip gerekli / yarim kaldi" olanlari, notta ayrintisi yoksa listeye al. Kendine zarar, istismar, siddet gibi bir risk notta geciyor ama guvenlik/koruyucu etkenler/veli bilgilendirme ele alinmamissa bunu ILK madde yap. Ogrenci adi yazma. Onemli bir eksik yoksa sadece "Yok" yaz.)`,
+(Gorusmenin konusu icin bir okul psikolojik danismaninin genelde ele aldigi temel basliklarla GUNCEL notu karsilastir. Notta HIC gecmeyen ya da yarim kalan ve bir SONRAKI gorusmede sorulmasi yararli olacak EN FAZLA 5 madde yaz. Her madde ayri satirda "- " ile baslasin, kisa olsun (en fazla 15 kelime) ve danismana hitap eden bir hatirlatma gibi yazilsin (ornek: "- Uyku duzeni ve aksam ekran suresi sorulmadi", "- Matematikte hangi konularda zorlandigi netlestirilmeli"). Notta zaten yanitlanmis bir seyi yazma. Danismanin isaretledigi basliklar verildiyse: "Konusuldu" olanlari eksik sayma; "Takip gerekli / yarim kaldi" olanlari, notta ayrintisi yoksa listeye al. Kendine zarar, istismar, siddet gibi bir risk notta geciyor ama guvenlik/koruyucu etkenler/veli bilgilendirme ele alinmamissa bunu ILK madde yap. Ogrenci adi yazma. Onemli bir eksik yoksa sadece "Yok" yaz.)`;
+  // Ücretsiz model seçiliyse asistanın ücretsiz çağrı katmanıyla (yedekli, kalkanlı)
+  if (pdrNotAiUcretsizMi("ozet")) {
+    const r = await pdrNotAiUcretsiz("ozet", ozetSistem, rawText);
+    return r.metin || "";
+  }
+  const istek = () => fetch("https://pdr-api.hakanhas1989.workers.dev", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...(odakOgrenci ? { __kalkanOdak: odakOgrenci } : {}),
+      model: "claude-sonnet-4-6", max_tokens: 3500, temperature: 0,
+      system: ozetSistem,
       messages: [{ role: "user", content: rawText }],
     }),
   });
@@ -64678,6 +64734,7 @@ function pdrBaslangicSekmesi() {
                   {aiLoading?"⏳ Özetleniyor...":"✦ AI Özetle"}
                 </button>
               </div>
+              <PdrNotAiSecim alan="ozet" etiket="AI Özetle modeli" />
               {/* 📈 Kısa ölçüm — yalnız tek öğrenciyle yapılan öğrenci görüşmesinde */}
               {form.meetingType === "Öğrenci" && !digerKatilimcilar.length && form.studentName && <PdrOlcumSecici deger={olcum} setDeger={setOlcum} />}
               {/* Özet */}

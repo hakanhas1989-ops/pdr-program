@@ -6999,7 +6999,7 @@ const PDR_NOT_AI_MODELLER = [
   { id: "gemma", ad: "Gemma 4 (ücretsiz)", model: "@cf/google/gemma-4-26b-a4b-it" },
   { id: "gemini", ad: "Gemini Flash (ücretsiz, kotası sınırlı)", model: "gemini-3.6-flash" },
 ];
-const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", ozet: "claude" };
+const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", ozet: "claude", kutuphane: "claude" };
 function pdrNotAiOku() { try { return { ...PDR_NOT_AI_VARSAYILAN, ...(JSON.parse(localStorage.getItem("pdr_not_ai_model") || "{}")) }; } catch (e) { return { ...PDR_NOT_AI_VARSAYILAN }; } }
 function pdrNotAiYaz(alan, deger) { try { const v = pdrNotAiOku(); v[alan] = deger; localStorage.setItem("pdr_not_ai_model", JSON.stringify(v)); } catch (e) {} try { window.dispatchEvent(new Event("pdr-not-ai-model")); } catch (e) {} }
 function pdrNotAiUcretsizMi(alan) { return pdrNotAiOku()[alan] !== "claude"; }
@@ -7018,11 +7018,11 @@ async function pdrNotAiUcretsiz(alan, sistem, metin) {
   return r;
 }
 // Küçük model seçim kutusu (konu önerisi ve AI Özetle altında)
-function PdrNotAiSecim({ alan, etiket }) {
+function PdrNotAiSecim({ alan, etiket, ucretsizNot }) {
   const [, yenile] = useState(0);
   useEffect(() => { const h = () => yenile(x => x + 1); window.addEventListener("pdr-not-ai-model", h); return () => window.removeEventListener("pdr-not-ai-model", h); }, []);
   const v = pdrNotAiOku()[alan], son = (window.__pdrNotAiSon || {})[alan];
-  return (
+  return (<>
     <div data-testid={"not-ai-secim-" + alan} style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 11, color: MUTED, margin: "4px 0" }}>
       <span>{etiket}:</span>
       <select value={v} onChange={e => pdrNotAiYaz(alan, e.target.value)} style={{ fontSize: 11, padding: "3px 6px", borderRadius: 8, border: `1px solid ${BORDER}`, background: CARD, color: TEXT, maxWidth: "100%" }}>
@@ -7030,7 +7030,8 @@ function PdrNotAiSecim({ alan, etiket }) {
       </select>
       {v !== "claude" && son && <span>son: {son.model}{son.yedek ? " (yedek)" : ""}</span>}
     </div>
-  );
+    {v !== "claude" && ucretsizNot && <div style={{ fontSize: 11, color: MUTED, marginBottom: 8, lineHeight: 1.45 }}>{ucretsizNot}</div>}
+  </>);
 }
 async function pdrKonuOnerAI(metin, odak) {
   const liste = KONU_LISTESI.filter(k => !["Genel Sohbet", "Diğer"].includes(k)).map(k => `- ${k}: ${(KONU_ALT_SECENEKLERI[k] || []).filter(a => a !== "Diğer").join(" | ")}`).join("\n");
@@ -60403,6 +60404,8 @@ function KutuphaneEkle({ kutuphane, setKutuphane }) {
   }
 
   async function aiCagir(system, icerik, maxTok) {
+    // Ücretsiz model seçiliyse yalnız düz metin içerik oraya gider; taranmış PDF (belge bloğu) Claude'la okunur
+    if (typeof icerik === "string" && pdrNotAiUcretsizMi("kutuphane")) return String((await pdrNotAiUcretsiz("kutuphane", system, icerik)).metin || "").trim();
     const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", {
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({ model:"claude-sonnet-4-6", max_tokens:maxTok, __kalkanDosyaOnayli: true, system, messages:[{role:"user", content:icerik}] })
@@ -60540,7 +60543,8 @@ function KutuphaneEkle({ kutuphane, setKutuphane }) {
 
   return (
     <div style={{background:CARD, border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius:12, padding:16, marginBottom:16}}>
-      <div style={{fontSize: 12.5, fontWeight: 600, color:TEXT, marginBottom:12}}>Kaynak Ekle</div>
+      <div style={{fontSize: 12.5, fontWeight: 600, color:TEXT, marginBottom:6}}>Kaynak Ekle</div>
+      <PdrNotAiSecim alan="kutuphane" etiket="Özetleme modeli" ucretsizNot="Ücretsiz model PDF, Word ve metin kaynaklarında kullanılır. Taranmış (fotoğraf) PDF ve link okuma yalnız Claude ile yapılabildiği için onlarda Claude kullanılır. Uzun kitaplar çok sayıda istek gerektirir; Gemini'nin günlük kotası çabuk dolabilir, Gemma daha uygundur." />
       <div style={{display:"flex", gap:6, marginBottom:14}}>
         {[["dosya","📄 Dosya"],["link","🔗 Link"],["metin","📝 Metin"]].map(([k,l]) => (
           <button key={k} onClick={() => setMod(k)} style={{

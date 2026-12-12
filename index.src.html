@@ -1128,6 +1128,42 @@ async function pdrGorusmeKorumasi(value) {
   return JSON.stringify(birlesik);
 }
 
+// ── Cihazdaki ayarların bulut senkronu ─────────────────────────────────────
+// Bu tercihler normalde yalnız tarayıcıda (localStorage) durur; site verileri silinirse ya da cihaz
+// değişirse kaybolurdu. Artık buluta da yazılır (hesap şifreliyse şifreli) ve diğer cihazlara geçer.
+// Her anahtar için son değiştirilme zamanı tutulur; çakışmada en son değişen kazanır.
+// Görüşme taslağı, gizlilik kaydı ve cihaza özgü küçük işaretler bilerek dahil değildir.
+const PDR_AYAR_SENKRON = ["pdr_asistan_ayar", "pdr_asistan_deneyim", "pdr_asistan_dersler", "pdr_ai_model", "pdr_not_ai_model", "pdr_defter_yontem", "pdr_cozum_gemini", "pdr-rapor-danisman", "pdr-rapor-kurum", "pdr-rapor-mail"];
+const PDR_AYAR_BULUT = "pdr-cihaz-ayarlari", PDR_AYAR_SON = "pdr_ayar_senkron_son";
+let pdrAyarSenkronCalisiyor = false;
+async function pdrAyarSenkron() {
+  if (pdrAyarSenkronCalisiyor) return;
+  try { if (!pdrAuth || !pdrAuth.currentUser) return; } catch (e) { return; }
+  pdrAyarSenkronCalisiyor = true;
+  try {
+    let son = {}; try { son = JSON.parse(localStorage.getItem(PDR_AYAR_SON) || "{}") || {}; } catch (e) { son = {}; }
+    const simdi = Date.now();
+    // 1) Bu cihazda son senkrondan beri değişen ayarlar
+    PDR_AYAR_SENKRON.forEach(k => { const v = localStorage.getItem(k); const o = son[k]; if (v !== (o ? o.v : null)) son[k] = { v, t: simdi }; });
+    // 2) Buluttakiyle birleştir: her anahtarda en son değişen kazanır
+    let bulut = null;
+    try { const r = await window.storage.get(PDR_AYAR_BULUT); bulut = r && r.value ? JSON.parse(r.value) : {}; } catch (e) { bulut = null; }
+    if (!bulut || typeof bulut !== "object") return; // okunamadıysa (ör. şifre kilidi) hiçbir şeyi ezme
+    let bulutaYaz = false, yereldeDegisti = false;
+    PDR_AYAR_SENKRON.forEach(k => {
+      const b = bulut[k], y = son[k];
+      if (b && (!y || b.t > y.t)) {
+        try { if (b.v == null) localStorage.removeItem(k); else localStorage.setItem(k, b.v); } catch (e) {}
+        son[k] = b; yereldeDegisti = true;
+      } else if (y && (!b || y.t > b.t)) { bulut[k] = y; bulutaYaz = true; }
+    });
+    try { localStorage.setItem(PDR_AYAR_SON, JSON.stringify(son)); } catch (e) {}
+    if (bulutaYaz) await window.storage.set(PDR_AYAR_BULUT, JSON.stringify(bulut));
+    if (yereldeDegisti) { ["pdr-ai-model", "pdr-not-ai-model", "pdr-ayar-senkron"].forEach(ad => { try { window.dispatchEvent(new Event(ad)); } catch (e) {} }); }
+  } catch (e) { console.warn("Ayar senkronu atlandı:", e); }
+  finally { pdrAyarSenkronCalisiyor = false; }
+}
+
 window.storage = {
   get: async (key) => {
     // ÖNEMLİ DÜZELTME: eskiden yerelde HERHANGİ bir değer varsa (ne kadar
@@ -62859,6 +62895,14 @@ export default function App() {
   useEffect(() => {
     const h = (e) => { const d = e.detail || {}; if (!d.ad) return; window.__testBekleyen = d; setAktifOgrenci(a => (a && a.name === d.ad) ? a : { ...(a || {}), name: d.ad, className: d.sinif || "" }); setTab("testler"); };
     window.addEventListener("pdr-zm-test", h); return () => window.removeEventListener("pdr-zm-test", h);
+  }, []);
+  // Cihazdaki ayarları bulutla eşitle: açılışta, dakikada bir ve uygulama arka plana geçerken
+  useEffect(() => {
+    const ilk = setTimeout(() => { pdrAyarSenkron(); }, 5000);
+    const aralik = setInterval(() => { pdrAyarSenkron(); }, 60000);
+    const gorunur = () => { pdrAyarSenkron(); };
+    document.addEventListener("visibilitychange", gorunur);
+    return () => { clearTimeout(ilk); clearInterval(aralik); document.removeEventListener("visibilitychange", gorunur); };
   }, []);
   // İstatistik'teki okul başları vb. yerlerden öğrenci kartını açar (istenen alt sekmeyle)
   useEffect(() => {

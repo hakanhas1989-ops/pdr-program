@@ -2471,6 +2471,245 @@ function zhGuvenirlikHesapla(zihinHaritasi, denemeler, ogrenciler, dersler) {
 function zgVirgul(x, b = 2) { return x == null || !isFinite(x) ? "—" : x.toFixed(b).replace(".", ","); }
 function zgGuvDuzey(v, n) { if (n >= 5 && v == null) return ["puanlar değişmiyor", "#6E8579"]; if (v == null || n < 5) return ["hesaplanamadı", "#6E8579"]; const ek = n < 10 ? " (az veri)" : ""; return v >= .8 ? ["iyi" + ek, "#1A8C5B"] : v >= .7 ? ["kabul edilebilir" + ek, "#2E7D5B"] : v >= .6 ? ["sınırda" + ek, "#B45309"] : ["zayıf" + ek, "#C0392B"]; }
 function zgGecDuzey(r, n) { if (n >= 5 && r == null) return ["puanlar değişmiyor", "#6E8579"]; if (r == null || n < 5) return ["hesaplanamadı", "#6E8579"]; const a = Math.abs(r), ek = n < 10 ? " (az veri)" : ""; return a >= .5 ? ["güçlü" + ek, "#1A8C5B"] : a >= .3 ? ["orta" + ek, "#B45309"] : a >= .1 ? ["zayıf" + ek, "#C0392B"] : ["ilişki yok" + ek, "#C0392B"]; }
+// ===== YEREL NORM BAŞLANGIÇ =====
+// Okul içi (yerel) norm: programın kendi puanladığı testlerde, danışmanın "karşılaştırma grubu (tarama)"
+// diye işaretlediği uygulamalardan sınıf düzeyine göre dağılım çıkarılır. Her öğrencinin yalnızca İLK işaretli
+// uygulaması sayılır (tekrarlarda alıştırma etkisi). Grupta 30'dan az kişi varsa yüzdelik verilmez; 30–99 ön norm,
+// 100 ve üstü norm. Sevkle gelen öğrencilerin uygulamaları norma katılmaz, norma göre yorumlanır.
+// Resmî normu olan testlere (WISC-R, Cattell, SCAS vb.) uygulanmaz. Hesap cihazda yapılır; tabloda ad yoktur.
+const PDR_NORM_ESIK = 30, PDR_NORM_GUCLU = 100;
+function pdrNormDuzeyi(className) { const m = String(className || "").match(/\d{1,2}/); return m ? parseInt(m[0], 10) : null; }
+function pdrNormKaynak() { return (typeof PDR_EK_KAYNAK !== "undefined" && PDR_EK_KAYNAK) || {}; }
+// Test kayıtları sözlüğünden (anahtar "Ad || Sınıf || No") belirli tipteki kayıtları çıkarır
+function pdrNormTestListe(K, tip) {
+  const T = K.testKayitlari || {}, l = [];
+  Object.entries(T).forEach(([key, liste]) => {
+    const p = key.split(" || "); if (p.length < 2) return;
+    (Array.isArray(liste) ? liste : []).forEach(k => { if (k && k.tip === tip) l.push({ key, ad: p[0], sinif: p[1], k }); });
+  });
+  return l;
+}
+// Ölçümler: [anahtar, ad, yön (1: yüksek iyi, -1: düşük iyi), birim]
+const PDR_NORM_TESTLER = {
+  bilpro: {
+    ad: "BİLPRO", aciklama: "Alan yüzdeleri",
+    olcum: () => [...BILPRO_ALANLAR.map(a => [a.key, a.ad, 1, "%"]), ["genel", "Genel ortalama", 1, "%"]],
+    kayitlar: K => (K.bilproDegerlendirmeler || []).filter(r => r && r.cevaplar).map(r => {
+      let s = null; try { s = bilproSonucHesapla(r.cevaplar); } catch (e) {}
+      const d = {}; if (s) { BILPRO_ALANLAR.forEach(a => { const x = s.alanSonuclari[a.key]; if (x && typeof x.yuzde === "number") d[a.key] = x.yuzde; }); if (typeof s.genelOrtalama === "number") d.genel = s.genelOrtalama; }
+      return { ref: { id: r.id }, ogr: pdrOgrAnahtar(r.studentName, r.className), sinif: r.className, duzey: pdrNormDuzeyi(r.className), tarih: r.date, normGrubu: !!r.normGrubu, d };
+    }),
+  },
+  cas: {
+    ad: "CAS performans testi", aciklama: "Alan skorları",
+    olcum: () => [["planlama", "Planlama", 1, "%"], ["dikkat", "Dikkat", 1, "%"], ["eszamanli", "Eşzamanlı işlem", 1, "%"], ["ardisik", "Ardışık işlem", 1, "%"], ["genel", "Genel skor", 1, "%"]],
+    kayitlar: K => (K.pasPerformanslar || []).filter(r => r && r.sonuc && Array.isArray(r.sonuc.alanlar)).map(r => {
+      const d = {}; r.sonuc.alanlar.forEach(a => { if (typeof a.skor === "number") d[a.key] = a.skor; }); if (typeof r.sonuc.genelSkor === "number") d.genel = r.sonuc.genelSkor;
+      return { ref: { id: r.id }, ogr: pdrOgrAnahtar(r.studentName, r.className), sinif: r.className, duzey: pdrNormDuzeyi(r.className), tarih: r.date, normGrubu: !!r.normGrubu, d };
+    }),
+  },
+  burdon: {
+    ad: "Burdon Dikkat Testi", aciklama: "Ortaokul formu (3 dk)",
+    olcum: () => [["dogru", "Doğru çizilen", 1, ""], ["dogruluk", "Doğruluk", 1, "%"], ["yanlis", "Yanlış çizilen", -1, ""]],
+    kayitlar: K => pdrNormTestListe(K, "burdon").map(({ key, ad, sinif, k }) => {
+      let r = null; try { r = burdonHesapla(k.veri); } catch (e) {}
+      const d = {}; if (r && r.dogru != null) { d.dogru = r.dogru; if (r.dogruluk != null) d.dogruluk = r.dogruluk; d.yanlis = r.yanlis; }
+      return { ref: { key, id: k.id }, ogr: pdrOgrAnahtar(ad, sinif), sinif, duzey: pdrNormDuzeyi(sinif), tarih: k.tarih, normGrubu: !!(k.veri && k.veri.normGrubu), d };
+    }),
+  },
+  stroop: {
+    ad: "Stroop Testi (TBAG)", aciklama: "Süre ve hata (düşük olan iyi)",
+    olcum: () => [["enterferans", "Bozucu etki (5. − 3. bölüm)", -1, " sn"], ["sure5", "5. bölüm süresi", -1, " sn"], ["hata", "Toplam hata", -1, ""]],
+    kayitlar: K => pdrNormTestListe(K, "stroop_tbag").map(({ key, ad, sinif, k }) => {
+      let r = null; try { r = stroopHesapla(k.veri); } catch (e) {}
+      const d = {}; if (r && r.sure && r.sure[4] != null) { d.sure5 = r.sure[4]; if (r.enterferans != null) d.enterferans = r.enterferans; d.hata = r.toplamHata; }
+      return { ref: { key, id: k.id }, ogr: pdrOgrAnahtar(ad, sinif), sinif, duzey: pdrNormDuzeyi(sinif), tarih: k.tarih, normGrubu: !!(k.veri && k.veri.normGrubu), d };
+    }),
+  },
+  okuma: {
+    ad: "Sesli Okuma Akıcılığı", aciklama: "Okunan metnin sınıf düzeyine göre",
+    olcum: () => [["ddk", "Doğru kelime/dk (DDK)", 1, ""], ["dogruluk", "Doğruluk", 1, "%"], ["anlama", "Anlama", 1, "%"]],
+    // Karşılaştırma okunan metnin sınıf düzeyine göre yapılır (farklı metinler farklı zorlukta)
+    kayitlar: K => pdrNormTestListe(K, "okuma_hizi").map(({ key, ad, sinif, k }) => {
+      // sade hesap: okul içi karşılaştırmayı yeniden çağırmaz (döngü olmasın)
+      let r = null; try { r = ohHesapla(k.veri, k.tarih, true); } catch (e) {}
+      const d = {}; if (r && r.ddk != null) { d.ddk = r.ddk; d.dogruluk = r.dogruluk;
+        const an = Array.isArray(k.veri && k.veri.anlama) ? k.veri.anlama : [];
+        if (r.m && r.m.sorular && an.some(x => x === 0 || x === 1 || x === 2)) d.anlama = Math.round(100 * an.reduce((t, x) => t + (x || 0), 0) / (r.m.sorular.length * 2)); }
+      return { ref: { key, id: k.id }, ogr: pdrOgrAnahtar(ad, sinif), sinif, duzey: r && r.m ? r.m.sinif : pdrNormDuzeyi(sinif), tarih: k.tarih, normGrubu: !!(k.veri && k.veri.normGrubu), d };
+    }),
+  },
+  zh: {
+    ad: "Zihin Haritası", aciklama: "Boyut puanları (yüksek = daha çok zorlanma); en az 4 soruluk oturumlar", zorlanma: true,
+    olcum: () => ZH_BOYUT.map(([k, ad]) => [k, ad, -1, ""]),
+    kayitlar: K => {
+      const Z = K.zihinHaritasi || {}, l = [];
+      Object.entries(Z).forEach(([key, ot]) => {
+        const p = key.split(" || "); if (p.length < 2 || !Array.isArray(ot)) return;
+        ot.forEach(o => {
+          if (!o || !(o.sorular || []).length) return;
+          let A = null; try { A = zhAnaliz([o], [], []); } catch (e) {}
+          if (!A || !A.perf || A.n < 4) return;
+          const d = {}; ZH_BOYUT.forEach(([k]) => { if (typeof A.perf[k] === "number") d[k] = A.perf[k]; });
+          l.push({ ref: { key, id: o.id }, ogr: pdrOgrAnahtar(p[0], p[1]), sinif: p[1], duzey: pdrNormDuzeyi(p[1]), tarih: o.tarih, normGrubu: !!o.normGrubu, d });
+        });
+      });
+      return l;
+    },
+  },
+};
+function pdrNormTarihMs(t) { try { return (typeof pdrTarihMs === "function" ? pdrTarihMs(t) : Date.parse(t)) || 0; } catch (e) { return 0; } }
+// Karşılaştırma grubu: işaretli kayıtlar, her öğrencinin ilki; istenirse bir öğrenci hariç tutulur
+function pdrNormGrup(testId, duzey, haricOgr, K) {
+  const T = PDR_NORM_TESTLER[testId]; if (!T || duzey == null) return [];
+  const ilk = {};
+  T.kayitlar(K || pdrNormKaynak()).forEach(r => {
+    if (!r.normGrubu || r.duzey !== duzey || !r.ogr) return;
+    if (haricOgr && (r.ogr === haricOgr || r.ogr.startsWith(haricOgr + " || ") || haricOgr.startsWith(r.ogr + " || "))) return;
+    const a = ilk[r.ogr]; if (!a || pdrNormTarihMs(r.tarih) < pdrNormTarihMs(a.tarih)) ilk[r.ogr] = r;
+  });
+  return Object.values(ilk);
+}
+function pdrNormYuzdelikDeger(liste, v) { const s = [...liste].sort((a, b) => a - b), i = (s.length - 1) * v, a = Math.floor(i), b = Math.ceil(i); return s.length ? s[a] + (s[b] - s[a]) * (i - a) : null; }
+function pdrNormDurum(n) { return n >= PDR_NORM_GUCLU ? { ad: "norm", renk: "#1A8C5B" } : n >= PDR_NORM_ESIK ? { ad: "ön norm", renk: "#B45309" } : { ad: "oluşuyor", renk: "#6E8579" }; }
+// Bir düzey için tablo: her ölçümde n, ortalama, ss, P10-P25-P50-P75-P90
+function pdrNormTablo(testId, duzey, K) {
+  const T = PDR_NORM_TESTLER[testId], g = pdrNormGrup(testId, duzey, null, K);
+  return T.olcum().map(([k, ad, yon, birim]) => {
+    const l = g.map(r => r.d[k]).filter(x => typeof x === "number" && isFinite(x)), n = l.length;
+    const ort = n ? l.reduce((a, b) => a + b, 0) / n : null, ss = n > 1 ? Math.sqrt(l.reduce((a, b) => a + (b - ort) * (b - ort), 0) / (n - 1)) : null;
+    return { k, ad, yon, birim, n, ort, ss, p: n ? [.1, .25, .5, .75, .9].map(q => pdrNormYuzdelikDeger(l, q)) : null, durum: pdrNormDurum(n) };
+  });
+}
+// Bir öğrencinin değerleri için yüzdelikler. Yüzdelik "performans" yönündedir: yüksek = akranlarından iyi.
+// Zihin Haritası'nda ayrıca "zorlanma yüzdeliği" (yüksek = akranlarından çok zorlanıyor) verilir.
+function pdrNormKarsilastir(testId, degerler, className, ogrKey, duzeyZorla) {
+  const T = PDR_NORM_TESTLER[testId]; if (!T || !degerler) return null;
+  const duzey = duzeyZorla != null ? duzeyZorla : pdrNormDuzeyi(className); if (duzey == null) return null;
+  const g = pdrNormGrup(testId, duzey, ogrKey);
+  const satirlar = T.olcum().map(([k, ad, yon, birim]) => {
+    const v = degerler[k]; if (typeof v !== "number" || !isFinite(v)) return null;
+    const l = g.map(r => r.d[k]).filter(x => typeof x === "number" && isFinite(x)), n = l.length;
+    if (n < PDR_NORM_ESIK) return { k, ad, v, birim, n, yuzdelik: null };
+    const kotu = l.filter(x => yon > 0 ? x < v : x > v).length, esit = l.filter(x => x === v).length;
+    const y = Math.round(100 * (kotu + esit / 2) / n);
+    return { k, ad, v, birim, n, yuzdelik: y, zorlanma: T.zorlanma ? 100 - y : null };
+  }).filter(Boolean);
+  const nGrup = g.length;
+  return { testId, duzey, nGrup, durum: pdrNormDurum(nGrup), hazir: satirlar.some(s => s.yuzdelik != null), satirlar };
+}
+function pdrNormBant(y) {
+  if (y < 10) return { ad: "akranlarının belirgin altında", renk: "#C0392B" };
+  if (y < 25) return { ad: "akranlarının altında", renk: "#B45309" };
+  if (y <= 75) return { ad: "akranlarıyla benzer", renk: "#457B9D" };
+  if (y <= 90) return { ad: "akranlarının üstünde", renk: "#1A8C5B" };
+  return { ad: "akranlarının belirgin üstünde", renk: "#1A8C5B" };
+}
+function pdrNormZorlanmaBant(z) {
+  if (z >= 90) return { ad: "akranlarının çoğundan belirgin çok zorlanıyor", renk: "#C0392B" };
+  if (z >= 75) return { ad: "akranlarından daha çok zorlanıyor", renk: "#B45309" };
+  if (z > 25) return { ad: "akranlarıyla benzer", renk: "#457B9D" };
+  return { ad: "akranlarından az zorlanıyor", renk: "#1A8C5B" };
+}
+function pdrNormBirim(x, birim, b) { const t = pdrNormSayi(x, b == null ? 1 : b); return t === "—" ? t : birim === "%" ? "%" + t : t + (birim || ""); }
+function pdrNormSayi(x, b) { if (x == null || !isFinite(x)) return "—"; const k = Math.pow(10, b == null ? 0 : b); return String(Math.round(x * k) / k).replace(".", ","); }
+// Test kayıtları sözlüğünde bir kaydın öğrenci anahtarı (rapor metinleri için)
+function pdrNormKayitOgr(id) {
+  try { const T = pdrNormKaynak().testKayitlari || {}; for (const [key, l] of Object.entries(T)) { if (Array.isArray(l) && l.some(k => k && k.id === id)) { const p = key.split(" || "); return { ogr: pdrOgrAnahtar(p[0], p[1]), sinif: p[1] }; } } } catch (e) {}
+  return null;
+}
+// Rapor metinlerine eklenecek kısa satır(lar)
+function pdrNormMetin(C) {
+  if (!C) return "";
+  if (!C.hazir) return `Okul içi karşılaştırma (${C.duzey}. düzey): karşılaştırma grubunda ${C.nGrup} öğrenci var; yüzdelik için en az ${PDR_NORM_ESIK} gerekir.`;
+  return `Okul içi karşılaştırma (${C.duzey}. düzey, n=${C.nGrup}, ${C.durum.ad}): ` + C.satirlar.filter(s => s.yuzdelik != null).map(s => s.zorlanma != null ? `${s.ad} zorlanma ${s.zorlanma}. yüzdelik` : `${s.ad} ${s.yuzdelik}. yüzdelik (${pdrNormBant(s.yuzdelik).ad})`).join("; ") + ".";
+}
+// Test ekranlarında gösterilen kutu: karşılaştırma grubu işareti + yüzdelikler
+function PdrNormKutusu({ testId, degerler, sinif, ogrKey, normGrubu, onNormGrubu, duzey }) {
+  const C = useMemo(() => pdrNormKarsilastir(testId, degerler, sinif, ogrKey, duzey), [testId, JSON.stringify(degerler || {}), sinif, ogrKey, duzey, normGrubu]);
+  const T = PDR_NORM_TESTLER[testId];
+  return (
+    <div data-testid={"norm-kutu-" + testId} style={{ marginTop: 8, background: "#F5F8FC", border: "1px solid #D6E2EE", borderRadius: 8, padding: "8px 10px", fontSize: 12.5, lineHeight: 1.5 }}>
+      <div style={{ fontWeight: 800, color: "#1F5F8B", marginBottom: 3 }}>📊 Okul içi karşılaştırma{C ? ` (${C.duzey}. düzey)` : ""}</div>
+      {onNormGrubu && <label style={{ display: "flex", gap: 6, alignItems: "flex-start", fontSize: 11, color: TEXT, marginBottom: 4 }}>
+        <input data-testid={"norm-grubu-" + testId} type="checkbox" checked={!!normGrubu} onChange={e => onNormGrubu(e.target.checked)} style={{ marginTop: 2 }} />
+        <span>Karşılaştırma grubuna kat <span style={{ color: MUTED }}>(sınıfça ya da rastgele seçilerek yapılan <b>tarama</b> uygulamasıysa işaretleyin; zorlandığı için gönderilen öğrenciyi işaretlemeyin)</span></span>
+      </label>}
+      {!C ? <div style={{ color: MUTED, fontSize: 11 }}>Sınıf düzeyi bulunamadı.</div>
+        : !C.hazir ? <div style={{ color: MUTED, fontSize: 11 }}>Norm oluşuyor: karşılaştırma grubunda <b>{C.nGrup}/{PDR_NORM_ESIK}</b> öğrenci. Yeterli tarama uygulaması birikince her ölçümde yüzdelik sıra görünür.
+            <div style={{ height: 5, background: "#E5E7EB", borderRadius: 8, marginTop: 4, overflow: "hidden" }}><div style={{ width: `${Math.min(100, Math.round(100 * C.nGrup / PDR_NORM_ESIK))}%`, height: "100%", background: "#1F5F8B" }} /></div></div>
+        : <div>
+            {C.satirlar.map(s => { const b = s.yuzdelik == null ? null : T.zorlanma ? pdrNormZorlanmaBant(s.zorlanma) : pdrNormBant(s.yuzdelik);
+              return <div key={s.k} data-norm-satir={s.k} style={{ display: "flex", justifyContent: "space-between", gap: 6, borderBottom: "1px dashed #E3EAF2", padding: "2px 0" }}>
+                <span>{s.ad}: <b>{pdrNormBirim(s.v, s.birim)}</b></span>
+                <span style={{ color: b ? b.renk : MUTED, fontWeight: 600, textAlign: "right" }}>{s.yuzdelik == null ? `n=${s.n}, yetersiz` : T.zorlanma ? `zorlanma ${s.zorlanma}. yüzdelik · ${b.ad}` : `${s.yuzdelik}. yüzdelik · ${b.ad}`}</span>
+              </div>; })}
+            <div style={{ fontSize: 11, color: MUTED, marginTop: 4 }}>Karşılaştırma: okulunuzdaki {C.duzey}. düzey tarama uygulamaları (n={C.nGrup}, <span style={{ color: C.durum.renk, fontWeight: 600 }}>{C.durum.ad}</span>). Ulusal norm değildir; bulguyu tek başına karar için kullanmayın.</div>
+          </div>}
+    </div>
+  );
+}
+// İstatistik: norm tablosu ve uygulamaları toplu işaretleme
+function PdrYerelNormPaneli({ testKayitlari, setTestKayitlari, pasPerformanslar, setPasPerformanslar, bilproDegerlendirmeler, setBilproDegerlendirmeler, zihinHaritasi, setZihinHaritasi }) {
+  const [acik, setAcik] = useState(false), [test, setTest] = useState("cas"), [duzey, setDuzey] = useState(null), [mesaj, setMesaj] = useState("");
+  const K = useMemo(() => ({ testKayitlari, pasPerformanslar, bilproDegerlendirmeler, zihinHaritasi }), [testKayitlari, pasPerformanslar, bilproDegerlendirmeler, zihinHaritasi]);
+  const tum = useMemo(() => acik ? PDR_NORM_TESTLER[test].kayitlar(K).filter(r => Object.keys(r.d).length) : [], [acik, test, K]);
+  const duzeyler = useMemo(() => [...new Set(tum.map(r => r.duzey).filter(x => x != null))].sort((a, b) => a - b), [tum]);
+  const aktifDuzey = duzey != null && duzeyler.includes(duzey) ? duzey : duzeyler[0];
+  const tablo = useMemo(() => acik && aktifDuzey != null ? pdrNormTablo(test, aktifDuzey, K) : [], [acik, test, aktifDuzey, K]);
+  // Uygulama grupları: aynı gün aynı şube. 5 ve üstü toplu uygulama tarama olabilir.
+  const gruplar = useMemo(() => {
+    const m = {}; tum.forEach(r => { const a = (r.tarih || "?") + "|" + (r.sinif || "?"); (m[a] = m[a] || { tarih: r.tarih, sinif: r.sinif, l: [] }).l.push(r); });
+    return Object.values(m).sort((a, b) => pdrNormTarihMs(b.tarih) - pdrNormTarihMs(a.tarih));
+  }, [tum]);
+  const toplu = gruplar.filter(g => g.l.length >= 5), tekli = gruplar.filter(g => g.l.length < 5);
+  async function isaretle(refs, deger) {
+    const idler = new Set(refs.map(r => r.id));
+    try {
+      if (test === "bilpro") { const u = bilproDegerlendirmeler.map(o => idler.has(o.id) ? { ...o, normGrubu: deger } : o); setBilproDegerlendirmeler(u); await saveBilproDegerlendirmeler(u); }
+      else if (test === "cas") { const u = pasPerformanslar.map(o => idler.has(o.id) ? { ...o, normGrubu: deger } : o); setPasPerformanslar(u); await savePasPerformanslar(u); }
+      else if (test === "zh") { const u = { ...zihinHaritasi }; refs.forEach(r => { if (Array.isArray(u[r.key])) u[r.key] = u[r.key].map(o => o && o.id === r.id ? { ...o, normGrubu: deger } : o); }); setZihinHaritasi(u); await saveZihinHaritasi(u); }
+      else { const u = { ...testKayitlari }; refs.forEach(r => { if (Array.isArray(u[r.key])) u[r.key] = u[r.key].map(k => k && k.id === r.id ? { ...k, veri: { ...(k.veri || {}), normGrubu: deger } } : k); }); setTestKayitlari(u); await saveTestKayitlari(u); }
+      setMesaj(`${refs.length} uygulama ${deger ? "karşılaştırma grubuna katıldı" : "karşılaştırma grubundan çıkarıldı"}.`);
+    } catch (e) { setMesaj("Kaydedilemedi: " + (e && e.message || e)); }
+  }
+  const th = { textAlign: "left", fontSize: 11, color: "#6E8579", fontWeight: 600, padding: "3px 4px", borderBottom: "1px solid #E5E7EB" };
+  const td = { fontSize: 12.5, padding: "4px 4px", borderBottom: "1px dashed #EEF0F3", verticalAlign: "top" };
+  const cip = (on) => ({ padding: "5px 10px", borderRadius: 999, border: `1px solid ${on ? "#1F5F8B" : BORDER}`, background: on ? "#1F5F8B" : "#fff", color: on ? "#fff" : TEXT, fontSize: 11, fontWeight: 600, cursor: "pointer" });
+  const grupSatir = (g) => { const isa = g.l.filter(r => r.normGrubu).length;
+    return <div key={g.tarih + g.sinif} data-norm-grup={g.sinif} style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", padding: "5px 0", borderBottom: "1px dashed #EEF0F3", fontSize: 12.5 }}>
+      <span style={{ flex: "1 1 150px" }}><b>{g.sinif}</b> · {g.tarih || "tarihsiz"} · {g.l.length} uygulama · <span style={{ color: isa ? "#1A8C5B" : MUTED }}>{isa} işaretli</span></span>
+      {isa < g.l.length && <button data-testid="norm-grup-ekle" onClick={() => isaretle(g.l.filter(r => !r.normGrubu).map(r => r.ref), true)} style={cip(false)}>Tarama say</button>}
+      {isa > 0 && <button onClick={() => isaretle(g.l.filter(r => r.normGrubu).map(r => r.ref), false)} style={cip(false)}>İşareti kaldır</button>}
+    </div>; };
+  return (
+    <KgPanel tema="zihin" testid="yerel-norm" baslik="Okul içi [norm] tablosu" alt="Tarama uygulamalarından sınıf düzeyine göre yüzdelikler"
+      dip={`Hesap cihazda yapılır, tabloda ad yoktur, hiçbir veri dışarı gönderilmez. Her öğrencinin yalnızca ilk işaretli uygulaması sayılır. n<${PDR_NORM_ESIK}: oluşuyor (yüzdelik verilmez) · ${PDR_NORM_ESIK}–${PDR_NORM_GUCLU - 1}: ön norm · ${PDR_NORM_GUCLU}+: norm. Ulusal norm değildir; resmî normu olan testlerde (WISC-R, Cattell, SCAS vb.) resmî norm kullanılır.`}>
+      {!acik ? <button data-testid="norm-ac" onClick={() => setAcik(true)} style={{ width: "100%", padding: 10, borderRadius: 8, border: "none", background: "#1F5F8B", color: "#fff", fontWeight: 800, fontSize: 12.5, cursor: "pointer" }}>📊 Norm tablosunu aç</button>
+      : <div>
+        <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 8 }}>{Object.entries(PDR_NORM_TESTLER).map(([id, t]) => <button key={id} data-norm-test={id} onClick={() => { setTest(id); setDuzey(null); setMesaj(""); }} style={cip(test === id)}>{t.ad}</button>)}</div>
+        <div style={{ fontSize: 11, color: MUTED, marginBottom: 6 }}>{PDR_NORM_TESTLER[test].aciklama} · toplam {tum.length} uygulama, {tum.filter(r => r.normGrubu).length} işaretli</div>
+        {!duzeyler.length ? <div style={{ fontSize: 12.5, color: MUTED }}>Bu testte henüz kayıtlı uygulama yok.</div> : <>
+          <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 6 }}>{duzeyler.map(d => <button key={d} data-norm-duzey={d} onClick={() => setDuzey(d)} style={cip(d === aktifDuzey)}>{d}. {test === "okuma" ? "sınıf metni" : "sınıf"}</button>)}</div>
+          <div style={{ overflowX: "auto" }}><table data-testid="norm-tablo" style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead><tr><th style={th}>Ölçüm</th><th style={th}>n</th><th style={th}>Ort. (ss)</th><th style={th}>Yüzdelik 10 · 25 · 50 · 75 · 90</th><th style={th}>Durum</th></tr></thead>
+            <tbody>{tablo.map(s => <tr key={s.k}><td style={td}>{s.ad}{s.yon < 0 && <span style={{ color: MUTED, fontSize: 11 }}> ↓iyi</span>}</td><td style={td}>{s.n}</td>
+              <td style={td}>{s.n ? pdrNormBirim(s.ort, s.birim) : "—"}{s.ss != null && <span style={{ color: MUTED, fontSize: 11 }}> ({pdrNormSayi(s.ss, 1)})</span>}</td>
+              <td style={td}>{s.n >= PDR_NORM_ESIK && s.p ? s.p.map(x => pdrNormSayi(x, 0)).join(" · ") : <span style={{ color: MUTED, fontSize: 11 }}>en az {PDR_NORM_ESIK} gerekir</span>}</td>
+              <td style={{ ...td, color: s.durum.renk, fontWeight: 600 }}>{s.durum.ad}</td></tr>)}</tbody>
+          </table></div>
+          {PDR_NORM_TESTLER[test].zorlanma && <div style={{ fontSize: 11, color: MUTED, marginTop: 3 }}>Zihin Haritası puanları zorlanmayı gösterir: yüksek değer daha çok zorlanma demektir.</div>}
+          <div style={{ fontSize: 12.5, fontWeight: 800, color: "#1F2937", marginTop: 12 }}>Uygulamaları işaretle</div>
+          <div style={{ fontSize: 11, color: MUTED, lineHeight: 1.45, margin: "2px 0 4px" }}>Yalnız sınıfça ya da rastgele seçilerek yapılan <b>tarama</b> uygulamalarını karşılaştırma grubuna katın. Zorlandığı için gönderilen öğrencilerin uygulamaları norma katılırsa norm olduğundan düşük çıkar ve zorlanan öğrenci normal görünür.</div>
+          {mesaj && <div data-testid="norm-mesaj" style={{ fontSize: 11, color: "#1A8C5B", marginBottom: 4 }}>{mesaj}</div>}
+          {toplu.length > 0 && <div><div style={{ fontSize: 11, fontWeight: 600, color: "#1F5F8B", marginTop: 4 }}>Toplu uygulamalar (aynı gün aynı şubede 5+): tarama olabilir</div>{toplu.map(grupSatir)}</div>}
+          {tekli.length > 0 && <details style={{ marginTop: 6 }}><summary style={{ fontSize: 11, color: MUTED, cursor: "pointer" }}>Tekli uygulamalar ({tekli.reduce((a, g) => a + g.l.length, 0)}): çoğunlukla sevk, gerekirse işaretleyin</summary>{tekli.map(grupSatir)}</details>}
+        </>}
+      </div>}
+    </KgPanel>
+  );
+}
+// ===== YEREL NORM BİTİŞ =====
 function ZhGuvenirlikRaporu({ zihinHaritasi, denemeler, ogrenciler, sinavTuru }) {
   const [acik, setAcik] = useState(false);
   const G = useMemo(() => acik ? zhGuvenirlikHesapla(zihinHaritasi, denemeler, ogrenciler, aktifDersler(sinavTuru)) : null, [acik, zihinHaritasi, denemeler, ogrenciler, sinavTuru]);
@@ -31931,12 +32170,12 @@ function ohDonem(tarih) { const ms = pdrTarihMs(tarih) || Date.now(); const ay =
 const OH_DONEM_AD = { guz: "güz (Eyl–Kas)", kis: "kış (Ara–Şub)", bahar: "bahar (Mar–Haz)" };
 // Okul içi karşılaştırma: aynı metin düzeyini okumuş öğrencilerin DDK dağılımı (en az 10 kişi)
 function ohOkulIci(sinif, ddk, haricId) {
+  // Ortak yerel norm motoru: aynı düzeyde metin okuyan, karşılaştırma grubuna (tarama) katılmış öğrencilerin ilk uygulamaları
   try {
-    const T = (typeof PDR_EK_KAYNAK !== "undefined" && PDR_EK_KAYNAK.testKayitlari) || {};
-    const l = Object.values(T).flat().filter(k => k && k.tip === "okuma_hizi" && k.id !== haricId && k.veri && Number(k.veri.sinif) === Number(sinif)).map(k => ohHesapla(k.veri, k.tarih, true).ddk).filter(x => x != null);
-    if (l.length < 10 || ddk == null) return { n: l.length, esik: 10 };
-    const alt = l.filter(x => x < ddk).length, esit = l.filter(x => x === ddk).length;
-    return { n: l.length, esik: 10, yuzdelik: Math.round(100 * (alt + esit / 2) / l.length) };
+    const o = haricId ? pdrNormKayitOgr(haricId) : null;
+    const C = pdrNormKarsilastir("okuma", { ddk }, null, o ? o.ogr : null, Number(sinif));
+    if (!C) return null; const s = C.satirlar.find(x => x.k === "ddk");
+    return s && s.yuzdelik != null ? { n: C.nGrup, esik: PDR_NORM_ESIK, yuzdelik: s.yuzdelik } : { n: C.nGrup, esik: PDR_NORM_ESIK };
   } catch (e) { return null; }
 }
 function ohHesapla(ek, tarih, sade, kayitId) {
@@ -31968,7 +32207,7 @@ function ohRapor(ek, tarih, ogrSinif, kayitId) {
   if (r.hedef) L.push(`${r.m.sinif}. sınıf ${OH_DONEM_AD[r.donem]} başvuru aralığı: ${r.hedef[0]}–${r.hedef[1]} DDK → ${r.hizDurum === "alti" ? "aralığın altında" : r.hizDurum === "ustu" ? "aralığın üstünde" : "aralıkta"}`);
   else L.push(`${r.m.sinif}. sınıf ${OH_DONEM_AD[r.donem]} döneminde akıcılık hedefi tanımlanmaz (okuma öğrenimi sürüyor).`);
   if (r.anlama != null) L.push(`Okuduğunu anlama: %${r.anlama} (${r.aDuzey.ad.toLocaleLowerCase("tr")})`);
-  if (r.okulIci && r.okulIci.yuzdelik != null) L.push(`Okul içi karşılaştırma (aynı düzeyde metin okuyan ${r.okulIci.n} öğrenci): ${r.okulIci.yuzdelik}. yüzdelik`);
+  if (r.okulIci && r.okulIci.yuzdelik != null) L.push(`Okul içi karşılaştırma (aynı düzeyde metin okuyan, tarama grubundaki ${r.okulIci.n} öğrenci): DDK ${r.okulIci.yuzdelik}. yüzdelik`);
   L.push("");
   const yavas = r.hizDurum === "alti", hatali = r.dogruluk < 90, sinir = r.dogruluk >= 90 && r.dogruluk < 96;
   if (yavas && hatali) L.push("Hem yavaş hem hatalı okuyor: kelime çözme (kod çözme) güçlüğü düşündürüyor. Okuma-yazma değerlendirmesi (harf-ses, hece, kelime okuma) yapılmalı; güçlük sürüyorsa ÖÖG açısından (BİLPRO, RAM) değerlendirme önerilir. Okuma, öğrencinin %90 doğrulukla okuyabildiği daha alt düzey metinlerle desteklenmeli.");
@@ -32027,13 +32266,15 @@ function ekDigerBulgular(tum, haricId) {
 function ekTestRapor(k, tum) {
   const v = (k && k.veri) || {};
   try {
-    if (k.tip === "stroop_tbag") return stroopRapor(v).metin; if (k.tip === "metropolitan") return metroRapor(v).metin;
+    const normEk = (id, deg) => { try { const o = pdrNormKayitOgr(k.id); const t = o && pdrNormMetin(pdrNormKarsilastir(id, deg, o.sinif, o.ogr)); return t ? "\n" + t : ""; } catch (e) { return ""; } };
+    if (k.tip === "stroop_tbag") { const sr = stroopHesapla(v); return stroopRapor(v).metin + (sr.sure[4] != null ? normEk("stroop", { enterferans: sr.enterferans, sure5: sr.sure[4], hata: sr.toplamHata }) : ""); }
+    if (k.tip === "metropolitan") return metroRapor(v).metin;
     if (k.tip === "louisa_duss") return dussRapor(v).metin; if (k.tip === "wisc_r") return wiscRapor(v, tum, k.id).metin;
     if (k.tip === "frankfurter") return frankRapor(v, k.tarih).metin; if (k.tip === "porteus") return porteusRapor(v, k.tarih).metin;
     if (k.tip === "bender") return benderRapor(v, k.tarih).metin; if (k.tip === "frostig") return frostigRapor(v, k.tarih).metin; if (k.tip === "gesell") return gesellRapor(v, k.tarih).metin;
     if (k.tip === "okuma_hizi") return ohRapor(v, k.tarih, null, k.id).metin;
     if (k.tip === "cattell") return cattellRapor(v, k.tarih).metin;
-    if (k.tip === "burdon") return burdonRapor(v).metin;
+    if (k.tip === "burdon") { const br = burdonHesapla(v); return burdonRapor(v).metin + (br.dogru != null ? normEk("burdon", { dogru: br.dogru, dogruluk: br.dogruluk, yanlis: br.yanlis }) : ""); }
   } catch (e) {}
   return "";
 }
@@ -32147,6 +32388,7 @@ function EkTestFormu({ tip, ek, setEk, cinsiyet, yas, tarih, dogum, sinif, ogren
         <div style={{ display: "flex", flexWrap: "wrap", gap: "2px 10px", marginTop: 6 }}>{OH_GOZLEM.map(g => <label key={g} style={{ fontSize: 11, color: MUTED, display: "flex", gap: 3, alignItems: "center" }}><input type="checkbox" checked={gz.includes(g)} onChange={ev => setEk({ ...e, gozlem: ev.target.checked ? [...gz, g] : gz.filter(x => x !== g) })} />{g}</label>)}</div>
         {r.ddk != null && ozetKart([["Okuma hızı", `${r.hiz} k/dk`], ["DDK", r.ddk, r.hizDurum === "alti" ? "#C0392B" : r.hizDurum ? "#1A8C5B" : null], ["Doğruluk", "%" + String(r.dogruluk).replace(".", ","), r.dDuzey.renk], ["Anlama", r.anlama != null ? "%" + r.anlama : "—", r.aDuzey ? r.aDuzey.renk : null]])}
         {ekTestGecerli(tip, e) && <div data-ektest-sonuc="1" style={kutu}>{ohRapor(e, tarih, ogrSinifNo).metin}</div>}
+        {r.ddk != null && <PdrNormKutusu testId="okuma" degerler={{ ddk: r.ddk, dogruluk: r.dogruluk, anlama: r.anlama }} sinif={sinif} duzey={r.m ? r.m.sinif : null} ogrKey={pdrOgrAnahtar(ogrenci, sinif)} normGrubu={e.normGrubu} onNormGrubu={v => setEk({ ...e, normGrubu: v })} />}
       </>}
     </div>);
   }
@@ -32239,6 +32481,7 @@ function EkTestFormu({ tip, ek, setEk, cinsiyet, yas, tarih, dogum, sinif, ogren
       </div>
       {ekTestGecerli(tip, e) && <div data-burdon-ozet="1">{ozetKart([["Doğru", r.dogru == null ? "—" : `${r.dogru}/${r.hedef}`], ["Atlanan", r.atlanan ?? "—", r.atlanan ? "#B45309" : undefined], ["Yanlış", r.yanlis, r.yanlis >= 5 ? "#C0392B" : undefined], ["Doğruluk", r.dogruluk == null ? "—" : "%" + r.dogruluk, r.duzey ? r.duzey.renk : undefined], ["Eğilim", r.oruntu ? r.oruntu.ad : "—", r.oruntu && r.oruntu.k !== "dengeli" ? "#B45309" : undefined]])}</div>}
       {ekTestGecerli(tip, e) && <div data-ektest-sonuc="1" style={kutu}>{burdonRapor(e).metin}</div>}
+      {ekTestGecerli(tip, e) && r.dogru != null && <PdrNormKutusu testId="burdon" degerler={{ dogru: r.dogru, dogruluk: r.dogruluk, yanlis: r.yanlis }} sinif={sinif} ogrKey={pdrOgrAnahtar(ogrenci, sinif)} normGrubu={e.normGrubu} onNormGrubu={v => setEk({ ...e, normGrubu: v })} />}
     </div>);
   }
   if (tip === "frankfurter") {
@@ -32364,6 +32607,7 @@ function EkTestFormu({ tip, ek, setEk, cinsiyet, yas, tarih, dogum, sinif, ogren
         </div>
       ))}
       {ekTestGecerli(tip, e) && <div data-ektest-sonuc="1" style={kutu}>{stroopRapor(e).metin}</div>}
+      {ekTestGecerli(tip, e) && (() => { const sr = stroopHesapla(e); return sr.sure[4] != null && <PdrNormKutusu testId="stroop" degerler={{ enterferans: sr.enterferans, sure5: sr.sure[4], hata: sr.toplamHata }} sinif={sinif} ogrKey={pdrOgrAnahtar(ogrenci, sinif)} normGrubu={e.normGrubu} onNormGrubu={v => setEk({ ...e, normGrubu: v })} />; })()}
     </div>);
   }
   if (tip === "metropolitan") {
@@ -46448,6 +46692,10 @@ function ZihinHaritasiPaneli({ seciliAd, seciliSinif, seciliNumara, zihinHaritas
               {A.oneriler.length > 0 && <><div style={{ fontSize: 12.5, fontWeight: 800, color: "#1A8C5B", margin: "8px 0 3px" }}>Ne yapılabilir?</div>
                 <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, lineHeight: 1.55, textAlign: "left" }} lang="tr">{A.oneriler.map((o, i) => <li key={i}>{o}</li>)}</ol></>}
               </div>
+              {A.n >= ZH_AZ_SORU && A.perf && <div>
+                <PdrNormKutusu testId="zh" degerler={A.perf} sinif={seciliSinif} ogrKey={pdrOgrAnahtar(seciliAd, seciliSinif)} />
+                <div style={{ fontSize: 11, color: MUTED, marginTop: 2 }}>Zihin Haritası oturumlarını karşılaştırma grubuna katmak için: İstatistik → Okul içi norm tablosu → Zihin Haritası.</div>
+              </div>}
               {A.yonlendir.map((y, i) => <div key={i} style={{ marginTop: 8, fontSize: 12.5, background: "#FDF0EE", borderRadius: 8, padding: "5px 8px", lineHeight: 1.5 }}><b>Yönlendirme notu:</b> {y}</div>)}
               {kayitliYorum && <div data-testid="zh-kayitli-yorum" style={{ marginTop: 8, fontSize: 12.5, lineHeight: 1.6, textAlign: "left", background: "#fff", border: "1px solid #E5DCC0", borderRadius: 8, padding: "6px 9px", whiteSpace: "pre-line" }}><b>Danışman yorumu</b>{yorumOt && yorumOt.yorumTarih ? <span style={{ color: MUTED, fontSize: 11 }}> · {yorumOt.yorumTarih}</span> : null}<br />{kayitliYorum}</div>}
               <div style={{ fontSize: 11, color: MUTED, marginTop: 8 }}>Bu bir tarama ve gözlem aracıdır; tanı koymaz, norm puanı vermez. Puanlar (0–100) aynı öğrencinin boyutlarını birbiriyle karşılaştırmak içindir.</div>
@@ -57286,9 +57534,12 @@ function PASPerformansPaneli({ seciliAd, seciliSinif, seciliNumara, pasPerforman
   const [planOlusturuldu, setPlanOlusturuldu] = useState(false);
   const [aiYorum, setAiYorum] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
+  // Okul içi norm: bu uygulama tarama ise karşılaştırma grubuna katılır
+  const [normGrubu, setNormGrubu] = useState(!!mevcut?.normGrubu);
 
   useEffect(() => {
     setAdim("giris"); setPlanlama(null); setDikkat(null); setEszamanli(null); setArdisik(null); setKaydedildi(false); setAiYorum(""); setPlanOlusturuldu(false);
+    setNormGrubu(!!mevcut?.normGrubu);
   }, [seciliAd, seciliSinif, seciliNumara]);
 
   if (!seciliAd || !seciliAd.trim()) {
@@ -57303,7 +57554,7 @@ function PASPerformansPaneli({ seciliAd, seciliSinif, seciliNumara, pasPerforman
       date: today(),
       studentName: seciliAd, className: seciliSinif, numara: seciliNumara,
       kademe: kademeTahmin, ham: { planlama, dikkat, eszamanli, ardisik },
-      sonuc, aiYorum: aiYorum || (mevcut?.aiYorum || ""),
+      sonuc, aiYorum: aiYorum || (mevcut?.aiYorum || ""), normGrubu,
     };
     const updated = mevcut
       ? pasPerformanslar.map(o => o.id === mevcut.id ? kayit : o)
@@ -57438,6 +57689,8 @@ function PASPerformansPaneli({ seciliAd, seciliSinif, seciliNumara, pasPerforman
               {sonuc.genelYorum}
             </div>
           </div>
+          <PdrNormKutusu testId="cas" degerler={Object.fromEntries([...sonuc.alanlar.map(a => [a.key, a.skor]), ["genel", sonuc.genelSkor]])} sinif={seciliSinif} ogrKey={pdrOgrAnahtar(seciliAd, seciliSinif)} normGrubu={normGrubu}
+            onNormGrubu={async v => { setNormGrubu(v); if (mevcut) { const u = pasPerformanslar.map(o => o.id === mevcut.id ? { ...o, normGrubu: v } : o); setPasPerformanslar(u); await savePasPerformanslar(u); } }} />
 
           <button onClick={handleAiYorum} disabled={aiLoading} style={{
             width:"100%", padding:12, background: aiLoading ? BORDER : PURPLE, color:"#fff", border:"none", borderRadius:12,
@@ -63700,7 +63953,7 @@ export default function App() {
   // PDR Asistanı ekran sürücüsü sekme değiştirebilsin ve öğrenci seçebilsin
   useEffect(() => { PDR_EKRAN.setTab = setTab; PDR_EKRAN.setAktifOgrenci = setAktifOgrenci; PDR_EKRAN.tab = tab; PDR_EKRAN.sekmeAciklama = SEKME_ACIKLAMALARI; });
   // Kapalı sistemin görüşme dışı veri kaynağı (BDT, bireyi tanıma, testler, yıl sonu ortalamaları, denemeler, devamsızlık)
-  useEffect(() => { Object.assign(PDR_EK_KAYNAK, { bdtAnaliz, bireyiTanima, testKayitlari, profiles2, denemeler, ogrenciler, sinavTuru, netHaritasiKayitlari, konuHaritasiVerisi, kademe, oogMudahale, turboPilot, pasPerformanslar, pasDegerlendirmeler, mudahalePlan, oogDegerlendirmeler }); });
+  useEffect(() => { Object.assign(PDR_EK_KAYNAK, { bdtAnaliz, bireyiTanima, testKayitlari, profiles2, denemeler, ogrenciler, sinavTuru, netHaritasiKayitlari, konuHaritasiVerisi, kademe, oogMudahale, turboPilot, pasPerformanslar, pasDegerlendirmeler, mudahalePlan, oogDegerlendirmeler, bilproDegerlendirmeler, zihinHaritasi }); });
 
   // Deneme/Net Haritası/Konu Haritası sekmeleri LGS/YKS tarzı sınav takibi
   // içindir — ilkokul kademesinde anlamı yok, o yüzden kademe "ilkokul" iken
@@ -66209,6 +66462,7 @@ function pdrBaslangicSekmesi() {
             </div>
             <KgOkulBaslar ogrenciler={ogrenciler} records={kademeRecords} aktifYil={aktifYil} kademe={kademe} zihinHaritasi={zihinHaritasi} />
             <ZhGuvenirlikRaporu zihinHaritasi={zihinHaritasi} denemeler={denemeler} ogrenciler={ogrenciler} sinavTuru={sinavTuru} />
+            <PdrYerelNormPaneli testKayitlari={testKayitlari} setTestKayitlari={setTestKayitlari} pasPerformanslar={pasPerformanslar} setPasPerformanslar={setPasPerformanslar} bilproDegerlendirmeler={bilproDegerlendirmeler} setBilproDegerlendirmeler={setBilproDegerlendirmeler} zihinHaritasi={zihinHaritasi} setZihinHaritasi={setZihinHaritasi} />
             <AylikGorusmeGrafigi records={kademeRecords} yil={aktifYil} />
             {takipListesi.length > 0 && (
               <div style={{ background: "#FFF8E7", border: "1px solid #F0D68A", borderRadius: 12, padding: 16, marginBottom: 16 }}>

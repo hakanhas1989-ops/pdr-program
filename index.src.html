@@ -698,6 +698,8 @@ function pdrZorunluSifreKur(uid) {
       try {
         const r = await window.pdrSifrelemeyiAc(p1, (i, n) => { btn.textContent = `Şifreleniyor… ${i}/${n}`; });
         if (r && r.hatalar && r.hatalar.length) console.warn("Bazı belgeler şifrelenemedi, açılışta yeniden denenecek:", r.hatalar);
+        // Parola unutulursa diye kurtarma kodu üretilir ve bir kez gösterilir
+        try { const kod = await window.pdrKurtarmaKoduOlustur(p1); ort.style.display = "none"; await pdrKurtarmaKoduGoster(kod, "Son adım: kurtarma kodun"); } catch (e) { console.warn("Kurtarma kodu üretilemedi (Ayarlar'dan oluşturulabilir):", e); }
         ort.remove(); resolve("tamam");
       } catch (e) {
         if (/zaten açık/.test(e.message)) { ort.remove(); resolve("zaten-var"); return; }
@@ -723,7 +725,16 @@ function pdrParolaSor(meta, uid) {
       '<input id="pdr-parola-gir" type="password" autocomplete="current-password" placeholder="Şifreleme parolası" style="width:100%;box-sizing:border-box;padding:12px;border:1.5px solid #ccc;border-radius:10px;font-size:15px">' +
       '<div id="pdr-parola-hata" style="color:#C0392B;font-size:12.5px;font-weight:700;min-height:18px;margin-top:6px"></div>' +
       '<button id="pdr-parola-ac" style="width:100%;padding:12px;border:none;border-radius:10px;background:#127C56;color:#fff;font-size:15px;font-weight:800;margin-top:4px;cursor:pointer">Aç</button>' +
-      '<details style="margin-top:12px;font-size:12px;color:#6E8579;line-height:1.5"><summary style="cursor:pointer">Parolamı unuttum</summary>Parola hiçbir yerde saklanmadığı için kurtarılamaz; şifreli veriler açılamaz. Elinde şifrelemeden önce indirdiğin bir yedek dosyası varsa, onu yeni bir hesapla geri yükleyebilirsin.</details>' +
+      '<details style="margin-top:12px;font-size:12px;color:#6E8579;line-height:1.5"><summary style="cursor:pointer">Parolamı unuttum</summary>' +
+      (meta && meta.kurtarma
+        ? '<div style="margin-top:6px">Kurtarma kodunla verilerini açıp yeni bir parola belirleyebilirsin.</div>' +
+          '<input id="pdr-kk-gir" autocomplete="off" autocapitalize="characters" placeholder="Kurtarma kodu (XXXX-XXXX-…)" style="width:100%;box-sizing:border-box;padding:10px;border:1.5px solid #ccc;border-radius:10px;font-size:14px;margin-top:6px;font-family:ui-monospace,monospace">' +
+          '<input id="pdr-kk-p1" type="password" autocomplete="new-password" placeholder="Yeni parola (en az 8 karakter)" style="width:100%;box-sizing:border-box;padding:10px;border:1.5px solid #ccc;border-radius:10px;font-size:14px;margin-top:6px">' +
+          '<input id="pdr-kk-p2" type="password" autocomplete="new-password" placeholder="Yeni parola (tekrar)" style="width:100%;box-sizing:border-box;padding:10px;border:1.5px solid #ccc;border-radius:10px;font-size:14px;margin-top:6px">' +
+          '<div id="pdr-kk-hata2" style="color:#C0392B;font-size:12px;font-weight:700;min-height:16px;margin-top:4px"></div>' +
+          '<button id="pdr-kk-ac" style="width:100%;padding:10px;border:none;border-radius:10px;background:#1F5F8B;color:#fff;font-size:14px;font-weight:800;cursor:pointer">Kodla aç ve yeni parola belirle</button>'
+        : 'Bu hesap için kurtarma kodu oluşturulmamış. Parola hiçbir yerde saklanmadığı için kurtarılamaz; şifreli veriler açılamaz. Elinde şifrelemeden önce indirdiğin bir yedek dosyası varsa, onu yeni bir hesapla geri yükleyebilirsin.') +
+      '</details>' +
       '<button id="pdr-parola-cikis" style="width:100%;padding:9px;border:1px solid #ddd;border-radius:10px;background:#fff;color:#6E8579;font-size:13px;margin-top:10px;cursor:pointer">Çıkış yap</button></div>';
     document.body.appendChild(ort);
     const inp = ort.querySelector("#pdr-parola-gir"), btn = ort.querySelector("#pdr-parola-ac"), hata = ort.querySelector("#pdr-parola-hata");
@@ -738,13 +749,111 @@ function pdrParolaSor(meta, uid) {
     };
     btn.onclick = dene;
     inp.onkeydown = (e) => { if (e.key === "Enter") dene(); };
+    const kkBtn = ort.querySelector("#pdr-kk-ac");
+    if (kkBtn) kkBtn.onclick = async () => {
+      const kod = ort.querySelector("#pdr-kk-gir").value, y1 = ort.querySelector("#pdr-kk-p1").value, y2 = ort.querySelector("#pdr-kk-p2").value, h2 = ort.querySelector("#pdr-kk-hata2");
+      h2.textContent = "";
+      if (pdrKurtarmaNormal(kod).length !== 20) { h2.textContent = "Kurtarma kodu 20 karakter olmalı."; return; }
+      if (y1.length < 8) { h2.textContent = "Yeni parola en az 8 karakter olmalı."; return; }
+      if (y1 !== y2) { h2.textContent = "İki parola aynı değil."; return; }
+      kkBtn.disabled = true; kkBtn.textContent = "Açılıyor…";
+      try {
+        const anahtar = await pdrKurtarmaIleAc(meta, uid, kod, y1);
+        await pdrAnahtarSakla(uid, anahtar);
+        ort.remove(); resolve(anahtar);
+      } catch (e) { h2.textContent = /Kurtarma kodu oluşturulmamış/.test(e.message) ? e.message : "Kurtarma kodu yanlış ya da kaydedilemedi."; kkBtn.disabled = false; kkBtn.textContent = "Kodla aç ve yeni parola belirle"; }
+    };
     ort.querySelector("#pdr-parola-cikis").onclick = async () => { await pdrAuth.signOut(); location.reload(); };
     setTimeout(() => inp.focus(), 50);
   });
 }
 
+// ── Kurtarma kodu ──
+// Veri anahtarı parolanın yanında ikinci kez, rastgele bir kurtarma koduyla da sarılır (meta.kurtarma).
+// Parola unutulursa kodla anahtar açılır ve yeni parola belirlenir. Kod hiçbir yere kaydedilmez,
+// yalnız danışmana bir kez gösterilir; 20 karakter (yaklaşık 100 bit) olduğundan tahmin edilemez.
+const PDR_KURTARMA_ALFABE = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+function pdrKurtarmaKoduUret() {
+  const r = crypto.getRandomValues(new Uint8Array(20)); let k = "";
+  for (let i = 0; i < 20; i++) { k += PDR_KURTARMA_ALFABE[r[i] % 32]; if (i % 4 === 3 && i < 19) k += "-"; }
+  return k;
+}
+function pdrKurtarmaNormal(k) { return String(k || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); }
+async function pdrMetaHamAc(meta, parola) {
+  const kek = await pdrParoladanAnahtar(parola, pdrB64Coz(meta.tuz), meta.tur || PDR_SIFRE_TUR);
+  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: pdrB64Coz(meta.iv) }, kek, pdrB64Coz(meta.sarili)));
+}
+async function pdrKurtarmaSar(ham, kod) {
+  const m = await pdrMetaUret(ham, pdrKurtarmaNormal(kod));
+  return { tuz: m.tuz, tur: m.tur, iv: m.iv, sarili: m.sarili, tarih: m.tarih };
+}
+async function pdrKurtarmaHamAc(meta, kod) {
+  const k = meta && meta.kurtarma; if (!k) throw new Error("Kurtarma kodu oluşturulmamış");
+  const kek = await pdrParoladanAnahtar(pdrKurtarmaNormal(kod), pdrB64Coz(k.tuz), k.tur || PDR_SIFRE_TUR);
+  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: pdrB64Coz(k.iv) }, kek, pdrB64Coz(k.sarili)));
+}
+async function pdrSifreMetaYaz(uid, meta) {
+  await pdrDb.collection("users").doc(uid).collection("data").doc(PDR_SIFRE_META).set({ value: JSON.stringify(meta), chunked: false, updatedAt: Date.now() });
+  try { localStorage.setItem("pdr_sifre_meta_" + uid, JSON.stringify(meta)); } catch (e) {}
+  PDR_SIFRE.meta = meta;
+}
+function pdrBaytEsit(a, b) { if (a.length !== b.length) return false; let f = 0; for (let i = 0; i < a.length; i++) f |= a[i] ^ b[i]; return f === 0; }
+// Yeni kurtarma kodu üretir (öncekini geçersiz kılar). Mevcut parolayla anahtar açılır, kodla da sarılır.
+window.pdrKurtarmaKoduOlustur = async (parola) => {
+  const user = pdrAuth.currentUser; if (!user) throw new Error("Giriş yapılmamış");
+  const meta = await pdrSifreMetaOku(user.uid); if (!meta) throw new Error("Şifreleme açık değil");
+  let ham; try { ham = await pdrMetaHamAc(meta, parola); } catch (e) { throw new Error("Parola yanlış"); }
+  const kod = pdrKurtarmaKoduUret();
+  const yeni = { ...meta, kurtarma: await pdrKurtarmaSar(ham, kod) };
+  const kontrol = await pdrKurtarmaHamAc(yeni, kod);
+  const tamam = pdrBaytEsit(kontrol, ham); ham.fill(0); kontrol.fill(0);
+  if (!tamam) throw new Error("Kurtarma kodu doğrulanamadı");
+  await pdrSifreMetaYaz(user.uid, yeni);
+  return kod;
+};
+// Parola unutulduğunda: kodla anahtarı aç, yeni parolayla yeniden sar (kurtarma kodu geçerli kalır)
+async function pdrKurtarmaIleAc(meta, uid, kod, yeniParola) {
+  const ham = await pdrKurtarmaHamAc(meta, kod);
+  const yeni = { ...(await pdrMetaUret(ham, yeniParola)), kurtarma: meta.kurtarma };
+  const anahtar = await crypto.subtle.importKey("raw", ham, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+  ham.fill(0);
+  await pdrVeriAnahtariAc(yeni, yeniParola);
+  await pdrSifreMetaYaz(uid, yeni);
+  return anahtar;
+}
+function pdrKurtarmaKoduGoster(kod, baslik) {
+  return new Promise((resolve) => {
+    const ort = document.createElement("div");
+    ort.id = "pdr-kurtarma-goster";
+    ort.style.cssText = "position:fixed;inset:0;z-index:100000;background:rgba(15,23,42,.72);display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,-apple-system,Segoe UI,sans-serif";
+    ort.innerHTML = '<div style="background:#fff;border-radius:18px;max-width:400px;width:100%;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,.35)">' +
+      '<div style="font-size:17px;font-weight:800;color:#1a1a1a;margin-bottom:6px">' + (baslik || "Kurtarma kodun") + '</div>' +
+      '<div style="font-size:13px;color:#444;line-height:1.55;margin-bottom:10px">Şifreleme parolanı unutursan verilerini bu kodla açabilirsin. <b>Kod yalnızca şimdi gösteriliyor</b>, hiçbir yere kaydedilmiyor. Kâğıda yaz ya da yazdır, parolandan ayrı ve güvenli bir yerde sakla.</div>' +
+      '<div id="pdr-kk-kod" style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:19px;font-weight:800;letter-spacing:1px;text-align:center;background:#F1F5F9;border:1.5px dashed #94A3B8;border-radius:10px;padding:12px 6px;margin-bottom:10px;user-select:all;word-break:break-all"></div>' +
+      '<div style="display:flex;gap:8px;margin-bottom:10px"><button id="pdr-kk-kopya" style="flex:1;padding:9px;border:1px solid #CBD5E1;border-radius:10px;background:#fff;font-weight:600;cursor:pointer">Kopyala</button><button id="pdr-kk-yazdir" style="flex:1;padding:9px;border:1px solid #CBD5E1;border-radius:10px;background:#fff;font-weight:600;cursor:pointer">Yazdır</button></div>' +
+      '<label style="display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:#333;line-height:1.45;margin-bottom:8px"><input id="pdr-kk-onay" type="checkbox" style="margin-top:3px"> Kurtarma kodunu güvenli bir yere yazdım.</label>' +
+      '<div id="pdr-kk-hata" style="color:#C0392B;font-size:12.5px;font-weight:700;min-height:16px"></div>' +
+      '<button id="pdr-kk-tamam" style="width:100%;padding:11px;border:none;border-radius:10px;background:#127C56;color:#fff;font-size:15px;font-weight:800;cursor:pointer">Tamam</button></div>';
+    document.body.appendChild(ort);
+    const $ = (id) => ort.querySelector("#" + id);
+    $("pdr-kk-kod").textContent = kod;
+    $("pdr-kk-kopya").onclick = async () => { try { await navigator.clipboard.writeText(kod); $("pdr-kk-kopya").textContent = "Kopyalandı"; } catch (e) { $("pdr-kk-kopya").textContent = "Kopyalanamadı"; } };
+    $("pdr-kk-yazdir").onclick = () => {
+      const w = window.open("", "_blank"); if (!w) return;
+      const d = w.document; d.title = "Kurtarma kodu";
+      const k = d.createElement("div"); k.style.cssText = "font-family:system-ui,sans-serif;padding:40px";
+      const h = d.createElement("h2"); h.textContent = "Şifreleme kurtarma kodu"; k.appendChild(h);
+      const c = d.createElement("div"); c.style.cssText = "font-family:monospace;font-size:26px;font-weight:800;letter-spacing:2px;margin:18px 0"; c.textContent = kod; k.appendChild(c);
+      const t = d.createElement("p"); t.textContent = "Parolanı unutursan verilerini bu kodla açabilirsin. Parolandan ayrı ve güvenli bir yerde sakla. Oluşturma: " + new Date().toLocaleDateString("tr-TR"); k.appendChild(t);
+      d.body.appendChild(k); setTimeout(() => w.print(), 300);
+    };
+    $("pdr-kk-tamam").onclick = () => { if (!$("pdr-kk-onay").checked) { $("pdr-kk-hata").textContent = "Devam etmek için kutucuğu işaretle."; return; } ort.remove(); resolve(); };
+  });
+}
+window.pdrKurtarmaKoduGoster = pdrKurtarmaKoduGoster;
+
 // ── Ayarlar'dan çağrılan işlemler ──
-window.pdrSifreDurum = () => ({ destek: pdrSifreDestekleniyor(), acik: PDR_SIFRE.acik, hazir: !!PDR_SIFRE.anahtar, tarih: PDR_SIFRE.meta && PDR_SIFRE.meta.tarih });
+window.pdrSifreDurum = () => ({ destek: pdrSifreDestekleniyor(), acik: PDR_SIFRE.acik, hazir: !!PDR_SIFRE.anahtar, tarih: PDR_SIFRE.meta && PDR_SIFRE.meta.tarih, kurtarma: !!(PDR_SIFRE.meta && PDR_SIFRE.meta.kurtarma), kurtarmaTarih: PDR_SIFRE.meta && PDR_SIFRE.meta.kurtarma && PDR_SIFRE.meta.kurtarma.tarih });
 // Şifrelemeyi açar ve mevcut tüm verileri şifreleyerek yeniden yazar.
 // Önce meta yazılır (anahtar kaybolmasın), sonra belgeler tek tek şifrelenir;
 // yarıda kalırsa kalan düz belgeler her açılışta otomatik tamamlanır.
@@ -795,7 +904,7 @@ window.pdrSifreParolaDegistir = async (eski, yeni) => {
   let ham;
   try { ham = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: pdrB64Coz(meta.iv) }, kek, pdrB64Coz(meta.sarili))); }
   catch (e) { throw new Error("Mevcut parola yanlış"); }
-  const yeniMeta = await pdrMetaUret(ham, yeni);
+  const yeniMeta = { ...(await pdrMetaUret(ham, yeni)), ...(meta.kurtarma ? { kurtarma: meta.kurtarma } : {}) };
   ham.fill(0);
   await pdrVeriAnahtariAc(yeniMeta, yeni);
   await pdrDb.collection("users").doc(user.uid).collection("data").doc(PDR_SIFRE_META).set({ value: JSON.stringify(yeniMeta), chunked: false, updatedAt: Date.now() });
@@ -61704,6 +61813,14 @@ function SifrelemeKarti({ yedekIndir, yedekIndiriliyor, sonYedekTarihi }) {
   const [sonuc, setSonuc] = useState(null);
   const [mesaj, setMesaj] = useState("");
   const [degistirAcik, setDegistirAcik] = useState(false);
+  const [kkAcik, setKkAcik] = useState(false), [kkParola, setKkParola] = useState("");
+  async function kurtarmaOlustur() {
+    if (durum.kurtarma && !window.confirm("Yeni kurtarma kodu oluşturulsun mu? Eski kod artık çalışmaz.")) return;
+    setCalisiyor(true); setMesaj("");
+    try { const kod = await window.pdrKurtarmaKoduOlustur(kkParola); setKkParola(""); setKkAcik(false); await window.pdrKurtarmaKoduGoster(kod, "Kurtarma kodun"); setDurum(durumOku()); setMesaj("✓ Kurtarma kodu oluşturuldu."); }
+    catch (e) { setMesaj("⚠ " + e.message); }
+    setCalisiyor(false);
+  }
   const inp = { width: "100%", padding: "10px 11px", border: `1px solid ${BORDER}`, borderRadius: 8, fontSize: 14, boxSizing: "border-box", marginBottom: 8 };
   const yeniYedek = sonYedekTarihi && (Date.now() - new Date(sonYedekTarihi).getTime()) < 30 * 60 * 1000;
   const parolaHata = p1 && p1.length < 8 ? "Parola en az 8 karakter olmalı." : p2 && p1 !== p2 ? "İki parola aynı değil." : "";
@@ -61714,6 +61831,7 @@ function SifrelemeKarti({ yedekIndir, yedekIndiriliyor, sonYedekTarihi }) {
     setCalisiyor(true); setMesaj(""); setSonuc(null);
     try {
       const r = await window.pdrSifrelemeyiAc(p1, (i, n) => setIlerleme(`${i} / ${n} veri grubu şifreleniyor…`));
+      try { const kod = await window.pdrKurtarmaKoduOlustur(p1); await window.pdrKurtarmaKoduGoster(kod, "Kurtarma kodun"); } catch (e) { setMesaj("Kurtarma kodu üretilemedi; aşağıdan yeniden oluşturabilirsin."); }
       setSonuc(r); setP1(""); setP2(""); setDurum(durumOku());
     } catch (e) { setMesaj("Şifreleme başlatılamadı: " + e.message + ". Verilerinde değişiklik yapılmadı."); }
     setIlerleme(""); setCalisiyor(false);
@@ -61748,6 +61866,17 @@ function SifrelemeKarti({ yedekIndir, yedekIndiriliyor, sonYedekTarihi }) {
               <div><button onClick={() => location.reload()} style={{ marginTop: 6, padding: "7px 12px", background: "#166534", color: "#fff", border: "none", borderRadius: 8, fontWeight: 800, cursor: "pointer" }}>Programı yeniden başlat</button></div>
             </div>
           )}
+          <div data-testid="kurtarma-kutu" style={{ fontSize: 12.5, background: durum.kurtarma ? "#fff" : "#FFF6E5", border: `1px solid ${durum.kurtarma ? "#BBF7D0" : "#F2C27A"}`, borderRadius: 8, padding: "8px 10px", marginBottom: 10, lineHeight: 1.5 }}>
+            <b>Kurtarma kodu:</b> {durum.kurtarma ? `var (${durum.kurtarmaTarih ? new Date(durum.kurtarmaTarih).toLocaleDateString("tr-TR") : "tarih yok"}). Parolanı unutursan bu kodla verilerini açıp yeni parola belirleyebilirsin.` : "yok. Parolanı unutursan veriler açılamaz. Bir kurtarma kodu oluşturup kâğıda yazman önerilir."}
+            {!kkAcik ? <div><button data-testid="kurtarma-ac" onClick={() => { setKkAcik(true); setMesaj(""); }} style={{ marginTop: 6, padding: "7px 11px", background: durum.kurtarma ? "#fff" : "#B45309", color: durum.kurtarma ? "#166534" : "#fff", border: durum.kurtarma ? "1px solid #86EFAC" : "none", borderRadius: 8, fontWeight: 600, cursor: "pointer" }}>{durum.kurtarma ? "Yeni kurtarma kodu oluştur" : "Kurtarma kodu oluştur"}</button></div>
+              : <div style={{ marginTop: 6 }}>
+                  <input type="password" placeholder="Şifreleme parolan" value={kkParola} onChange={e => setKkParola(e.target.value)} style={inp} />
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button data-testid="kurtarma-olustur" onClick={kurtarmaOlustur} disabled={calisiyor || !kkParola} style={{ flex: 1, padding: 9, background: "#166534", color: "#fff", border: "none", borderRadius: 8, fontWeight: 800, cursor: "pointer" }}>{calisiyor ? "…" : "Oluştur"}</button>
+                    <button onClick={() => { setKkAcik(false); setKkParola(""); }} style={{ padding: "9px 12px", background: "#fff", border: `1px solid ${BORDER}`, borderRadius: 8, cursor: "pointer" }}>Vazgeç</button>
+                  </div>
+                </div>}
+          </div>
           {!degistirAcik ? (
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <button onClick={() => { setDegistirAcik(true); setMesaj(""); }} style={{ padding: "9px 12px", background: "#fff", color: "#166534", border: "1px solid #86EFAC", borderRadius: 8, fontWeight: 600, cursor: "pointer" }}>Parolayı değiştir</button>

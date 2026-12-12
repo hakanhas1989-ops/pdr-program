@@ -45736,18 +45736,24 @@ function MudahaleGorsel({ p }) {
 // ── Okul geneli: her öğrenci bir baş (İstatistik ekranı) ──
 // İki görünüm: görüşme sayısı ya da Zihin Haritası'ndaki ana tıkanma noktası
 function KgOkulBaslar({ ogrenciler, records, aktifYil, kademe, zihinHaritasi }) {
-  const [duzey, setDuzey] = useState(""), [mod, setMod] = useState("gorusme");
+  const [duzey, setDuzey] = useState(""), [mod, setMod] = useState("gorusme"), [secili, setSecili] = useState(null);
+  // Sunum (koyu) görünümünde dokunma kapalıdır: sınıfa/veliye gösterilirken ad görünmesin
+  const sunum = useKgSunum();
+  useEffect(() => { if (sunum) setSecili(null); }, [sunum]);
+  // Liste uzun olduğundan kart başların altında kalır; seçilince görünür alana kaydır
+  useEffect(() => { if (secili == null) return; const t = setTimeout(() => { try { const el = document.querySelector("[data-testid=kg-bas-kart]"); if (el) el.scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch (e) {} }, 50); return () => clearTimeout(t); }, [secili]);
   const veri = useMemo(() => {
     const ogr = (ogrenciler || []).filter(o => (!o.yil || o.yil === aktifYil) && pdrKademeUyumlu(o.className, kademe));
     const gor = (records || []).filter(r => (r.meetingType || "Öğrenci") === "Öğrenci");
     return ogr.map(o => {
       const ad = o.studentName || o.name || "";
-      const n = gor.filter(r => pdrAyniOgrenci(r.studentName, r.className, ad, o.className, r.numara, o.numara)).length;
+      const kendi = gor.filter(r => pdrAyniOgrenci(r.studentName, r.className, ad, o.className, r.numara, o.numara)), n = kendi.length;
+      const son = kendi.reduce((m, r) => { const t = pdrTarihMs(r.date) || 0; return t > m.t ? { t, d: r.date } : m; }, { t: 0, d: "" }).d;
       const d = (String(o.className || "").match(/\d{1,2}/) || [""])[0];
       let tik = null;
       const ot = zihinHaritasi ? (pdrSozlukOku(zihinHaritasi, ad, o.className, o.numara) || []) : [];
       if (ot.length && typeof zhAnaliz === "function") { const A = zhAnaliz(ot, [], []); if (A.n || A.oz) { const t = A.sira[0]; tik = t && t[2] >= 35 ? t[0] : "yok"; } }
-      return { sinif: o.className || "", d, n, tik };
+      return { ad, numara: o.numara || "", sinif: o.className || "", d, n, tik, son };
     }).sort((a, b) => String(a.sinif).localeCompare(String(b.sinif), "tr", { numeric: true }));
   }, [ogrenciler, records, aktifYil, kademe, zihinHaritasi]);
   if (!veri.length) return null;
@@ -45767,7 +45773,7 @@ function KgOkulBaslar({ ogrenciler, records, aktifYil, kademe, zihinHaritasi }) 
   const enSik = tikSira.find(([k]) => k !== "yok");
   const dip = tikMod
     ? (enSik && olculen.length >= 3 ? `${duzey ? duzey + ". sınıflarda" : "Ölçülen öğrencilerde"} en sık tıkanma ${boyutAd(enSik[0]).toLocaleLowerCase("tr")} (%${Math.round(100 * enSik[1] / olculen.length)}). Aynı tıkanmayı yaşayan öğrenciler için bireysel görüşme yerine grup çalışması planlanabilir.` : "Ölçülen öğrenci sayısı arttıkça okul geneli desen netleşir.") + " Soluk başlar henüz ölçülmeyenlerdir. Ad gösterilmez."
-    : "Renk tonu görüşme sayısını gösterir; soluk başlar bu yıl hiç görüşülmemiş öğrencilerdir. Ad gösterilmez; sınıfa ve veliye ekrandan gösterilebilir.";
+    : "Renk tonu görüşme sayısını gösterir; soluk başlar bu yıl hiç görüşülmemiş öğrencilerdir. Bir başa dokununca öğrencinin adı açılır ve özetine geçilebilir. Sınıfa ya da veliye gösterirken sağ üstten 🌙 sunum görünümünü açın: orada ad gösterilmez.";
   const cipS = (on, renk = "#1A8C5B") => ({ padding: "3px 9px", borderRadius: 12, fontSize: 11, fontWeight: 600, cursor: "pointer", border: `1px solid ${on ? renk : "#D6DAE0"}`, background: on ? renk : "transparent", color: on ? "#fff" : "#6E8579" });
   return (
     <KgPanel tema="okul" testid="kg-okul-baslar" baslik={baslik} alt={alt} dip={dip}>
@@ -45779,11 +45785,29 @@ function KgOkulBaslar({ ogrenciler, records, aktifYil, kademe, zihinHaritasi }) 
         {["", ...duzeyler].map(d => <button key={d || "h"} data-testid={"kg-duzey-" + (d || "hepsi")} onClick={() => setDuzey(d)} style={cipS(duzey === d)}>{d ? `${d}. sınıf` : "Hepsi"}</button>)}
       </div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 3, justifyContent: "center" }}>
-        {veri.map((v, i) => <div key={i} title={`${v.sinif}${tikMod ? " · " + (v.tik ? boyutAd(v.tik) : "ölçülmedi") : ` · ${v.n} görüşme`}`} style={{ opacity: duzey && v.d !== duzey ? .18 : 1, transition: "opacity .2s" }}>
+        {veri.map((v, i) => <div key={i} data-kg-bas={i} title={sunum ? `${v.sinif}${tikMod ? " · " + (v.tik ? boyutAd(v.tik) : "ölçülmedi") : ` · ${v.n} görüşme`}` : undefined}
+          onClick={sunum ? undefined : () => setSecili(secili === i ? null : i)}
+          style={{ opacity: duzey && v.d !== duzey ? .18 : 1, transition: "opacity .2s", cursor: sunum ? "default" : "pointer", borderRadius: 6, outline: secili === i ? "2px solid #2F6FD0" : "none", outlineOffset: 1 }}>
           {tikMod ? <KgBasOn renk={v.tik ? boyutRenk(v.tik) : "#6E8579"} soluk={!v.tik} parla={!!v.tik && v.tik !== "yok"} boyut={veri.length > 300 ? 12 : veri.length > 150 ? 14 : 17} />
             : <KgBasOn renk={gRenk(v.n)} soluk={v.n === 0} parla={v.n >= 4} boyut={veri.length > 300 ? 12 : veri.length > 150 ? 14 : 17} />}
         </div>)}
       </div>
+      {!sunum && secili != null && veri[secili] && (() => { const v = veri[secili];
+        const ac = (sekme) => window.dispatchEvent(new CustomEvent("pdr-ogrenci-ac", { detail: { ad: v.ad, sinif: v.sinif, numara: v.numara, sekme } }));
+        const dg = (ana) => ({ padding: "6px 12px", borderRadius: 8, fontSize: 12.5, fontWeight: 600, cursor: "pointer", border: ana ? "none" : "1px solid #D6DAE0", background: ana ? "#2F6FD0" : "#fff", color: ana ? "#fff" : "#1F2937" });
+        return <div data-testid="kg-bas-kart" style={{ margin: "10px auto 0", maxWidth: 360, background: "#fff", border: "1px solid #D6E2EE", borderRadius: 12, padding: "9px 11px", boxShadow: "0 2px 8px rgba(0,0,0,.06)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 6 }}>
+            <div><div style={{ fontSize: 14, fontWeight: 800, color: "#1F2937" }}>{pdrSoyadMaskele(v.ad) || "Adsız"}</div>
+              <div style={{ fontSize: 12.5, color: "#6E8579" }}>{v.sinif}{v.numara ? ` · No: ${v.numara}` : ""}</div></div>
+            <button aria-label="Kapat" onClick={() => setSecili(null)} style={{ border: "none", background: "transparent", fontSize: 16, color: "#6E8579", cursor: "pointer", lineHeight: 1 }}>×</button>
+          </div>
+          <div style={{ fontSize: 12.5, color: "#1F2937", margin: "5px 0 8px" }}>{v.n ? <>Bu yıl <b>{v.n}</b> görüşme · son: <b>{v.son || "—"}</b></> : "Bu yıl görüşülmedi."}{v.tik && <> · Tıkanma: <b>{boyutAd(v.tik)}</b></>}</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {v.n ? <button data-testid="kg-bas-ozet" onClick={() => ac("ozet")} style={dg(true)}>Özete git</button>
+              : <button data-testid="kg-bas-not" onClick={() => ac("gorusme")} style={dg(true)}>Görüşme notu ekle</button>}
+            {v.n > 0 && <button onClick={() => ac("gorusme")} style={dg(false)}>Görüşmeler</button>}
+          </div>
+        </div>; })()}
       {tikMod ? <div data-testid="kg-tik-lejant" style={{ display: "flex", gap: "4px 12px", flexWrap: "wrap", justifyContent: "center", marginTop: 8 }}>
           {tikSira.map(([k, c]) => <span key={k} style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 11, color: "#6E8579" }}><KgBasOn renk={boyutRenk(k)} boyut={11} />{boyutAd(k)} <b>%{Math.round(100 * c / olculen.length)}</b> ({c})</span>)}
         </div>
@@ -51426,6 +51450,8 @@ function OgrenciYonetim({
   const [yeniForm, setYeniForm] = useState({ studentName:"", className:"", numara:"" });
   const [formAcik, setFormAcik] = useState(false);
   const [aktifSekme, setAktifSekme] = useState("ozet"); // ozet | gorusme | deneme | profil
+  // Başka ekrandan "şu öğrencinin şu sekmesini aç" isteği geldiyse uygula
+  useEffect(() => { if (window.__ogrSekmeBekleyen && seciliOgrenci) { setAktifSekme(window.__ogrSekmeBekleyen); window.__ogrSekmeBekleyen = null; } }, [seciliOgrenci, aktifOgrenci?.name, aktifOgrenci?.className]);
   const [sinifFiltre, setSinifFiltre] = useState("Tümü");
   // Hangi öğrenciye tıklayıp profiline girildiğini saklıyoruz — geri
   // dönüldüğünde doğrudan O ÖĞRENCİNİN satırını scrollIntoView ile
@@ -62833,6 +62859,11 @@ export default function App() {
   useEffect(() => {
     const h = (e) => { const d = e.detail || {}; if (!d.ad) return; window.__testBekleyen = d; setAktifOgrenci(a => (a && a.name === d.ad) ? a : { ...(a || {}), name: d.ad, className: d.sinif || "" }); setTab("testler"); };
     window.addEventListener("pdr-zm-test", h); return () => window.removeEventListener("pdr-zm-test", h);
+  }, []);
+  // İstatistik'teki okul başları vb. yerlerden öğrenci kartını açar (istenen alt sekmeyle)
+  useEffect(() => {
+    const h = (e) => { const d = e.detail || {}; if (!d.ad) return; window.__ogrSekmeBekleyen = d.sekme || "ozet"; setAktifOgrenci({ name: d.ad, className: d.sinif || "", numara: d.numara || "" }); setTab("ogrenciler"); try { window.scrollTo(0, 0); } catch (er) {} };
+    window.addEventListener("pdr-ogrenci-ac", h); return () => window.removeEventListener("pdr-ogrenci-ac", h);
   }, []);
   useEffect(() => {
     const h = (e) => { const d = e.detail || {}; if (!d.ad) return; window.__zmBekleyen = d; setAktifOgrenci(a => (a && a.name === d.ad) ? a : { ...(a || {}), name: d.ad, className: d.sinif || "" }); setTab("mudahale"); };

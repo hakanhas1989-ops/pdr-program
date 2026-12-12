@@ -2855,6 +2855,193 @@ function PdrYerelNormPaneli({ testKayitlari, setTestKayitlari, pasPerformanslar,
   );
 }
 // ===== YEREL NORM BİTİŞ =====
+// ===== VAKA HAFIZASI BAŞLANGIÇ =====
+// Programın biriken veriden öğrenmesi (yapay zekâ modeli eğitilmez; her şey cihazda hesaplanır):
+// 1) "Ne işe yaradı?": müdahale planları sonuç ölçümleriyle eşleştirilir; program/konu bazında kaç planın
+//    ölçüldüğü ve kaçında düzelme görüldüğü çıkarılır. Sonuç ölçüsü öncelik sırasıyla: AB deseni (NAP),
+//    profil puanı başlangıç-bitiş farkı, öğrencinin görüşme sonu iyi oluş puanı (0-10).
+// 2) "Benzer vakalar": öğrencinin görüşme konuları, Zihin Haritası boyutları ve içsel harita katına göre
+//    geçmiş vakalardan en benzerleri; ortak ve farklı noktalar, yapılanlar ve sonuçları.
+// Küçük örneklemde bulgular kanıt değil fikirdir; her yerde kaç vakaya dayandığı yazılır.
+const PDR_GUN_MS = 86400000;
+function pdrPlanlarHepsi(mudahalePlan) {
+  const l = [];
+  Object.values(mudahalePlan || {}).forEach(v => (Array.isArray(v) ? v : []).forEach(p => { if (p && p.id) l.push(p); }));
+  return l;
+}
+function pdrOgrKayitlari(records, ad, sinif, numara) {
+  return (records || []).filter(r => r && pdrAyniOgrenci(r.studentName, r.className, ad, sinif, r.numara, numara));
+}
+// Bir öğrencinin belirli tarihler arasındaki en sık görüşme konusu (öğrenci görüşmeleri)
+function pdrBaskinKonu(kayitlar, basMs, sonMs) {
+  const say = {};
+  kayitlar.filter(r => (r.meetingType || "Öğrenci") === "Öğrenci" && r.topic).forEach(r => {
+    const t = pdrTarihMs(r.date); if (basMs && t && (t < basMs || t > sonMs)) return;
+    say[r.topic] = (say[r.topic] || 0) + 1;
+  });
+  const e = Object.entries(say).sort((a, b) => b[1] - a[1]);
+  return e.length ? e[0][0] : "";
+}
+function pdrPlanGrup(p, kayitlar) {
+  if (p.kaynak === "sinav-kaygisi-program") return { anahtar: p.kaynak, ad: SINAV_KAYGISI_PROGRAMI.kisaAd || "Sınav Kaygısı programı", hazir: true };
+  if (ZH_MUDAHALE_PROGRAMLARI[p.kaynak]) { const z = ZH_MUDAHALE_PROGRAMLARI[p.kaynak]; return { anahtar: p.kaynak, ad: z.kisaAd || z.ad, hazir: true }; }
+  if (p.kaynak === "cas-performans") return { anahtar: "cas-performans", ad: "CAS performans planı", hazir: true };
+  const t = pdrTarihMs(p.tarih) || 0;
+  const konu = pdrBaskinKonu(kayitlar, t ? t - 60 * PDR_GUN_MS : 0, t ? t + 30 * PDR_GUN_MS : 0) || pdrBaskinKonu(kayitlar);
+  return { anahtar: "kendi|" + (konu || "?"), ad: `Kendi planın · ${konu || "konu belirsiz"}`, hazir: false, konu };
+}
+// Planın sonucu: { tur, iyi: true (düzelme) / false (düzelme yok) / null (ölçüm yok), metin }
+function pdrPlanEtki(p, kayitlar) {
+  const zmp = ZH_MUDAHALE_PROGRAMLARI[p.kaynak];
+  const ab = p.ab || null;
+  if (ab && Array.isArray(ab.olcumler)) {
+    const otoB = zmp ? (p.oturumlar || []).filter(o => o.tamamlandi && typeof o.cikis === "number").map(o => o.cikis) : [];
+    const A = ab.olcumler.filter(o => o.faz === "A").map(o => o.deger), B = [...ab.olcumler.filter(o => o.faz === "B").map(o => o.deger), ...otoB];
+    const nap = kgNap(A, B, ab.iyiYon || (zmp ? "yukari" : "asagi"));
+    if (nap != null) return { tur: "ab", iyi: nap >= .66, kotu: nap < .34, metin: `AB deseni, NAP ${String(Math.round(nap * 100) / 100).replace(".", ",")} (${kgNapDuzey(nap)[0].toLocaleLowerCase("tr")})` };
+  }
+  if (p.baslangicPuan && p.bitisPuan) {
+    const fark = Object.keys(EMPTY_SCORES).reduce((t, k) => t + ((p.bitisPuan[k] || 0) - (p.baslangicPuan[k] || 0)), 0);
+    return { tur: "profil", iyi: fark > 0, kotu: fark < 0, metin: `Profil puanı ${fark > 0 ? "+" : ""}${fark}` };
+  }
+  // Görüşme sonu iyi oluş: plan başlangıcına en yakın ölçüm (30 gün önce – 7 gün sonra) ile en az 14 gün sonraki son ölçüm
+  const t0 = pdrTarihMs(p.tarih);
+  if (t0) {
+    const n = pdrOlcumNoktalari(kayitlar).filter(x => x.iyi !== null).map(x => ({ ...x, t: pdrTarihMs(x.tarih) || 0 }));
+    const bas = n.filter(x => x.t >= t0 - 30 * PDR_GUN_MS && x.t <= t0 + 7 * PDR_GUN_MS);
+    const son = n.filter(x => x.t >= t0 + 14 * PDR_GUN_MS);
+    if (bas.length && son.length) {
+      const a = bas[0].iyi, z = son[son.length - 1].iyi, f = z - a;
+      return { tur: "iyi", iyi: f >= 2, kotu: f <= -2, metin: `İyi oluş ${a} → ${z}` };
+    }
+  }
+  return { tur: null, iyi: null, kotu: false, metin: p.durum === "Tamamlandı" ? "Tamamlandı, sonuç ölçümü yok" : "Sonuç ölçümü yok" };
+}
+// Program/konu bazında özet
+function pdrNeIseYaradi(mudahalePlan, records) {
+  const g = new Map(), kayitOnbellek = new Map();
+  pdrPlanlarHepsi(mudahalePlan).forEach(p => {
+    const ak = (p.ogrenci || "") + "|" + (p.ogrenciSinif || "");
+    if (!kayitOnbellek.has(ak)) kayitOnbellek.set(ak, pdrOgrKayitlari(records, p.ogrenci, p.ogrenciSinif, p.numara));
+    const kay = kayitOnbellek.get(ak), grp = pdrPlanGrup(p, kay), e = pdrPlanEtki(p, kay);
+    if (!g.has(grp.anahtar)) g.set(grp.anahtar, { ...grp, n: 0, tamam: 0, olculen: 0, duzelen: 0, kotulesen: 0, olcuTur: {}, ornek: [] });
+    const x = g.get(grp.anahtar);
+    x.n++; if (p.durum === "Tamamlandı") x.tamam++;
+    if (e.iyi !== null) { x.olculen++; if (e.iyi) x.duzelen++; if (e.kotu) x.kotulesen++; x.olcuTur[e.tur] = (x.olcuTur[e.tur] || 0) + 1; }
+    x.ornek.push({ p, e });
+  });
+  return [...g.values()].sort((a, b) => (b.olculen - a.olculen) || (b.n - a.n));
+}
+function pdrGuvenEtiketi(olculen) { return olculen >= 10 ? { ad: "dayanağı güçlü", renk: "#1A8C5B" } : olculen >= 5 ? { ad: "fikir verir", renk: "#B45309" } : { ad: "çok az vaka", renk: "#6E8579" }; }
+const PDR_OLCU_AD = { ab: "AB deseni", profil: "profil", iyi: "iyi oluş" };
+function PdrNeIseYaradiPaneli({ mudahalePlan, records }) {
+  const [acik, setAcik] = useState(false), [secili, setSecili] = useState(null);
+  const gruplar = useMemo(() => acik ? pdrNeIseYaradi(mudahalePlan, records) : [], [acik, mudahalePlan, records]);
+  return (
+    <KgPanel tema="zihin" testid="ne-ise-yaradi" baslik="Ne [işe yaradı]?" alt="Müdahale planlarının okulundaki sonuçları"
+      dip="Sonuç ölçüsü öncelik sırasıyla: AB deseni (NAP ≥ 0,66 = düzelme), profil puanı başlangıç-bitiş farkı, görüşme sonu iyi oluş puanı (en az 2 puan artış). Ölçümü olmayan planlar sayılır ama oranlara girmez. Benzer sonuç neden-sonuç kanıtı değildir: öğrenciler farklıdır, başka etkenler de vardır. Hesap cihazda yapılır.">
+      {!acik ? <button data-testid="niy-ac" onClick={() => setAcik(true)} style={{ width: "100%", padding: 10, borderRadius: 8, border: "none", background: "#1F5F8B", color: "#fff", fontWeight: 800, fontSize: 12.5, cursor: "pointer" }}>📊 Sonuçları hesapla</button>
+      : !gruplar.length ? <div style={{ fontSize: 12.5, color: MUTED }}>Henüz müdahale planı yok.</div>
+      : <div data-testid="niy-liste">
+          {gruplar.map(x => { const oran = x.olculen ? Math.round(100 * x.duzelen / x.olculen) : null, gv = pdrGuvenEtiketi(x.olculen), ac = secili === x.anahtar;
+            return <div key={x.anahtar} data-niy-grup={x.anahtar} style={{ borderBottom: "1px dashed #E3EAF2", padding: "7px 0" }}>
+              <div onClick={() => setSecili(ac ? null : x.anahtar)} style={{ cursor: "pointer" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 6, alignItems: "baseline" }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 800, color: "#1F2937" }}>{x.ad}</span>
+                  <span style={{ fontSize: 12.5, fontWeight: 800, color: oran == null ? MUTED : oran >= 60 ? "#1A8C5B" : oran >= 40 ? "#B45309" : "#C0392B", whiteSpace: "nowrap" }}>{oran == null ? "ölçüm yok" : `${x.duzelen}/${x.olculen} düzelme`}</span>
+                </div>
+                {oran != null && <div style={{ height: 6, background: "#E5E7EB", borderRadius: 6, margin: "4px 0", overflow: "hidden" }}><div style={{ width: `${oran}%`, height: "100%", background: oran >= 60 ? "#1A8C5B" : oran >= 40 ? "#E0A43B" : "#C0392B" }} /></div>}
+                <div style={{ fontSize: 11, color: MUTED }}>{x.n} plan · {x.tamam} tamamlandı · {x.olculen} ölçümlü{x.kotulesen ? ` · ${x.kotulesen} kötüleşme` : ""}{x.olculen ? ` · ölçü: ${Object.entries(x.olcuTur).map(([t, n]) => `${PDR_OLCU_AD[t]} ${n}`).join(", ")}` : ""} · <span style={{ color: gv.renk, fontWeight: 600 }}>{gv.ad}</span> {ac ? "▲" : "▼"}</div>
+              </div>
+              {ac && <div style={{ marginTop: 4 }}>{x.ornek.map(({ p, e }) => <div key={p.id} style={{ display: "flex", justifyContent: "space-between", gap: 6, fontSize: 11, padding: "2px 0 2px 8px", borderLeft: `2px solid ${e.iyi ? "#1A8C5B" : e.iyi === false ? "#E0A43B" : "#D6DAE0"}`, marginBottom: 2 }}>
+                <span>{pdrSoyadMaskele(p.ogrenci)} · {p.ogrenciSinif} · {p.tarih}</span><span style={{ color: e.iyi ? "#1A8C5B" : MUTED, textAlign: "right" }}>{e.metin}</span></div>)}</div>}
+            </div>; })}
+          <div style={{ fontSize: 11, color: MUTED, marginTop: 6 }}>Daha güvenilir sonuç için planların başında ve sonunda ölçüm almayı (AB deseni ya da görüşme sonu iyi oluş puanı) alışkanlık hâline getir.</div>
+        </div>}
+    </KgPanel>
+  );
+}
+// Yeni plan hazırlarken: okuldaki sonuçlardan kısa özet (ölçümü olan gruplar)
+function PdrOkulSonucOzeti({ mudahalePlan, records }) {
+  const [acik, setAcik] = useState(false);
+  const gruplar = useMemo(() => acik ? pdrNeIseYaradi(mudahalePlan, records).filter(x => x.olculen > 0) : [], [acik, mudahalePlan, records]);
+  return (
+    <div data-testid="okul-sonuc-ozeti" style={{ margin: "6px 0 10px", fontSize: 11, color: MUTED }}>
+      {!acik ? <button onClick={() => setAcik(true)} style={{ border: "none", background: "transparent", color: "#1F5F8B", fontSize: 11, fontWeight: 600, cursor: "pointer", padding: 0 }}>📊 Okulunda hangi planlar işe yaradı? Göster</button>
+        : !gruplar.length ? <span>Henüz sonucu ölçülmüş plan yok. Planlara başlangıç ve bitiş ölçümü ekledikçe burada okulundaki sonuçlar görünecek.</span>
+        : <div style={{ background: "#F5F8FC", border: "1px solid #D6E2EE", borderRadius: 8, padding: "6px 9px", lineHeight: 1.55 }}>
+            <b style={{ color: "#1F5F8B" }}>Okulundaki sonuçlar</b> (ölçümü olan planlar):
+            {gruplar.slice(0, 5).map(x => <div key={x.anahtar}>• {x.ad}: <b style={{ color: x.duzelen / x.olculen >= .6 ? "#1A8C5B" : "#B45309" }}>{x.duzelen}/{x.olculen}</b> düzelme <span style={{ color: pdrGuvenEtiketi(x.olculen).renk }}>({pdrGuvenEtiketi(x.olculen).ad})</span></div>)}
+          </div>}
+    </div>
+  );
+}
+// ── Benzer vakalar ──
+function pdrVakaOzellik(o, records, zihinHaritasi) {
+  const kay = pdrOgrKayitlari(records, o.name, o.className, o.numara), ogr = kay.filter(r => (r.meetingType || "Öğrenci") === "Öğrenci");
+  const konular = new Set();
+  ogr.forEach(r => { if (!r.topic) return; const k = typeof pdrKonuSade === "function" ? pdrKonuSade(r) : r; konular.add(k.topic); if (k.altKonu) konular.add(k.topic + " · " + k.altKonu); (k.ekKonular || []).forEach(e => { if (e && e.topic) { konular.add(e.topic); if (e.altKonu) konular.add(e.topic + " · " + e.altKonu); } }); });
+  let zh = null;
+  try { const z = pdrSozlukOku(zihinHaritasi, o.name, o.className, o.numara); if (Array.isArray(z) && z.length) { const A = zhAnaliz(z, [], []); if (A && A.perf && A.n >= 4) zh = A.perf; } } catch (e) {}
+  let kat = null; try { const ic = pdrIcHarita(ogr); kat = ic && ic.son ? ic.son.a.kat : null; } catch (e) {}
+  return { o, kay, gorusme: ogr.length, konular, zh, kat, duzey: pdrNormDuzeyi(o.className) };
+}
+function pdrVakaBenzerlik(a, b) {
+  let top = 0, agirlik = 0;
+  const ortak = [...a.konular].filter(k => b.konular.has(k));
+  if (a.konular.size && b.konular.size) { const birlesim = new Set([...a.konular, ...b.konular]).size; top += .55 * (ortak.length / birlesim); agirlik += .55; }
+  if (a.zh && b.zh) { const k = ZH_BOYUT.map(([x]) => x).filter(x => typeof a.zh[x] === "number" && typeof b.zh[x] === "number"); if (k.length) { const f = k.reduce((t, x) => t + Math.abs(a.zh[x] - b.zh[x]), 0) / (k.length * 100); top += .3 * (1 - f); agirlik += .3; } }
+  if (a.kat && b.kat) { top += .15 * (a.kat === b.kat ? 1 : 0); agirlik += .15; }
+  if (!agirlik || (!ortak.length && !(a.zh && b.zh))) return { skor: 0, ortak };
+  return { skor: top / agirlik, ortak };
+}
+function pdrBenzerVakalar(hedef, ogrenciler, records, zihinHaritasi, mudahalePlan, adet) {
+  const h = pdrVakaOzellik(hedef, records, zihinHaritasi);
+  if (!h.konular.size && !h.zh) return { h, liste: [] };
+  const planlar = pdrPlanlarHepsi(mudahalePlan);
+  const liste = (ogrenciler || []).filter(o => o && o.name && !pdrAyniOgrenci(o.name, o.className, hedef.name, hedef.className, o.numara, hedef.numara))
+    .map(o => pdrVakaOzellik(o, records, zihinHaritasi)).filter(v => v.gorusme > 0 || v.zh)
+    .map(v => ({ v, ...pdrVakaBenzerlik(h, v) })).filter(x => x.skor >= .3).sort((a, b) => b.skor - a.skor).slice(0, adet || 3)
+    .map(x => {
+      const p = planlar.filter(pl => pdrAyniOgrenci(pl.ogrenci, pl.ogrenciSinif, x.v.o.name, x.v.o.className, pl.numara, x.v.o.numara)).map(pl => ({ pl, g: pdrPlanGrup(pl, x.v.kay), e: pdrPlanEtki(pl, x.v.kay) }));
+      const sadeceO = [...x.v.konular].filter(k => !h.konular.has(k) && !k.includes(" · ")).slice(0, 2), sadeceH = [...h.konular].filter(k => !x.v.konular.has(k) && !k.includes(" · ")).slice(0, 2);
+      const iy = pdrOlcumNoktalari(x.v.kay).filter(n => n.iyi !== null);
+      return { ...x, planlar: p, sadeceO, sadeceH, iyiSeri: iy.map(n => n.iyi) };
+    });
+  return { h, liste };
+}
+function PdrBenzerVakalar({ ad, sinif, numara, ogrenciler, records, zihinHaritasi, mudahalePlan }) {
+  const [acik, setAcik] = useState(false);
+  const sonuc = useMemo(() => acik ? pdrBenzerVakalar({ name: ad, className: sinif, numara }, ogrenciler, records, zihinHaritasi, mudahalePlan, 3) : null, [acik, ad, sinif, numara, ogrenciler, records, zihinHaritasi, mudahalePlan]);
+  useEffect(() => { setAcik(false); }, [ad, sinif, numara]);
+  const katAd = (k) => (typeof PDR_KAT !== "undefined" && PDR_KAT[k] && PDR_KAT[k].ad) || k;
+  const ac = (v, sekme) => window.dispatchEvent(new CustomEvent("pdr-ogrenci-ac", { detail: { ad: v.o.name, sinif: v.o.className, numara: v.o.numara || "", sekme } }));
+  return (
+    <div data-testid="benzer-vakalar" style={{ background: "#F7F5FC", border: "1px solid #DCD3F0", borderRadius: 12, padding: "10px 12px", marginBottom: 12 }}>
+      <div style={{ fontSize: 12.5, fontWeight: 800, color: "#5B3FA0", marginBottom: 4 }}>🧭 Benzer vakalar</div>
+      {!acik ? <div><div style={{ fontSize: 11, color: MUTED, marginBottom: 6 }}>Görüşme konuları, Zihin Haritası ve içsel harita katı bu öğrenciye benzeyen geçmiş vakalar; neler yapıldığı ve sonuçları. Cihazda hesaplanır.</div>
+          <button data-testid="benzer-ac" onClick={() => setAcik(true)} style={{ padding: "7px 12px", borderRadius: 8, border: "none", background: "#5B3FA0", color: "#fff", fontWeight: 800, fontSize: 12.5, cursor: "pointer" }}>Benzer vakaları bul</button></div>
+      : !sonuc || (!sonuc.h.konular.size && !sonuc.h.zh) ? <div style={{ fontSize: 12.5, color: MUTED }}>Karşılaştırma için bu öğrencinin görüşme konusu ya da Zihin Haritası verisi yok.</div>
+      : !sonuc.liste.length ? <div style={{ fontSize: 12.5, color: MUTED }}>Yeterince benzeyen geçmiş vaka bulunamadı.</div>
+      : <div>
+          {sonuc.liste.map(x => <div key={x.v.o.name + x.v.o.className} data-benzer-vaka={x.v.o.className} style={{ background: "#fff", border: "1px solid #E4DDF3", borderRadius: 8, padding: "7px 9px", marginBottom: 6, fontSize: 12.5, lineHeight: 1.5 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 6, alignItems: "baseline" }}>
+              <b>{pdrSoyadMaskele(x.v.o.name)} <span style={{ color: MUTED, fontWeight: 400 }}>· {x.v.o.className}</span></b>
+              <span style={{ fontSize: 11, fontWeight: 800, color: "#5B3FA0" }}>%{Math.round(x.skor * 100)} benzer</span>
+            </div>
+            {x.ortak.length > 0 && <div><span style={{ color: MUTED }}>Ortak:</span> {x.ortak.slice(0, 4).join(", ")}</div>}
+            {(x.sadeceH.length > 0 || x.sadeceO.length > 0 || (x.v.kat && sonuc.h.kat && x.v.kat !== sonuc.h.kat)) && <div><span style={{ color: MUTED }}>Farklı:</span> {[x.sadeceH.length ? `bu öğrencide ${x.sadeceH.join(", ")}` : "", x.sadeceO.length ? `onda ${x.sadeceO.join(", ")}` : "", x.v.kat && sonuc.h.kat && x.v.kat !== sonuc.h.kat ? `kat: bu öğrencide ${katAd(sonuc.h.kat)}, onda ${katAd(x.v.kat)}` : ""].filter(Boolean).join(" · ")}</div>}
+            <div><span style={{ color: MUTED }}>Yapılan:</span> {x.v.gorusme} görüşme{x.planlar.length ? " · " + x.planlar.map(({ g, e }) => `${g.ad} (${e.iyi ? "düzelme" : e.iyi === false ? "belirgin düzelme yok" : "sonuç ölçülmedi"})`).join("; ") : " · müdahale planı yok"}</div>
+            {x.iyiSeri.length > 1 && <div><span style={{ color: MUTED }}>İyi oluş:</span> {x.iyiSeri.join(" → ")}</div>}
+            <button onClick={() => ac(x.v, "ozet")} style={{ marginTop: 3, padding: "3px 9px", borderRadius: 8, border: "1px solid #CBBDEB", background: "#fff", color: "#5B3FA0", fontSize: 11, fontWeight: 600, cursor: "pointer" }}>Vakayı aç</button>
+          </div>)}
+          <div style={{ fontSize: 11, color: MUTED }}>Benzerlik bir fikir verir; öğrenciler farklıdır, karar senin.</div>
+        </div>}
+    </div>
+  );
+}
+// ===== VAKA HAFIZASI BİTİŞ =====
+
 function ZhGuvenirlikRaporu({ zihinHaritasi, denemeler, ogrenciler, sinavTuru }) {
   const [acik, setAcik] = useState(false);
   const G = useMemo(() => acik ? zhGuvenirlikHesapla(zihinHaritasi, denemeler, ogrenciler, aktifDersler(sinavTuru)) : null, [acik, zihinHaritasi, denemeler, ogrenciler, sinavTuru]);
@@ -41591,6 +41778,7 @@ ${kademe ? "Planı öğrencinin yaş/gelişim dönemine uygun şekilde oluştur.
             <button data-asistan="mud-kapali" onClick={handleKapaliPlan} disabled={aiLoading || !seciliAd} title="Yapay zekâ kullanmadan, cihazda ve ücretsiz" style={{width:"100%",padding:"10px",background:'linear-gradient(135deg, #1F7A5A 0%, #0F4D38 100%)',color:"#fff",border:"none",borderRadius: 12,fontSize: 12.5,fontWeight: 600,cursor:"pointer",marginBottom:8}}>
               🔒 Kapalı Sistemle Müdahale Planı
             </button>
+            <PdrOkulSonucOzeti mudahalePlan={mudahalePlan} records={records} />
             <button data-testid="sk-hazir-program" onClick={handleSinavKaygisiPlan} disabled={!seciliAd} title="Hazır 8 oturumluk bireysel program — yapay zekâ kullanmaz" style={{width:"100%",padding:"10px",background:"linear-gradient(135deg, #127C7C 0%, #0B5555 100%)",color:"#fff",border:"none",borderRadius: 12,fontSize: 12.5,fontWeight: 600,cursor:"pointer",marginBottom:8}}>
               📚 Hazır Program: Sınav Kaygısı (8 oturum, bireysel)
             </button>
@@ -52558,6 +52746,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
           )}
           {/* GÖRÜŞME */}
           {aktifSekme === "ozet" && seciliOgrenci && <NotKanitPaneli ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} gorusmeler={ogrRec} testKayitlari={testKayitlari} zihinHaritasi={zihinHaritasi} />}
+          {aktifSekme === "ozet" && seciliOgrenci && <PdrBenzerVakalar ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} ogrenciler={ogrenciler} records={records} zihinHaritasi={zihinHaritasi} mudahalePlan={mudahalePlan} />}
           {aktifSekme === "gorusme" && (
             <div>
               {/* Hızlı not ekle butonu */}
@@ -66670,6 +66859,7 @@ function pdrBaslangicSekmesi() {
             <KgOkulBaslar ogrenciler={ogrenciler} records={kademeRecords} aktifYil={aktifYil} kademe={kademe} zihinHaritasi={zihinHaritasi} />
             <ZhGuvenirlikRaporu zihinHaritasi={zihinHaritasi} denemeler={denemeler} ogrenciler={ogrenciler} sinavTuru={sinavTuru} />
             <PdrYerelNormPaneli testKayitlari={testKayitlari} setTestKayitlari={setTestKayitlari} pasPerformanslar={pasPerformanslar} setPasPerformanslar={setPasPerformanslar} bilproDegerlendirmeler={bilproDegerlendirmeler} setBilproDegerlendirmeler={setBilproDegerlendirmeler} zihinHaritasi={zihinHaritasi} setZihinHaritasi={setZihinHaritasi} />
+            <PdrNeIseYaradiPaneli mudahalePlan={mudahalePlan} records={records} />
             <AylikGorusmeGrafigi records={kademeRecords} yil={aktifYil} />
             {takipListesi.length > 0 && (
               <div style={{ background: "#FFF8E7", border: "1px solid #F0D68A", borderRadius: 12, padding: 16, marginBottom: 16 }}>

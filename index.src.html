@@ -26028,16 +26028,76 @@ function pdrIcHarita(kayitlar) {
   return { toplam: l.length, isaretliSayi: isaretli.length, son, seri, dagilim, egilim: pdrKatEgilim(seri),
     tetik: Object.entries(tetik).sort((a, b) => b[1] - a[1]).map(([t, n]) => n > 1 ? `${t} (${n})` : t), kaynak: [...kaynak], risk: [...risk] };
 }
-function pdrKatEgilim(seri) {
-  if (seri.length < 3) return "";
-  const pay = (dz) => dz.filter(x => x.kat === "gunes").length / dz.length;
-  const y = Math.ceil(seri.length / 2), once = seri.slice(0, seri.length - y), sonra = seri.slice(-y);
-  const fark = pay(sonra) - pay(once), degisim = seri.slice(1).filter((x, i) => x.kat !== seri[i].kat).length;
-  if (fark >= 0.34) return "Güneş katına yaklaşıyor: son görüşmelerde güvende hâli artmış.";
-  if (fark <= -0.34) return "Zorlanma artıyor: son görüşmelerde güneş katı azalmış.";
-  if (degisim >= seri.length - 1) return "Dalgalı: hemen her görüşmede kat değişiyor.";
-  return `Durağan: çoğunlukla ${PDR_KAT[PDR_KAT_SIRA.slice().sort((a, b) => seri.filter(x => x.kat === b).length - seri.filter(x => x.kat === a).length)[0]].kisa.toLocaleLowerCase("tr")} katında.`;
+// Katlar basamak gibi sayılır: sis (kapanma) en alt, fırtına (alarm) orta, güneş (güvende) en üst.
+// Sisten fırtınaya çıkmak da ilerlemedir (donup kalmaktan tepki verebilir hâle gelmek).
+const PDR_KAT_BASAMAK = { sis: 0, firtina: 1, gunes: 2 };
+function pdrKatPuan(x) { return x.karisik ? 0.5 : (PDR_KAT_BASAMAK[x.kat] ?? 1); }
+const PDR_GIDISAT = {
+  duzeliyor: { ad: "Düzeliyor", ok: "↗", renk: "#1A8C5B", zemin: "#E6F5EE" },
+  bozuluyor: { ad: "Bozuluyor", ok: "↘", renk: "#C0392B", zemin: "#FDECEA" },
+  dalgali: { ad: "Dalgalı", ok: "↕", renk: "#B45309", zemin: "#FEF5E7" },
+  duragan: { ad: "Durağan", ok: "→", renk: "#475569", zemin: "#EEF2F6" },
+};
+// seri: eskiden yeniye [{ tarih, kat, karisik }]; kayitlar verilirse görüşme sonu iyi oluş puanlarıyla karşılaştırılır
+function pdrKatGidisat(seri, kayitlar) {
+  let l = (seri || []).filter(x => x && PDR_KAT[x.kat]);
+  if (l.length && l.every(x => pdrTarihMs(x.tarih))) l = l.slice().sort((a, b) => pdrTarihMs(a.tarih) - pdrTarihMs(b.tarih));   // AI seyri sırasız gelebilir
+  const n = l.length;
+  const sonuc = { yon: null, metin: "", uyari: "", iyi: null, n, seri: l };
+  if (!n) return sonuc;
+  const ad = (k) => PDR_KAT[k].kisa.toLocaleLowerCase("tr");
+  if (n < 3) sonuc.metin = `Gidişat için en az 3 görüşmede kat işareti gerekir (şu an ${n}).`;
+  else {
+    const p = l.map(pdrKatPuan), ort = (a) => a.reduce((t, v) => t + v, 0) / a.length;
+    const y = Math.ceil(n / 2), once = p.slice(0, n - y), sonra = p.slice(-y), fark = ort(sonra) - ort(once);
+    const degisim = l.slice(1).filter((x, i) => x.kat !== l[i].kat || !!x.karisik !== !!l[i].karisik).length;
+    const katlar = (dz) => new Set(dz.map(v => v === 0 ? "sis" : v === 2 ? "gunes" : "firtina"));
+    const kO = katlar(once), kS = katlar(sonra);
+    if (fark >= 0.5) {
+      sonuc.yon = "duzeliyor";
+      sonuc.metin = kO.has("sis") && !kS.has("sis") && !kS.has("gunes") ? "Sis katından çıkıyor: kapanma azaldı, artık tepki verebiliyor (fırtına). Bu da bir ilerleme; sıradaki adım sakinleşme ve güven."
+        : ort(sonra) >= 1.5 ? "Güneş katına yaklaşıyor: son görüşmelerde güvende ve bağlantıda hâli artmış."
+        : "Son görüşmelerde katı yükseliyor.";
+    } else if (fark <= -0.5) {
+      sonuc.yon = "bozuluyor";
+      sonuc.metin = kS.has("sis") && !kO.has("sis") ? "Kapanma başladı: son görüşmelerde sis katı (çekilme, donukluk) görünüyor. Yakından izle."
+        : "Zorlanma artıyor: son görüşmelerde güneş katı azalmış.";
+    } else if (degisim >= n - 1) {
+      sonuc.yon = "dalgali"; sonuc.metin = "Hemen her görüşmede kat değişiyor; dengesiz bir dönem.";
+    } else {
+      sonuc.yon = "duragan";
+      const say = {}; l.forEach(x => { say[x.kat] = (say[x.kat] || 0) + 1; });
+      const cok = PDR_KAT_SIRA.slice().sort((a, b) => (say[b] || 0) - (say[a] || 0))[0];
+      sonuc.metin = `Çoğunlukla ${ad(cok)} katında.`;
+    }
+    // Tek görüşme uyarısı: son görüşme, aynı katta geçen önceki üç görüşmeden farklıysa
+    if (n >= 4) {
+      const son = l[n - 1], onc = l.slice(n - 4, n - 1);
+      if (onc.every(x => x.kat === onc[0].kat && !x.karisik) && (son.kat !== onc[0].kat || son.karisik))
+        sonuc.uyari = `Son görüşme ${son.karisik ? "fırtına ↔ sis" : ad(son.kat)} ama önceki üç görüşme ${ad(onc[0].kat)}: tek görüşmeye dayanıyor, geçici olabilir. Bir sonraki görüşmede tekrar bak.`;
+    }
+  }
+  // Görüşme sonu iyi oluş puanı (0-10) ile kontrol: seyrin başladığı tarihten sonraki ölçümler
+  if (kayitlar && typeof pdrOlcumNoktalari === "function") {
+    const bas = pdrTarihMs(l[0].tarih) || 0;
+    const nk = pdrOlcumNoktalari(kayitlar).filter(x => x.iyi !== null && (!bas || (pdrTarihMs(x.tarih) || 0) >= bas - 14 * 86400000));
+    if (nk.length >= 2) {
+      const v = nk.map(x => x.iyi), y2 = Math.ceil(v.length / 2), ort = (a) => a.reduce((t, x) => t + x, 0) / a.length;
+      const f = v.length === 2 ? v[1] - v[0] : ort(v.slice(-y2)) - ort(v.slice(0, v.length - y2));
+      const iyiYon = f >= 1 ? "artiyor" : f <= -1 ? "dusuyor" : "ayni";
+      let uyum = "", celiski = false;
+      if (sonuc.yon === "duzeliyor" || sonuc.yon === "bozuluyor") {
+        const katYon = sonuc.yon === "duzeliyor" ? "artiyor" : "dusuyor";
+        if (iyiYon === katYon) uyum = "kat gidişatıyla uyumlu";
+        else if (iyiYon !== "ayni") { uyum = "kat gidişatıyla çelişiyor: notları ve ölçümü birlikte değerlendir"; celiski = true; }
+        else uyum = "puan pek değişmemiş";
+      }
+      sonuc.iyi = { seri: v.slice(-6), yon: iyiYon, uyum, celiski, metin: `Görüşme sonu iyi oluş: ${v.slice(-6).join(" → ")} (${{ artiyor: "artıyor", dusuyor: "düşüyor", ayni: "belirgin değişim yok" }[iyiYon]})` };
+    }
+  }
+  return sonuc;
 }
+function pdrKatEgilim(seri) { const g = pdrKatGidisat(seri); return g.yon ? `${PDR_GIDISAT[g.yon].ad}: ${g.metin}` : ""; }
 function pdrKatGuven(a) {
   if (!a || !a.kat) return "";
   const top = a.puan.gunes + a.puan.firtina + a.puan.sis, oran = a.puan[a.kat] / (top || 1), n = a.kanit.filter(x => !x.baskasi).length;
@@ -26195,6 +26255,18 @@ function PdrKatSeyir({ seri }) {
     </svg>
   );
 }
+function PdrKatMiniSeyir({ seri }) {
+  if (!seri || seri.length < 2) return null;
+  const W = 220, H = 46, x0 = 7, dx = (W - 14) / Math.max(1, seri.length - 1), yy = (x) => 8 + (2 - pdrKatPuan(x)) * 15;
+  const pts = seri.map((s, i) => [x0 + i * dx, yy(s)]);
+  return (
+    <svg data-ic-harita-mini viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", maxWidth: 260, height: 46, display: "block", margin: "4px 0" }} aria-label="Son görüşmelerde kat basamakları">
+      {PDR_KAT_SIRA.map(k => <rect key={k} x="0" y={8 + (2 - PDR_KAT_BASAMAK[k]) * 15 - 7} width={W} height="14" rx="7" fill={PDR_KAT[k].zemin} />)}
+      <polyline points={pts.map(p => p.join(",")).join(" ")} fill="none" stroke="#2B2A33" strokeWidth="1.6" strokeLinejoin="round" opacity=".6" />
+      {pts.map((p, i) => <circle key={i} cx={p[0]} cy={p[1]} r={i === pts.length - 1 ? 5 : 3.8} fill={PDR_KAT[seri[i].kat].renk} stroke="#fff" strokeWidth="1.5" />)}
+    </svg>
+  );
+}
 function PdrKatCip({ t, kat, soluk }) {
   const k = kat && PDR_KAT[kat];
   return <span style={{ display: "inline-block", margin: "0 4px 4px 0", padding: "2px 8px", borderRadius: 12, fontSize: 11, fontWeight: 600, background: k ? k.zemin : "#F1F5F9", color: k ? k.renk : "#475569", border: `1px solid ${k ? k.acikRenk : "#E2E8F0"}`, opacity: soluk ? .6 : 1 }}>{t}</span>;
@@ -26228,6 +26300,7 @@ function PdrIcHaritaKarti({ kayitlar, kayitli, onKaydet }) {
   };
   if (!h.toplam) return null;
   const g = pdrKatGorunum(h, ai), k = g.kat && PDR_KAT[g.kat];
+  const gd = pdrKatGidisat(g.seri, kayitlar), gY = gd.yon && PDR_GIDISAT[gd.yon];
   const guvenAd = { dusuk: "düşük", orta: "orta", yuksek: "yüksek" }[g.guven] || "";
   const top = g.dagilim.gunes + g.dagilim.firtina + g.dagilim.sis;
   const baslik = { fontSize: 11, fontWeight: 800, color: MUTED, letterSpacing: 0.3, margin: "10px 0 5px" };
@@ -26249,10 +26322,21 @@ function PdrIcHaritaKarti({ kayitlar, kayitli, onKaydet }) {
               <div data-ic-harita-kat style={{ fontSize: 20, fontWeight: 800, color: k.renk, lineHeight: 1.1 }}>{g.karisik ? "Fırtına ↔ Sis" : k.ad}</div>
               <div style={{ fontSize: 12.5, color: k.renk, fontWeight: 600, marginBottom: 5 }}>{g.karisik ? "fırtına ile kapanma arasında gidip geliyor" : k.alt}</div>
               <div data-ic-harita-ai={g.kaynak === "ai" ? "1" : undefined} style={{ fontSize: 12.5, color: TEXT, lineHeight: 1.45 }}>{g.tarih && <b>{g.tarih}: </b>}{g.aciklama}</div>
-              {g.egilim && <div data-ic-harita-egilim style={{ fontSize: 12.5, color: TEXT, marginTop: 5, lineHeight: 1.4 }}><b>Eğilim:</b> {g.egilim}</div>}
+              {g.kaynak === "ai" && g.egilim && <div data-ic-harita-egilim style={{ fontSize: 12.5, color: TEXT, marginTop: 5, lineHeight: 1.4 }}><b>AI eğilim:</b> {g.egilim}</div>}
             </> : <div data-ic-harita-bos style={{ fontSize: 12.5, color: MUTED, lineHeight: 1.45 }}>{g.kaynak === "ai" ? "Notlar bir kat belirlemek için yeterli değil. " + (g.aciklama || "") : "Notlarda kat ifadesi bulunamadı. Notlara öğrencinin yüz ifadesi, beden dili, davranışı ve sözlerine dair gözlemler (gergin, sessiz, rahat, ağladı, gülümsedi gibi) eklendikçe harita belirginleşir."}</div>}
           </div>
         </div>
+        {gd.n > 0 && <div data-ic-harita-gidisat={gd.yon || "az"} style={{ marginTop: 8, background: gY ? gY.zemin : "#F8FAFC", border: `1px solid ${gY ? gY.renk + "55" : BORDER}`, borderRadius: 12, padding: "7px 10px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 11, fontWeight: 800, color: MUTED, letterSpacing: 0.3 }}>GİDİŞAT</span>
+            {gY && <span style={{ fontSize: 12.5, fontWeight: 800, color: gY.renk }}>{gY.ok} {gY.ad}</span>}
+            <span style={{ fontSize: 11, color: MUTED }}>son {gd.n} görüşme</span>
+          </div>
+          <PdrKatMiniSeyir seri={gd.seri} />
+          <div style={{ fontSize: 12.5, color: TEXT, lineHeight: 1.45 }}>{gd.metin}</div>
+          {gd.uyari && <div data-ic-harita-tek-gorusme style={{ marginTop: 5, fontSize: 12.5, color: "#B45309", fontWeight: 600, lineHeight: 1.45 }}>⚠ {gd.uyari}</div>}
+          {gd.iyi && <div data-ic-harita-iyi style={{ marginTop: 5, fontSize: 12.5, color: gd.iyi.celiski ? "#B45309" : TEXT, lineHeight: 1.45 }}>{gd.iyi.celiski ? "⚠ " : "📈 "}{gd.iyi.metin}{gd.iyi.uyum ? ` · ${gd.iyi.uyum}` : ""}</div>}
+        </div>}
         {otomatikGuncel && <div data-ic-harita-otomatik onClick={(e) => e.stopPropagation()} style={{ marginTop: 8, background: "#EEF4FB", border: "1.5px solid #9DBFE3", color: "#1F5F8B", borderRadius: 12, padding: "6px 9px", fontSize: 12.5, fontWeight: 600 }}>
           <div>Son AI değerlendirmesi ({sonAi.tarih}) sonraki notları içermiyor; notlardan yapılan güncel tahmin gösteriliyor.</div>
           <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>

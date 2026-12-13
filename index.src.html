@@ -2934,6 +2934,172 @@ function pdrNeIseYaradi(mudahalePlan, records) {
 }
 function pdrGuvenEtiketi(olculen) { return olculen >= 10 ? { ad: "dayanağı güçlü", renk: "#1A8C5B" } : olculen >= 5 ? { ad: "fikir verir", renk: "#B45309" } : { ad: "çok az vaka", renk: "#6E8579" }; }
 const PDR_OLCU_AD = { ab: "AB deseni", profil: "profil", iyi: "iyi oluş" };
+// ===== KESİŞİM GRAFİKLERİ BAŞLANGIÇ =====
+// Gruplar boyunca iki oranın seyri (kesişen çizgiler). Sadece yüzdeler; 5'ten az öğrencisi olan grup gösterilmez. Hesap cihazda.
+const PDR_KES_ESIK = 5;
+function pdrKesKonular(r) {
+  if (!r || !r.topic) return [];
+  const k = pdrKonuSade(r), s = new Set([k.topic]);
+  (k.ekKonular || []).forEach(e => e && e.topic && s.add(e.topic));
+  return [...s];
+}
+function pdrKesOgrMap(records) {
+  // öğrenci → { kayitlar (eskiden yeniye), konular }
+  const m = new Map();
+  (records || []).filter(r => r && r.studentName && (r.meetingType || "Öğrenci") === "Öğrenci").forEach(r => {
+    const a = pdrOgrAnahtar(r.studentName, r.className, r.numara);
+    if (!m.has(a)) m.set(a, { ad: r.studentName, sinif: r.className, numara: r.numara, kayitlar: [], konular: new Set() });
+    const o = m.get(a); o.kayitlar.push(r); pdrKesKonular(r).forEach(t => o.konular.add(t));
+  });
+  m.forEach(o => o.kayitlar.sort((x, y) => (pdrTarihMs(x.date) || 0) - (pdrTarihMs(y.date) || 0)));
+  return m;
+}
+function pdrKesTumKonular(ogrMap) {
+  const say = {}; ogrMap.forEach(o => o.konular.forEach(t => { say[t] = (say[t] || 0) + 1; }));
+  return Object.entries(say).sort((a, b) => b[1] - a[1]).map(([t, n]) => ({ t, n }));
+}
+// İki konu için en belirgin kesişimi veren çifti seç (ilk ve son grup arasındaki fark değişimi en büyük olan)
+function pdrKesEnIyiCift(gruplar, konular, oranFn) {
+  let en = null;
+  const aday = konular.slice(0, 8).map(x => x.t);
+  aday.forEach((a, i) => aday.slice(i + 1).forEach(b => {
+    const A = gruplar.map(g => oranFn(g, a)), B = gruplar.map(g => oranFn(g, b));
+    const ix = A.map((v, j) => v != null && B[j] != null ? j : -1).filter(j => j >= 0);
+    if (ix.length < 2) return;
+    const d0 = A[ix[0]] - B[ix[0]], d1 = A[ix[ix.length - 1]] - B[ix[ix.length - 1]];
+    const skor = Math.abs(d0 - d1) + (d0 * d1 < 0 ? 15 : 0);
+    if (!en || skor > en.skor) en = { a: d0 >= d1 ? a : b, b: d0 >= d1 ? b : a, skor };
+  }));
+  return en;
+}
+// 1) Sınıf düzeyine göre: o düzeyde görüşülen öğrencilerin yüzde kaçı bu konuyla geldi
+function pdrKesSinif(ogrMap) {
+  const d = new Map();
+  ogrMap.forEach(o => { const z = pdrNormDuzeyi(o.sinif); if (!z) return; if (!d.has(z)) d.set(z, []); d.get(z).push(o); });
+  return [...d.entries()].sort((a, b) => a[0] - b[0]).map(([z, l]) => ({ ad: `${z}. sınıf`, alt: `${l.length} öğrenci`, n: l.length, l }));
+}
+const pdrKesSinifOran = (g, t) => g.n < PDR_KES_ESIK ? null : Math.round(100 * g.l.filter(o => o.konular.has(t)).length / g.n);
+// 2) Aynı konuyla gelenlerde görüşme sırasına göre içsel harita (güneş / zorlanma)
+function pdrKesSira(ogrMap, konu) {
+  const kova = [1, 2, 3, 4].map(i => ({ ad: i < 4 ? `${i}. görüşme` : "4.+ görüşme", ogr: new Set(), gunes: 0, zor: 0, isaretli: 0 }));
+  ogrMap.forEach((o, anahtar) => {
+    if (!o.konular.has(konu)) return;
+    const bas = o.kayitlar.findIndex(r => pdrKesKonular(r).includes(konu));
+    o.kayitlar.slice(bas).forEach((r, i) => {
+      const a = pdrKatNotAnaliz(`${pdrKayitMetni(r) || ""}\n${r.ozelNot || ""}`);
+      if (!a.kat) return;
+      const k = kova[Math.min(i, 3)]; k.ogr.add(anahtar); k.isaretli++;
+      if (a.kat === "gunes" && !a.karisik) k.gunes++; else k.zor++;
+    });
+  });
+  return kova.map(k => ({ ad: k.ad, alt: `${k.ogr.size} öğrenci`, n: k.ogr.size,
+    gunes: k.ogr.size < PDR_KES_ESIK || !k.isaretli ? null : Math.round(100 * k.gunes / k.isaretli),
+    zor: k.ogr.size < PDR_KES_ESIK || !k.isaretli ? null : Math.round(100 * k.zor / k.isaretli) }));
+}
+// 3) 8. sınıflar: net aralığına göre bu konuyla gelenlerin oranı
+function pdrKesNet(ogrMap, ogrenciler, denemeler) {
+  const kova = LGS_NET_ARALIK.map(b => ({ ad: b.ad, alt: "", n: 0, l: [], no: b.no }));
+  const gorulen = new Set();
+  (ogrenciler || []).filter(o => pdrNormDuzeyi(o.className) === 8).forEach(o => {
+    const d = (denemeler || {})[`${o.studentName} || ${o.className}`]; const b = d && lgsNetAralikBul(d);
+    if (!b) return;
+    const a = pdrOgrAnahtar(o.studentName, o.className, o.numara); if (gorulen.has(a)) return; gorulen.add(a);
+    const g = ogrMap.get(a);
+    kova[b.aralik - 1].l.push({ konular: g ? g.konular : new Set() });
+  });
+  kova.forEach(k => { k.n = k.l.length; k.alt = `${k.n} öğrenci`; });
+  return kova;
+}
+// Grafik: noktalı zemin, gövde çizgileri, kesişen iki çizgi; uçlarda yüzdeler, üstte iki not
+function PdrKesisimSvg({ gruplar, seriler, notSol, notSag }) {
+  const W = 360, H = 300, x0 = 40, x1 = W - 40, yTaban = 236, yUst = 92, n = gruplar.length;
+  const X = (i) => n === 1 ? (x0 + x1) / 2 : x0 + (x1 - x0) * i / (n - 1);
+  const maks = Math.max(10, ...seriler.flatMap(s => s.degerler.filter(v => v != null)));
+  const Y = (v) => yTaban - (yTaban - yUst) * v / maks;
+  const uc = (s, son) => { const ix = s.degerler.map((v, i) => v != null ? i : -1).filter(i => i >= 0); return ix.length ? (son ? ix[ix.length - 1] : ix[0]) : null; };
+  const yuzde = (v) => `%${v}`;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: "block", background: "#F8F7F3", borderRadius: 10 }} role="img">
+      <defs>
+        <pattern id="kes-zemin" width="7" height="7" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r=".7" fill="#D9D6CC" /></pattern>
+        {seriler.map((s, si) => <pattern key={si} id={`kes-nokta-${si}`} width="3" height="3" patternUnits="userSpaceOnUse"><rect width="3" height="3" fill={s.acik} /><circle cx="1.5" cy="1.5" r=".9" fill={s.renk} /></pattern>)}
+      </defs>
+      <rect x="0" y="0" width={W} height={H} fill="url(#kes-zemin)" opacity=".8" />
+      {notSol && <text x="10" y="22" fill={seriler[0].renk} fontSize="12" fontWeight="700">{notSol.map((t, i) => <tspan key={i} x="10" dy={i ? 15 : 0}>{t}</tspan>)}</text>}
+      {notSag && <text x={W - 10} y="22" textAnchor="end" fill={seriler[1].renk} fontSize="12" fontWeight="700">{notSag.map((t, i) => <tspan key={i} x={W - 10} dy={i ? 15 : 0}>{t}</tspan>)}</text>}
+      <line x1={x0 - 18} x2={x1 + 18} y1={yTaban} y2={yTaban} stroke="#C9C5BA" strokeWidth="1" />
+      <text x="8" y={yTaban + 4} fontSize="10.5" fill="#8A877E">%0</text>
+      {gruplar.map((g, i) => {
+        const ust = Math.min(...seriler.map(s => s.degerler[i] != null ? Y(s.degerler[i]) : yTaban));
+        return <g key={i}>
+          {ust < yTaban && <line x1={X(i)} x2={X(i)} y1={ust} y2={yTaban} stroke="#BDB9AE" strokeWidth="3" strokeDasharray="1.2 1.6" />}
+          <text x={X(i)} y={yTaban + 20} textAnchor="middle" fontSize="11.5" fontWeight="700" fill="#2B2A27">{g.ad}</text>
+          <text x={X(i)} y={yTaban + 35} textAnchor="middle" fontSize="10.5" fill={g.n < PDR_KES_ESIK ? "#B45309" : "#77746B"}>{g.n < PDR_KES_ESIK ? `az veri (${g.n})` : g.alt}</text>
+        </g>;
+      })}
+      {seriler.map((s, si) => {
+        const p = s.degerler.map((v, i) => v != null ? [X(i), Y(v)] : null);
+        const parca = []; p.forEach((q, i) => { if (q && p[i + 1]) parca.push([q, p[i + 1]]); });
+        return <g key={si}>
+          {parca.map(([a, b], j) => <line key={j} x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} stroke={`url(#kes-nokta-${si})`} strokeWidth="5" strokeLinecap="round" />)}
+          {p.map((q, i) => q && <circle key={i} cx={q[0]} cy={q[1]} r="9" fill={`url(#kes-nokta-${si})`} stroke={s.renk} strokeOpacity=".35" />)}
+        </g>;
+      })}
+      {seriler.map((s, si) => [uc(s, false), uc(s, true)].map((i, k) => i == null || (k === 1 && i === uc(s, false)) ? null :
+        <text key={`${si}-${k}`} x={k ? X(i) + 14 : X(i) - 14} y={Y(s.degerler[i]) + 4} textAnchor={k ? "start" : "end"} fontSize="11.5" fontWeight="700" fill={s.renk}>{yuzde(s.degerler[i])}</text>))}
+      <g transform={`translate(${W / 2},${H - 8})`}>{seriler.map((s, si) => <g key={si} transform={`translate(${si ? 8 : -8 - 150},0)`}><circle cx="5" cy="-4" r="4.5" fill={s.renk} /><text x="14" y="0" fontSize="10.5" fill="#55524A">{s.ad.length > 22 ? s.ad.slice(0, 21) + "…" : s.ad}</text></g>)}</g>
+    </svg>
+  );
+}
+function PdrKesisimGrafikleri({ records, ogrenciler, denemeler, sinavTuru }) {
+  const [acik, setAcik] = useState(false), [mod, setMod] = useState("sinif");
+  const [kA, setKA] = useState(""), [kB, setKB] = useState(""), [kS, setKS] = useState("");
+  const ogrMap = useMemo(() => acik ? pdrKesOgrMap(records) : new Map(), [acik, records]);
+  const konular = useMemo(() => pdrKesTumKonular(ogrMap), [ogrMap]);
+  const netVar = sinavTuru === "lgs" && (ogrenciler || []).some(o => pdrNormDuzeyi(o.className) === 8);
+  const modlar = [["sinif", "Sınıfa göre konular"], ["sira", "Düzeliyorlar mı?"], ...(netVar ? [["net", "Net aralığına göre"]] : [])];
+  const veri = useMemo(() => {
+    if (!acik || !konular.length) return null;
+    if (mod === "sira") {
+      const t = kS || konular[0].t, g = pdrKesSira(ogrMap, t);
+      const s = [{ ad: "Güneş katında", renk: "#3F8F67", acik: "#DCEFE3", degerler: g.map(x => x.gunes) }, { ad: "Zorlanıyor (fırtına, sis)", renk: "#4767C8", acik: "#DFE6F8", degerler: g.map(x => x.zor) }];
+      const ilk = s[1].degerler.findIndex(v => v != null), son = s[0].degerler.map((v, i) => v != null ? i : -1).filter(i => i >= 0).pop();
+      return { t, gruplar: g, seriler: s,
+        notSol: son != null ? [`${g[son].ad.replace(" görüşme", "")} görüşmede`, "güneş katında", `%${s[0].degerler[son]}`] : null,
+        notSag: ilk >= 0 ? [`${g[ilk].ad.replace(" görüşme", "")} görüşmede`, "zorlanıyordu", `%${s[1].degerler[ilk]}`] : null,
+        dip: `"${t}" konusuyla gelen öğrencilerin, o konudaki ilk görüşmeden itibaren görüşme notlarındaki içsel harita katları (notlarda kat ipucu olan görüşmeler sayılır).` };
+    }
+    const gruplar = mod === "net" ? pdrKesNet(ogrMap, ogrenciler, denemeler) : pdrKesSinif(ogrMap);
+    const oran = (g, t) => g.n < PDR_KES_ESIK ? null : Math.round(100 * g.l.filter(o => o.konular.has(t)).length / g.n);
+    const oner = pdrKesEnIyiCift(gruplar, konular, oran) || { a: konular[0].t, b: (konular[1] || konular[0]).t };
+    const a = kA || oner.a, b = kB || oner.b;
+    const s = [{ ad: a, renk: "#3F8F67", acik: "#DCEFE3", degerler: gruplar.map(g => oran(g, a)) }, { ad: b, renk: "#4767C8", acik: "#DFE6F8", degerler: gruplar.map(g => oran(g, b)) }];
+    const enC = (d) => d.reduce((m, v, i) => v != null && (m < 0 || v > d[m]) ? i : m, -1);
+    const ia = enC(s[0].degerler), ib = enC(s[1].degerler), kim = mod === "net" ? (g) => `${g.ad} alanındakiler` : (g) => `${g.ad}lar`;
+    return { a, b, gruplar, seriler: s,
+      notSol: ia >= 0 ? [kim(gruplar[ia]), `en çok ${a.toLocaleLowerCase("tr")}`, `%${s[0].degerler[ia]}`] : null,
+      notSag: ib >= 0 ? [kim(gruplar[ib]), `en çok ${b.toLocaleLowerCase("tr")}`, `%${s[1].degerler[ib]}`] : null,
+      dip: mod === "net" ? "8. sınıflar son 3 denemenin ortancasına göre net aralığına ayrıldı; her aralıktaki öğrencilerin yüzde kaçıyla bu konuda görüşüldüğü." : "Her sınıf düzeyinde görüşülen öğrencilerin yüzde kaçının bu konuyla (ana ya da ek konu) geldiği." };
+  }, [acik, mod, kA, kB, kS, ogrMap, konular, ogrenciler, denemeler]);
+  const sec = (v, f, lbl, tid) => <select data-testid={tid} value={v} onChange={e => f(e.target.value)} style={{ flex: 1, minWidth: 0, padding: "5px 6px", borderRadius: 8, border: `1px solid ${BORDER}`, fontSize: 12, background: "#fff" }}>
+    <option value="">{lbl}</option>{konular.map(x => <option key={x.t} value={x.t}>{x.t} ({x.n})</option>)}</select>;
+  return (
+    <KgPanel tema="zihin" testid="kesisim" baslik="Kim [neyle] geliyor?" alt="Gruplar arasında iki oranın nasıl değiştiği, nerede kesiştiği"
+      dip={`${veri ? veri.dip + " " : ""}Grafikte isim yok, sadece yüzdeler var; ${PDR_KES_ESIK}'ten az öğrencisi olan grup gösterilmez. Hesap cihazda yapılır. Oranlar neden-sonuç göstermez, fikir verir.`}>
+      {!acik ? <button data-testid="kesisim-ac" onClick={() => setAcik(true)} style={{ width: "100%", padding: 10, borderRadius: 8, border: "none", background: "#3F8F67", color: "#fff", fontWeight: 800, fontSize: 12.5, cursor: "pointer" }}>📈 Grafikleri hazırla</button>
+      : !veri ? <div style={{ fontSize: 12.5, color: MUTED }}>Henüz konusu girilmiş öğrenci görüşmesi yok.</div>
+      : <div>
+          <div style={{ display: "flex", gap: 4, marginBottom: 8 }}>{modlar.map(([k, ad]) => <button key={k} data-kes-mod={k} onClick={() => setMod(k)} style={{ flex: 1, padding: "6px 4px", borderRadius: 8, border: `1.5px solid ${mod === k ? "#3F8F67" : BORDER}`, background: mod === k ? "#3F8F67" : "#fff", color: mod === k ? "#fff" : TEXT, fontSize: 11.5, fontWeight: 700, cursor: "pointer" }}>{ad}</button>)}</div>
+          <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+            {mod === "sira" ? sec(kS, setKS, "Konu seç", "kes-konu") : <>{sec(kA, setKA, `🟢 ${veri.a}`, "kes-a")}{sec(kB, setKB, `🔵 ${veri.b}`, "kes-b")}</>}
+          </div>
+          <PdrKesisimSvg gruplar={veri.gruplar} seriler={veri.seriler} notSol={veri.notSol} notSag={veri.notSag} />
+          {mod !== "sira" && !kA && !kB && <div style={{ fontSize: 11, color: MUTED, marginTop: 5 }}>En belirgin farkı gösteren iki konu kendiliğinden seçildi; istersen yukarıdan değiştir.</div>}
+        </div>}
+    </KgPanel>
+  );
+}
+// ===== KESİŞİM GRAFİKLERİ BİTİŞ =====
 function PdrNeIseYaradiPaneli({ mudahalePlan, records }) {
   const [acik, setAcik] = useState(false), [secili, setSecili] = useState(null);
   const gruplar = useMemo(() => acik ? pdrNeIseYaradi(mudahalePlan, records) : [], [acik, mudahalePlan, records]);
@@ -67224,6 +67390,7 @@ function pdrBaslangicSekmesi() {
             <KgOkulBaslar ogrenciler={ogrenciler} records={kademeRecords} aktifYil={aktifYil} kademe={kademe} zihinHaritasi={zihinHaritasi} />
             <ZhGuvenirlikRaporu zihinHaritasi={zihinHaritasi} denemeler={denemeler} ogrenciler={ogrenciler} sinavTuru={sinavTuru} />
             <PdrYerelNormPaneli testKayitlari={testKayitlari} setTestKayitlari={setTestKayitlari} pasPerformanslar={pasPerformanslar} setPasPerformanslar={setPasPerformanslar} bilproDegerlendirmeler={bilproDegerlendirmeler} setBilproDegerlendirmeler={setBilproDegerlendirmeler} zihinHaritasi={zihinHaritasi} setZihinHaritasi={setZihinHaritasi} />
+            <PdrKesisimGrafikleri records={kademeRecords} ogrenciler={ogrenciler} denemeler={denemeler} sinavTuru={sinavTuru} />
             <PdrNeIseYaradiPaneli mudahalePlan={mudahalePlan} records={records} />
             <AylikGorusmeGrafigi records={kademeRecords} yil={aktifYil} />
             {takipListesi.length > 0 && (

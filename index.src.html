@@ -52947,13 +52947,14 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                       </div>
                     ))}
                   </div>
+                  <PdrDenemeGidisatPaneli denemeler={denemeGirilen} dersler={dersler} />
                   {denemeGirilen.map(d => {
                     const c = d.toplam>=70?"#1A8C5B":d.toplam>=50?"#B45309":"#C0392B";
                     const bg = d.toplam>=70?"#E6F5EE":d.toplam>=50?"#FDF6E3":"#FDECEA";
                     return (
                       <div key={d.no} style={{ background:CARD, border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius: 12, padding:12, marginBottom:8 }}>
                         <div style={{ display:"flex", justifyContent:"space-between", marginBottom:8 }}>
-                          <span style={{ fontSize: 12.5, fontWeight: 600, color:TEXT }}>Deneme {d.no}</span>
+                          <span style={{ fontSize: 12.5, fontWeight: 600, color:TEXT }}>Deneme {d.no}<PdrDenemeFarkCipi fark={pdrDenemeGidisat(denemeGirilen, dersler).farklar[d.no]} /></span>
                           <span style={{ fontSize:20, fontWeight: 800, color:c }}>{d.toplam.toFixed(1)}</span>
                         </div>
                         <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:4 }}>
@@ -53561,6 +53562,85 @@ function subeKarsilastirmaHesapla(D, no, dersler) {
   });
   return { subeler, okulOrt: ort(l.map(x => x.net)), okulDers, oncekiNo, n: l.length };
 }
+// ===== ÖĞRENCİ DENEME GİDİŞATI (cihazda hesaplanır) =====
+// denemeler: [{ no, nets, toplam }] (deneme sırasıyla), dersler: [{ key, label, maks, color }]
+// Yön: denemeler boyunca toplam netin eğilim çizgisi (en küçük kareler) ilk→son kaç net değiştirdiğine göre;
+// 3 netten az değişim "durağan", ardışık iniş-çıkışlar büyükse "dalgalı".
+const PDR_DENEME_YON = {
+  yukseliyor: { ad: "Yükseliyor", ok: "↗", renk: "#1A8C5B", zemin: "#E6F5EE" },
+  dusuyor: { ad: "Düşüyor", ok: "↘", renk: "#C0392B", zemin: "#FDECEA" },
+  dalgali: { ad: "Dalgalı", ok: "↕", renk: "#B45309", zemin: "#FEF5E7" },
+  duragan: { ad: "Durağan", ok: "→", renk: "#475569", zemin: "#EEF2F6" },
+};
+function pdrNetYaz(v, isaret) { const t = (Math.round(v * 10) / 10).toFixed(1).replace(".", ","); return isaret && v > 0 ? "+" + t : t.replace("-", "−"); }
+function pdrDenemeGidisat(denemeler, dersler) {
+  const l = (denemeler || []).filter(d => d && typeof d.toplam === "number"), n = l.length;
+  const out = { n, yon: null, metin: "", farklar: {}, dersDegisim: [], uyari: "", ilk: l[0] || null, son: l[n - 1] || null };
+  l.forEach((d, i) => { if (i) out.farklar[d.no] = d.toplam - l[i - 1].toplam; });
+  if (n < 2) return out;
+  const t = l.map(d => d.toplam), xs = t.map((_, i) => i), xo = (n - 1) / 2, yo = t.reduce((a, b) => a + b, 0) / n;
+  const egim = xs.reduce((s, x, i) => s + (x - xo) * (t[i] - yo), 0) / Math.max(1e-9, xs.reduce((s, x) => s + (x - xo) ** 2, 0));
+  const egilim = egim * (n - 1), adimlar = t.slice(1).map((v, i) => v - t[i]);
+  const yonDegisim = adimlar.slice(1).filter((a, i) => Math.sign(a) && Math.sign(adimlar[i]) && Math.sign(a) !== Math.sign(adimlar[i])).length;
+  const ortAdim = adimlar.reduce((s, a) => s + Math.abs(a), 0) / adimlar.length;
+  const fark = t[n - 1] - t[0];
+  // Her denemede yön değiştiriyor ve iniş-çıkışlar genel eğilimden büyükse dalgalı sayılır
+  const zikzak = n >= 3 && yonDegisim >= adimlar.length - 1 && ortAdim >= 5 && Math.abs(egilim) < ortAdim;
+  if (zikzak) out.yon = "dalgali"; else if (egilim >= 3) out.yon = "yukseliyor"; else if (egilim <= -3) out.yon = "dusuyor";
+  else if (n >= 3 && yonDegisim >= 1 && ortAdim >= 5) out.yon = "dalgali"; else out.yon = "duragan";
+  out.metin = `${pdrNetYaz(t[0])} → ${pdrNetYaz(t[n - 1])} net (${pdrNetYaz(fark, true)}), ${n} deneme`;
+  // Ders ders: ilk ve son deneme
+  out.dersDegisim = (dersler || []).map(ds => {
+    const a = parseFloat(l[0].nets?.[ds.key]) || 0, b = parseFloat(l[n - 1].nets?.[ds.key]) || 0;
+    return { key: ds.key, label: ds.label, color: ds.color, maks: ds.maks, ilk: a, son: b, fark: b - a, oranFark: ds.maks ? (b - a) / ds.maks : 0 };
+  }).sort((x, y) => y.fark - x.fark);
+  // Uyarı: son iki denemede üst üste düşüş
+  if (n >= 3 && adimlar[adimlar.length - 1] < -0.5 && adimlar[adimlar.length - 2] < -0.5)
+    out.uyari = `Son 2 denemede üst üste düşüş var (${pdrNetYaz(t[n - 3])} → ${pdrNetYaz(t[n - 2])} → ${pdrNetYaz(t[n - 1])}).`;
+  return out;
+}
+// ===== ÖĞRENCİ DENEME GİDİŞATI BİTİŞ =====
+function PdrDenemeGidisatPaneli({ denemeler, dersler }) {
+  const g = useMemo(() => pdrDenemeGidisat(denemeler, dersler), [denemeler, dersler]);
+  if (g.n < 2) return null;
+  const y = PDR_DENEME_YON[g.yon], l = denemeler, t = l.map(d => d.toplam);
+  const W = 340, H = 118, pl = 28, pr = 12, pt = 18, pb = 20;
+  const mx = Math.max(...t), mn = Math.min(...t), ust = Math.ceil((mx + 3) / 5) * 5, alt = Math.max(0, Math.floor((mn - 3) / 5) * 5);
+  const X = (i) => pl + (l.length === 1 ? 0 : i * (W - pl - pr) / (l.length - 1)), Y = (v) => pt + (ust - v) / Math.max(1, ust - alt) * (H - pt - pb);
+  return (
+    <div data-testid="deneme-gidisat" style={{ background: CARD, border: `1px solid ${BORDER}`, boxShadow: "0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius: 12, padding: 12, marginBottom: 12 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 12.5, fontWeight: 800, color: TEXT }}>📈 Deneme gidişatı</span>
+        <span data-deneme-yon={g.yon} style={{ background: y.zemin, color: y.renk, borderRadius: 20, padding: "3px 10px", fontSize: 12.5, fontWeight: 800 }}>{y.ok} {y.ad}</span>
+      </div>
+      <div style={{ fontSize: 12.5, color: TEXT, marginTop: 4 }}>{g.metin}</div>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block", marginTop: 6 }} aria-label="Denemelere göre toplam net">
+        {[alt, (alt + ust) / 2, ust].map(v => <g key={v}><line x1={pl} x2={W - pr} y1={Y(v)} y2={Y(v)} stroke="#E5E7EB" strokeDasharray="3 3" /><text x={pl - 4} y={Y(v) + 3} textAnchor="end" fontSize="9" fill={MUTED}>{Math.round(v)}</text></g>)}
+        <polyline points={l.map((d, i) => `${X(i)},${Y(d.toplam)}`).join(" ")} fill="none" stroke={y.renk} strokeWidth="2.2" strokeLinejoin="round" />
+        {l.map((d, i) => <g key={d.no}>
+          <circle cx={X(i)} cy={Y(d.toplam)} r={i === l.length - 1 ? 4.5 : 3.5} fill="#fff" stroke={y.renk} strokeWidth="2" />
+          <text x={X(i)} y={Y(d.toplam) - 7} textAnchor="middle" fontSize="9.5" fontWeight="700" fill={TEXT}>{pdrNetYaz(d.toplam)}</text>
+          <text x={X(i)} y={H - 6} textAnchor="middle" fontSize="9" fill={MUTED}>D{d.no}</text>
+        </g>)}
+      </svg>
+      {g.uyari && <div data-deneme-uyari style={{ marginTop: 6, background: "#FDECEA", color: "#8E2A20", borderRadius: 8, padding: "6px 9px", fontSize: 12.5, fontWeight: 600 }}>⚠ {g.uyari}</div>}
+      <div style={{ fontSize: 11, fontWeight: 800, color: MUTED, margin: "8px 0 4px" }}>DERS DERS (Deneme {g.ilk.no} → Deneme {g.son.no})</div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 3 }}>
+        {g.dersDegisim.map(d => { const r = d.fark >= 1 ? "#1A8C5B" : d.fark <= -1 ? "#C0392B" : MUTED;
+          return <div key={d.key} data-ders-degisim={d.key} style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5 }}>
+            <span style={{ color: d.color, fontWeight: 600 }}>{d.label}</span>
+            <span style={{ color: TEXT }}>{pdrNetYaz(d.ilk)} → {pdrNetYaz(d.son)} <b style={{ color: r }}>{d.fark >= 1 ? "↑" : d.fark <= -1 ? "↓" : "="}{Math.abs(d.fark) >= 0.05 ? " " + pdrNetYaz(d.fark, true) : ""}</b></span>
+          </div>; })}
+      </div>
+    </div>
+  );
+}
+function PdrDenemeFarkCipi({ fark }) {
+  if (fark == null) return null;
+  const r = fark >= 1 ? "#1A8C5B" : fark <= -1 ? "#C0392B" : MUTED;
+  return <span data-deneme-fark style={{ fontSize: 11, fontWeight: 800, color: r, marginLeft: 6 }}>{fark >= 1 ? "↑" : fark <= -1 ? "↓" : "="} {pdrNetYaz(fark, true)}</span>;
+}
+
 function DenemeKarsilastirmaPaneli({ denemeler, kayitliListesi, dersler }) {
   const D = denemeKarsilastirmaVerisi(denemeler, kayitliListesi, dersler);
   const nolar = Object.keys(D).map(Number).sort((a, b) => a - b);

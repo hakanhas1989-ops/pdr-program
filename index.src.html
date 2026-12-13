@@ -16617,6 +16617,18 @@ function ksEgim(dizi) {
 }
 
 // ── 1) Deneme analizi ────────────────────────────────────────────────────────
+// Asistan için doğru/yanlış/boş özeti (MEBİ PDF/Excel'den gelen _dyb). l: [{ no, nets }] eskiden yeniye
+function pdrDybAsistanMetni(l, dersler, son = 3) {
+  const v = (l || []).filter(d => d && d.nets && d.nets._dyb).slice(-son);
+  if (!v.length) return "";
+  const n = (x) => (Math.round(x * 100) / 100).toString().replace(".", ",");
+  const ad = (d) => d.label || d.ad || d.key;
+  const satir = v.map(d => { const z = d.nets._dyb, Y = Object.values(z).reduce((t, x) => t + (x.y || 0), 0), B = Object.values(z).reduce((t, x) => t + (x.b || 0), 0);
+    return `D${d.no}: ` + (dersler || []).filter(k => z[k.key]).map(k => `${ad(k)} ${z[k.key].d}/${z[k.key].y}/${z[k.key].b}`).join(", ") + ` (yanlışların götürdüğü ${n(Y / 3)} net, ${B} boş)`; });
+  const top = {}; v.forEach(d => Object.entries(d.nets._dyb).forEach(([k, x]) => { const t = top[k] = top[k] || { d: 0, y: 0, b: 0 }; t.d += x.d || 0; t.y += x.y || 0; t.b += x.b || 0; }));
+  const tani = (dersler || []).filter(k => top[k.key]).map(k => { const t = typeof lgsDybTani === "function" ? lgsDybTani(k.key, top[k.key]) : null; return t && t.kod !== "iyi" ? `${ad(k)}: ${t.ad.toLocaleLowerCase("tr")}` : null; }).filter(Boolean);
+  return `DOĞRU/YANLIŞ/BOŞ (son ${v.length} deneme; ders D/Y/B): ${satir.join(" | ")}.${tani.length ? ` Örüntü: ${tani.join("; ")}.` : ""}`;
+}
 function pdrKapaliDenemeAnalizi({ gorusmeler = [], girilen = [], dersListesi = [], sinavTuru = "lgs", kademe = "" }) {
   const sinavAdi = sinavTuru === "lgs" ? "LGS" : (sinavTuru || "").toUpperCase() || "Sınav";
   const toplamSoru = dersListesi.reduce((s, d) => s + (d.maks || 0), 0) || 90;
@@ -16680,6 +16692,14 @@ function pdrKapaliDenemeAnalizi({ gorusmeler = [], girilen = [], dersListesi = [
     dba += `${zayifEn.label} için: ${KS_DERS_STRATEJI[zayifEn.key] || "eksik konuları belirleyip konu tekrarı ve düzenli soru çözümü yap"}.`;
     s.push("DERS BAZLI ANALİZ: " + dba);
   }
+
+  // DOĞRU / YANLIŞ / BOŞ (MEBİ dosyalarından gelen ayrıntı varsa)
+  { const dm = pdrDybAsistanMetni(sirali, dersListesi);
+    if (dm) { const v = sirali.filter(d => d.nets && d.nets._dyb), z = v[v.length - 1].nets._dyb, Y = Object.values(z).reduce((t, x) => t + (x.y || 0), 0), B = Object.values(z).reduce((t, x) => t + (x.b || 0), 0);
+      let yr = dm.replace(/^DOĞRU\/YANLIŞ\/BOŞ /, "") + " ";
+      yr += Y / 3 >= 2 ? `Son denemede yanlışlar ${(Math.round(Y / 3 * 100) / 100).toString().replace(".", ",")} net götürdü: yanlış ağırlıklı derslerde konu yanlış öğrenilmiş ya da dikkat hatası olabilir; hata defteri ve soru kökünü işaretleme önerilir. Hiçbir şıkkı eleyemediği soruyu boş bırakması, en az bir şıkkı eleyebiliyorsa işaretlemesi kârlıdır. ` : "";
+      yr += B >= 6 ? `Son denemede ${B} boş var: boş ağırlıklı derslerde konu eksiği ya da süre yetmemesi olabilir; boşlar süre tutmadan çözdürülerek ayrılır (çözebildikleri süre, çözemedikleri konu sorunu). ` : "";
+      s.push("DOĞRU-YANLIŞ-BOŞ ANALİZİ: " + yr.trim()); } }
 
   // PSİKOLOJİK BAĞLAM
   let pb;
@@ -19481,6 +19501,7 @@ function ksAsistanOgrenciDosyasi(ctx, o) {
     const son = buYil[buYil.length - 1];
     const zayif = dersler.map(d => ({ ad: d.label || d.ad || d.key, v: parseFloat(son.nets[d.key]) })).filter(x => !isNaN(x.v)).sort((a, c) => a.v - c.v).slice(0, 2);
     ak.push(`Bu yıl ${buYil.length} deneme, toplam netler: ${buYil.map(x => "D" + x.n + "=" + x.top.toFixed(1)).join(", ")}${zayif.length ? `; son denemede en düşük: ${zayif.map(z => z.ad + " " + z.v).join(", ")}` : ""}`);
+    const dybM = pdrDybAsistanMetni(buYil.map(x => ({ no: x.n, nets: x.nets })), dersler); if (dybM) ak.push(dybM);
   }
   const gecmis = ogrDen["7sinif"];
   if (gecmis && (gecmis.ortalama || gecmis.denemeler)) {
@@ -21059,6 +21080,7 @@ Sonuçlar sana <sonuc ad="..."> blokları olarak gelir. Sonra ya yeni araç ça�
 - Ders kitabı, "kitapta hangi sayfa", "hangi kavram hiç çıkmadı / en çok çıktı", ünite kavramları sorulduğunda ders_kitabi kullan; sayfa numarası ve soru sayısını araç sonucundan aynen ver.
 - Lise taban puanı, yüzdelik dilim, "kaç netle hangi okul", tercih listesi sorulduğunda lise_taban_puanlari kullan (Beylikdüzü, Esenyurt, Başakşehir, Büyükçekmece, Avcılar ayrıntılı). Öğrenci adı geçiyorsa önce deneme_analizi ile ortalama netini al. Araçta olmayan okulun puanını uydurma; değerlerin 2026 tabanı olduğunu ve her yıl değiştiğini söyle.
 - Öğrenciyi değerlendirirken (risk, müdahale, seans hazırlığı, çalışma programı, veli yazısı) öğrenci özeti/dosyasındaki KAYNAŞTIRMA / TANI, SINIF, AİLE VE EV (kardeş sayısı, evde kimlerle yaşadığı) ve SOSYOMETRİ satırlarını dikkate al: tanı varsa önerileri ona göre uyarla (BEP, sınav/ödev uyarlaması, RAM süreci), hiç seçilmeyen öğrencide akran ilişkisini ele al. Tanıyı etiket gibi kullanma, tanı koyma; kayıtta tanı yoksa tanı varmış gibi konuşma.
+- Deneme verisinde DOĞRU/YANLIŞ/BOŞ (D/Y/B) ayrıntısı varsa (MEBİ dosyasından yüklenen denemeler; ogrenci_dosyasi ve deneme_analizi bunu verir) akademik yorumda mutlaka kullan, yalnız nete bakma: net = doğru − yanlış/3; yanlış ağırlıklı ders → konu yanlış öğrenilmiş ya da dikkat hatası (hata defteri, soru kökünü işaretleme); boş ağırlıklı ders → konu eksiği ya da süre yetmiyor (boşları süre tutmadan çözdürerek ayır); yanlışların götürdüğü neti söyle; hiçbir şıkkı eleyemediği soruyu boş bırakmak, en az bir şıkkı eleyebildiğinde işaretlemek kârlıdır. D/Y/B yoksa uydurma, yalnız netle konuş.
 - Veri girişi: deneme netleri → deneme_kaydet; Profil 1 boyut puanları → profil_puanla; kariyer hedefi, ilgi, aile notu, d2 → profil2_guncelle; devamsızlık → devamsizlik_kaydet; yeni öğrenci → ogrenci_ekle (önce ogrenci_ara); konu tamamlama yüzdesi → konu_guncelle; risk kapatma → risk_kapat; plan durumu → mudahale_durum; hatırlatmayı bitirme → hatirlatma_tamamla. Hepsi onay ister; danışmanın söylediği değerleri aynen ver, tahmin etme.
 - Danışman öğrencinin yazılı sınav puanını ya da yıl sonu not ortalamasını söylerse not_kaydet kullan (birden çok dersi tek çağrıda ver). Sayıları aynen yaz; hangi yazılı olduğu belli değilse yazili alanını boş bırak, program boş olana yazar.
 - BİLGİ KAYNAĞINI AYIR: Görüşme notlarında her bilginin KİMDEN geldiğini (öğrenci, anne/baba/veli, hangi dersin öğretmeni, danışmanın kendi gözlemi) ayırt et. Türkçede öznesi düşmüş cümlenin ("…dile getirmiştir", "…belirtti") öznesi, aksi söylenmedikçe bir önceki cümlede konuşan kişidir. Değerlendirmede önemli bulguları kaynağıyla yaz ("Anneye göre öğrendiklerini çabuk unutuyor", "Matematik öğretmeni: çarpım tablosu ve dört işlemde eksik") ve kaynaklar arasındaki farkları/uyuşmazlıkları belirt (ör. veli "sözelde iyi" derken öğretmen görüşü). Kaynak gerçekten belirsizse tahmin etme, danışmana sor.

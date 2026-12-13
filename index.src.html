@@ -53265,10 +53265,12 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                                 <div style={{ height:3, background:BORDER, borderRadius: 8, marginTop:2 }}>
                                   <div style={{ width:`${(val/ld.maks)*100}%`, height:"100%", background:ld.color, borderRadius: 8 }} />
                                 </div>
+                                {d.nets?._dyb?.[ld.key] && <div data-testid="dyb-hucre" style={{ fontSize: 10.5, color: MUTED, marginTop: 2, whiteSpace: "nowrap" }}><b style={{ color:"#1A8C5B" }}>D {d.nets._dyb[ld.key].d}</b> · <b style={{ color:"#C0392B" }}>Y {d.nets._dyb[ld.key].y}</b> · B {d.nets._dyb[ld.key].b}</div>}
                               </div>
                             );
                           })}
                         </div>
+                        {(() => { const yr = pdrDybYorum(d.nets?._dyb, dersler); return yr && <div data-testid="dyb-yorum" style={{ marginTop: 6, fontSize: 11.5, lineHeight: 1.45 }}>{yr.out.map((x, i) => <div key={i} style={{ background: x.tur === "y" ? "#FDECEA" : x.tur === "b" ? "#FDF6E3" : "#E6F5EE", borderRadius: 8, padding: "4px 8px", marginTop: i ? 4 : 0, color: TEXT }}>{x.tur === "y" ? "❌ " : x.tur === "b" ? "⏳ " : "✅ "}{x.metin}</div>)}</div>; })()}
                       </div>
                     );
                   })}
@@ -53931,6 +53933,20 @@ function PdrDenemeGidisatPaneli({ denemeler, dersler }) {
     </div>
   );
 }
+// Deneme kartı için doğru/yanlış/boş yorumu (MEBİ PDF/Excel'den gelen _dyb ile)
+function pdrDybYorum(dyb, dersler) {
+  if (!dyb) return null;
+  const l = (dersler || []).map(d => ({ d, z: dyb[d.key] })).filter(x => x.z);
+  if (!l.length) return null;
+  const Y = l.reduce((t, x) => t + (x.z.y || 0), 0), B = l.reduce((t, x) => t + (x.z.b || 0), 0);
+  const enY = l.slice().sort((a, b) => b.z.y - a.z.y)[0], enB = l.slice().sort((a, b) => b.z.b - a.z.b)[0];
+  const n = (x) => (Math.round(x * 100) / 100).toString().replace(".", ",");
+  const out = [];
+  if (Y / 3 >= 2) out.push({ tur: "y", metin: `Yanlışlar ${n(Y / 3)} net götürdü (${Y} yanlış; en çok ${enY.d.label}: ${enY.z.y}). Hiçbir şıkkı eleyemediği soruyu boş bıraksın; en az bir şıkkı eleyebiliyorsa işaretlemek kârlı.` });
+  if (B >= 6) out.push({ tur: "b", metin: `${B} boş var (en çok ${enB.d.label}: ${enB.z.b}). Süre mi yetmiyor, konu mu eksik? Boşları süre tutmadan çözdür: çözebildikleri süre sorunu, çözemedikleri konu eksiği.` });
+  if (!out.length) out.push({ tur: "iyi", metin: `Yanlış (${Y}) ve boş (${B}) az; kayıp düşük. Bu dengeyi koru.` });
+  return { Y, B, out };
+}
 function PdrDenemeFarkCipi({ fark }) {
   if (fark == null) return null;
   const r = fark >= 1 ? "#1A8C5B" : fark <= -1 ? "#C0392B" : MUTED;
@@ -54113,19 +54129,35 @@ async function pdrMebiPdfOku(file) {
       const re = /\S+/g; let m;
       while ((m = re.exec(str))) ogeler.push({ s: m[0], x: x0 + w * (m.index / Math.max(1, str.length)), y, h });
     });
-    const basOgeler = tc.items.filter(it => String(it.str || "").trim()).map(it => ({ s: String(it.str).trim(), x: it.transform[4] }));
-    if (!dersSira) {
-      const bul = PDR_MEBI_DERS.map(d => { const o = basOgeler.filter(o => d.ara.test(pdrExcelNorm(o.s))); return o.length ? Math.min(...o.map(x => x.x)) : null; });
-      if (bul.every(x => x !== null)) dersSira = PDR_MEBI_DERS.map((d, i) => ({ d, x: bul[i] })).sort((a, b) => a.x - b.x).map(z => z.d);
-    }
     // 1) aynı yükseklikteki öğeleri satırlara topla
     ogeler.sort((a, b) => b.y - a.y || a.x - b.x);
     const hatlar = []; let grup = [];
     const bitir = () => { if (grup.length) hatlar.push(grup); grup = []; };
     ogeler.forEach(o => { if (grup.length && Math.abs(grup[0].y - o.y) > Math.max(1.5, grup[0].h * 0.4)) bitir(); grup.push(o); });
     bitir();
-    // 2) en az 26 sayı içeren hatlar = veri satırları
-    const veri = hatlar.filter(h => h.filter(o => pdrMebiSayi(o.s) !== null).length >= 26).map(h => ({ y: h[0].y, ogeler: [...h] }));
+    // 2) aday veri satırları (en az 9 sayı: tek bölüm 2 ders × 4 + okul no); başlık = ilk aday satırın üstü
+    const sayiAdet = (h) => h.filter(o => pdrMebiSayi(o.s) !== null).length;
+    const aday = hatlar.filter(h => sayiAdet(h) >= 9);
+    if (!aday.length) continue;
+    if (!dersSira) {
+      const ustY = Math.max(...aday.map(h => h[0].y));
+      const basOgeler = tc.items.filter(it => String(it.str || "").trim() && it.transform[5] > ustY + 0.5).map(it => ({ s: pdrExcelNorm(String(it.str).trim()), x: it.transform[4] }));
+      const bul = PDR_MEBI_DERS.map(d => { const o = basOgeler.filter(o => d.ara.test(o.s) && !(d.key === "turkce" && /ATATURK/.test(o.s))); return o.length ? Math.min(...o.map(x => x.x)) : null; });
+      let sira = PDR_MEBI_DERS.map((d, i) => ({ d, x: bul[i] })).filter(z => z.x !== null).sort((a, b) => a.x - b.x).map(z => z.d);
+      const k = sira.map(d => d.key).sort().join(","), gecerli = ["din,fen,ingilizce,mat,sosyal,turkce", "din,ingilizce,sosyal,turkce", "fen,mat"];
+      // Başlık bölgesinden geçerli bir set çıkmazsa eski yöntem: sayfadaki bütün öğelerde 6 dersin hepsi
+      if (!gecerli.includes(k)) {
+        const tum = tc.items.filter(it => String(it.str || "").trim()).map(it => ({ s: pdrExcelNorm(String(it.str).trim()), x: it.transform[4] }));
+        const b6 = PDR_MEBI_DERS.map(d => { const o = tum.filter(o => d.ara.test(o.s)); return o.length ? Math.min(...o.map(x => x.x)) : null; });
+        sira = b6.every(x => x !== null) ? PDR_MEBI_DERS.map((d, i) => ({ d, x: b6[i] })).sort((a, b) => a.x - b.x).map(z => z.d) : [];
+      }
+      if (sira.length) dersSira = sira;
+    }
+    // Başlık okunamazsa bölümü dosya adından anla (MEBİ: "… - Sözel Bölüm", "… - Sayısal Bölüm")
+    const adN = pdrExcelNorm(file.name || "");
+    const tahmin = dersSira || (/SOZEL/.test(adN) ? PDR_MEBI_DERS.filter(d => ["turkce", "sosyal", "din", "ingilizce"].includes(d.key)) : /SAYISAL/.test(adN) ? PDR_MEBI_DERS.filter(d => ["mat", "fen"].includes(d.key)) : PDR_MEBI_DERS);
+    const enAz = tahmin.length * 4 + 1;
+    const veri = aday.filter(h => sayiAdet(h) >= enAz).map(h => ({ y: h[0].y, ogeler: [...h] }));
     if (!veri.length) continue;
     const araliklar = veri.slice(1).map((v, i) => Math.abs(veri[i].y - v.y)).sort((a, b) => a - b);
     const tipik = araliklar.length ? araliklar[Math.floor(araliklar.length / 2)] : veri[0].ogeler[0].h * 3;
@@ -54136,7 +54168,8 @@ async function pdrMebiPdfOku(file) {
     }));
     veri.forEach(v => satirlar.push(v.ogeler));
   }
-  const sira = dersSira || PDR_MEBI_DERS;
+  const adN = pdrExcelNorm(file.name || "");
+  const sira = dersSira || (/SOZEL/.test(adN) ? PDR_MEBI_DERS.filter(d => ["turkce", "sosyal", "din", "ingilizce"].includes(d.key)) : /SAYISAL/.test(adN) ? PDR_MEBI_DERS.filter(d => ["mat", "fen"].includes(d.key)) : PDR_MEBI_DERS);
   const sonuc = [], atlanan = [];
   satirlar.forEach(r => {
     const sayilar = r.filter(o => pdrMebiSayi(o.s) !== null).sort((a, b) => a.x - b.x).map(o => pdrMebiSayi(o.s));
@@ -54150,11 +54183,17 @@ async function pdrMebiPdfOku(file) {
     const uzunRe = /(\d{1,2})\s*\.?\s*s[ıi]n[ıi]f\p{L}*\s*[\/-]?\s*(\p{L})\s*şube\p{L}*/iu;
     let sinifUzun = "";
     hm = hm.map(t => { const m = uzunRe.exec(t); if (!m) return t; if (!sinifUzun) sinifUzun = m[1] + "-" + m[2].toLocaleUpperCase("tr"); return t.replace(m[0], " ").replace(/^[\s/\-|:]+|[\s/\-|:]+$/g, "").trim(); }).filter(t => t);
-    const sinif = sinifUzun || (hm.find(t => sinifRe.test(t)) || "").replace(/\s*şube(si)?/i, "").replace(/\s+/g, "");
+    // "A Şubesi" ayrı hücredeyse ve sınıf yalnız sayı olarak geldiyse: ilk sayı sınıf düzeyi olabilir
+    let sinif = sinifUzun || (hm.find(t => sinifRe.test(t)) || "").replace(/\s*şube(si)?/i, "").replace(/\s+/g, "");
+    const subeHucre = hm.find(t => /^\p{L}\s*şube(si)?$/iu.test(t));
+    hm = hm.filter(t => t !== subeHucre);
     // Ad: harf içeren (sınıf olmayan) hücreler soldan sağa birleşir ("CAN" + "ÖZTÜRK")
     const ad = hm.filter(t => !sinifRe.test(t) && /\p{L}{2,}/u.test(t)).join(" ").replace(/\s*\/\s*/g, " ").replace(/\s+/g, " ").trim();
-    if (sayilar.length < 26) { atlanan.push(ad || "(adsız satır)"); return; }
-    const son = sayilar.slice(-24), bas = sayilar.slice(0, sayilar.length - 24);
+    const dersSayi = sira.length * 4;
+    if (sayilar.length < dersSayi + 1 || !ad) { atlanan.push(ad || "(adsız satır)"); return; }
+    const son = sayilar.slice(-dersSayi);
+    let bas = sayilar.slice(0, sayilar.length - dersSayi);
+    if (!sinif && subeHucre && bas.length && Number.isInteger(bas[0]) && bas[0] >= 5 && bas[0] <= 12) { sinif = bas[0] + "-" + subeHucre.replace(/\s*şube(si)?/i, "").trim().toLocaleUpperCase("tr"); bas = bas.slice(1); }
     // [Sıra…] Okul No, Ham Puan, Yerleştirme: ilk "tamsayı + iki puan (100-500)" üçlüsü
     const puanMi = v => v >= 100 && v <= 500;
     let no = "", puan = null;
@@ -54163,16 +54202,66 @@ async function pdrMebiPdfOku(file) {
       const p1 = bas[k + 1] ?? -1, p2 = bas[k + 2] ?? -1;
       if (Number.isInteger(bas[k]) && puanMi(p1) && puanMi(p2) && !Number.isInteger(p1) && Math.abs(p1 - p2) < 60) { no = String(bas[k]); puan = p1; break; }
     }
-    if (puan === null) { const k = bas.findIndex(puanMi); if (k >= 0) { puan = bas[k]; if (k > 0 && Number.isInteger(bas[k - 1])) no = String(bas[k - 1]); } }
+    if (puan === null) { const k = bas.findIndex(v => puanMi(v) && !Number.isInteger(v)); if (k >= 0) { puan = bas[k]; if (k > 0 && Number.isInteger(bas[k - 1])) no = String(bas[k - 1]); } }
+    // Sözel bölümde puan yok: okul no, ders sayılarından hemen önceki tamsayıdır
+    if (!no) { const t = bas.filter(Number.isInteger); if (t.length) no = String(t[t.length - 1]); }
     const nets = {}, dyb = {}; let supheli = false;
     sira.forEach((d, i) => {
       const [D, Y, B, Net] = son.slice(i * 4, i * 4 + 4);
       nets[d.key] = String(+Net.toFixed(2)); dyb[d.key] = { d: D, y: Y, b: B };
       if (Math.abs(D + Y + B - d.maks) > 0.01 || Math.abs((D - Y / 3) - Net) > 0.05) supheli = true;
     });
-    sonuc.push({ ad, sinif, no, puan, nets, dyb, supheli, toplam: +PDR_MEBI_DERS.reduce((t, d) => t + (parseFloat(nets[d.key]) || 0), 0).toFixed(2) });
+    sonuc.push({ ad, sinif, no, puan, nets, dyb, supheli, toplam: +Object.values(nets).reduce((t, v) => t + (parseFloat(v) || 0), 0).toFixed(2) });
   });
-  return { satirlar: sonuc, atlanan, sayfa: pdf.numPages, dersSiraBaslikta: !!dersSira };
+  return { satirlar: sonuc, atlanan, sayfa: pdf.numPages, dersSiraBaslikta: !!dersSira, dersler: sira.map(d => d.key) };
+}
+// MEBİ "Okul Raporu" Excel'i (sözel ya da sayısal bölüm ayrı, ya da tek dosya): başlık satırını bulur,
+// her ders için D / Y / B / Net sütunlarını okur. Ders sütunu yoksa null döner (yalnız toplam net biçimi).
+const PDR_MEBI_EXCEL_DERS = [["sosyal", /INKILA/], ["din", /DIN KULT|^DIN\b/], ["ingilizce", /YABANCI|INGILIZ/], ["mat", /MATEMAT/], ["fen", /FEN BIL|^FEN\b/], ["turkce", /TURKCE/]];
+function pdrMebiExcelOku(rows) {
+  const h = (rows || []).slice(0, 8).findIndex(r => (r || []).some(c => /AD SOYAD|ADI SOYADI/.test(pdrExcelNorm(c))));
+  if (h < 0) return null;
+  const bas = rows[h].map(pdrExcelNorm), sut = {};
+  bas.forEach((t, j) => {
+    const d = PDR_MEBI_EXCEL_DERS.find(([, re]) => re.test(t)); if (!d) return;
+    const m = / (D|Y|B|N|NET|DOGRU|YANLIS|BOS)$/.exec(t); if (!m) return;
+    const tur = { D: "d", DOGRU: "d", Y: "y", YANLIS: "y", B: "b", BOS: "b", N: "net", NET: "net" }[m[1]];
+    (sut[d[0]] = sut[d[0]] || {})[tur] = j;
+  });
+  const dersler = PDR_MEBI_DERS.filter(d => sut[d.key] && (sut[d.key].net != null || (sut[d.key].d != null && sut[d.key].y != null)));
+  if (!dersler.length) return null;
+  const bul = (re) => bas.findIndex(t => re.test(t));
+  const cAd = bul(/AD SOYAD|ADI SOYADI/), cSinif = bul(/^SINIF/), cSube = bul(/^SUBE/), cNo = bul(/OKUL NO|NUMARA|^NO$/), cPuan = bul(/HAM PUAN|^PUAN$/);
+  const sayi = (v) => { if (typeof v === "number") return v; const s = String(v ?? "").trim(); return s === "" ? null : pdrMebiSayi(s); };
+  const satirlar = [], atlanan = [];
+  rows.slice(h + 1).forEach(r => {
+    const ad = String(r[cAd] ?? "").replace(/\s+/g, " ").trim(); if (!ad || !/\p{L}{2,}/u.test(ad)) return;
+    const s1 = String(cSinif >= 0 ? r[cSinif] ?? "" : "").trim(), s2 = String(cSube >= 0 ? r[cSube] ?? "" : "").replace(/\s*şube(si)?/i, "").trim();
+    const sinif = /\p{L}/u.test(s1) ? s1.replace(/\s*şube(si)?/i, "").replace(/\s+/g, "") : (s1 && s2 ? `${s1.replace(/\D/g, "")}-${s2.toLocaleUpperCase("tr")}` : s1);
+    const nets = {}, dyb = {}; let supheli = false, bos = true;
+    dersler.forEach(d => {
+      const c = sut[d.key], D = c.d != null ? sayi(r[c.d]) : null, Y = c.y != null ? sayi(r[c.y]) : null, B = c.b != null ? sayi(r[c.b]) : null;
+      let N = c.net != null ? sayi(r[c.net]) : null;
+      if (N == null && D != null && Y != null) N = D - Y / 3;
+      if (N == null) return; bos = false;
+      nets[d.key] = String(+N.toFixed(2));
+      if (D != null && Y != null) { const b = B != null ? B : d.maks - D - Y; dyb[d.key] = { d: D, y: Y, b };
+        if (Math.abs(D + Y + b - d.maks) > 0.01 || Math.abs((D - Y / 3) - N) > 0.05) supheli = true; }
+    });
+    if (bos) { atlanan.push(ad); return; }
+    const p = cPuan >= 0 ? sayi(r[cPuan]) : null;
+    satirlar.push({ ad, sinif, no: cNo >= 0 ? String(r[cNo] ?? "").trim() : "", puan: p != null && p > 0 ? p : null, nets, dyb, supheli, toplam: +Object.values(nets).reduce((t, v) => t + (parseFloat(v) || 0), 0).toFixed(2) });
+  });
+  return { satirlar, atlanan, sayfa: null, dersSiraBaslikta: true, dersler: dersler.map(d => d.key) };
+}
+const PDR_MEBI_BOLUM_AD = { turkce: "Türkçe", sosyal: "İnkılap", din: "Din", ingilizce: "İngilizce", mat: "Matematik", fen: "Fen" };
+function pdrMebiBolum(dersler) {
+  const l = dersler || [];
+  if (l.length >= 6) return "Tam deneme (6 ders)";
+  const ad = l.map(k => PDR_MEBI_BOLUM_AD[k]).join(", ");
+  if (l.every(k => ["turkce", "sosyal", "din", "ingilizce"].includes(k))) return `Sözel bölüm (${ad})`;
+  if (l.every(k => ["mat", "fen"].includes(k))) return `Sayısal bölüm (${ad})`;
+  return ad;
 }
 // Okunan satırı kayıtlı öğrenciyle eşleştir: önce ad/sınıf/numara, sonra 8. sınıflarda tek numara
 function pdrMebiEslestir(r, ogrenciler) {
@@ -54203,10 +54292,14 @@ function DenemeGuncelYilTopluYukle({ ogrenciler, denemeler, setDenemeler, onKapa
     try {
       const r = await pdrMebiPdfOku(file);
       if (!r.satirlar.length) { setPdfDurum("⚠️ PDF'te deneme tablosu bulunamadı. Taranmış (fotoğraf) PDF olabilir ya da biçim farklı."); return; }
-      const satir = r.satirlar.map(x => { const o = pdrMebiEslestir(x, ogrenciler); const eski = o ? (pdrSozlukOku(denemeler, o.studentName, o.className, o.numara) || {})[denemeNo] : null; return { ...x, o, eskiVar: !!(eski && Object.keys(eski).some(k => k !== "girisTarihi")) }; });
-      setPdfOnizleme({ dosya: file.name, satir, atlanan: r.atlanan, sayfa: r.sayfa, baslik: r.dersSiraBaslikta });
+      onizlemeKur(r, file.name, "MEBİ PDF");
       setPdfDurum("");
     } catch (e) { setPdfDurum("⚠️ PDF okunamadı: " + (e && e.message ? e.message : e)); }
+  }
+  function onizlemeKur(r, dosya, tur) {
+    const satir = r.satirlar.map(x => ({ ...x, o: pdrMebiEslestir(x, ogrenciler) }));
+    const m = /deneme\s*s[ıi]nav[ıi]\s*(\d{1,2})|deneme\s*-?\s*(\d{1,2})/i.exec(dosya || ""), dosyaNo = m ? +(m[1] || m[2]) : null;
+    setPdfOnizleme({ dosya, satir, atlanan: r.atlanan, sayfa: r.sayfa, baslik: r.dersSiraBaslikta, dersler: r.dersler || ["turkce", "mat", "fen", "sosyal", "din", "ingilizce"], tur, dosyaNo });
   }
   async function pdfKaydet() {
     if (!pdfOnizleme) return;
@@ -54214,7 +54307,11 @@ function DenemeGuncelYilTopluYukle({ ogrenciler, denemeler, setDenemeler, onKapa
     pdfOnizleme.satir.filter(x => x.o).forEach(x => {
       const o = x.o, key = pdrOgrAnahtar(o.studentName, o.className, o.numara);
       const mevcut = pdrSozlukOku(yeni, o.studentName, o.className, o.numara) || {};
-      yeni[key] = { ...mevcut, [denemeNo]: { ...x.nets, girisTarihi: today(), _kaynak: "MEBİ PDF", ...(x.puan != null ? { _puan: x.puan } : {}), _dyb: x.dyb } };
+      // Sözel ve sayısal ayrı dosyalarda gelir: yalnız bu dosyadaki dersler yazılır, öbür bölüm korunur
+      const tam = (pdfOnizleme.dersler || []).length >= 6, eski = tam ? {} : { ...(mevcut[denemeNo] || {}) };
+      delete eski._topluNet;
+      const puan = x.puan != null ? x.puan : eski._puan;
+      yeni[key] = { ...mevcut, [denemeNo]: { ...eski, ...x.nets, girisTarihi: today(), _kaynak: pdfOnizleme.tur || "MEBİ PDF", ...(puan != null ? { _puan: puan } : {}), _dyb: { ...(eski._dyb || {}), ...x.dyb } } };
       islenen++;
     });
     setDenemeler(yeni); await saveDenemeler(yeni);
@@ -54235,6 +54332,8 @@ function DenemeGuncelYilTopluYukle({ ogrenciler, denemeler, setDenemeler, onKapa
         const ws = wb.Sheets[wb.SheetNames[0]];
         const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
         if (rows.length < 2) throw new Error("Dosyada veri satırı bulunamadı.");
+        const mx = pdrMebiExcelOku(rows);
+        if (mx && mx.satirlar.length) { setPdfOnizleme(null); onizlemeKur(mx, file.name, "MEBİ Excel"); setYukleniyor(false); return; }
 
         function trNormalize(s) {
           return String(s || "").toUpperCase()
@@ -54314,14 +54413,16 @@ function DenemeGuncelYilTopluYukle({ ogrenciler, denemeler, setDenemeler, onKapa
         <input data-asistan="excel-dosya-deneme" type="file" accept=".xlsx,.xls,.csv" onChange={handleDosya} style={{ display:"none" }} disabled={yukleniyor} />
       </label>
       <label data-testid="mebi-pdf-sec" style={{ display:"block", width:"100%", padding:12, marginTop:8, background:"#fff", border:"2px dashed #7C3AED", borderRadius:12, textAlign:"center", color:"#7C3AED", fontWeight:800, cursor:"pointer", boxSizing:"border-box" }}>
-        {pdfDurum.startsWith("⏳") ? "⏳ PDF okunuyor…" : "📄 MEBİ sonuç PDF'i seç (ders ders net)"}
+        {pdfDurum.startsWith("⏳") ? "⏳ PDF okunuyor…" : "📄 MEBİ sonuç PDF'i seç (ders ders; sözel ve sayısal ayrı da olur)"}
         <input data-testid="mebi-pdf-dosya" type="file" accept="application/pdf,.pdf" onChange={e => { pdfSec(e.target.files && e.target.files[0]); e.target.value = ""; }} style={{ display:"none" }} />
       </label>
-      <div style={{ fontSize: 11, color:MUTED, marginTop:4 }}>PDF bu cihazda okunur; öğrenci adları hiçbir yere gönderilmez. Kaydetmeden önce önizleme gösterilir.</div>
+      <div style={{ fontSize: 11, color:MUTED, marginTop:4 }}>MEBİ'nin Excel'i de PDF'i de ders ders (doğru, yanlış, boş) okunur; sözel ve sayısal ayrı dosyaysa ikisini sırayla yükle. Dosya bu cihazda okunur; öğrenci adları hiçbir yere gönderilmez. Kaydetmeden önce önizleme gösterilir.</div>
       {pdfDurum && !pdfDurum.startsWith("⏳") && <div data-testid="mebi-pdf-durum" style={{ marginTop:8, fontSize: 12.5, fontWeight: 600, color:"#B45309" }}>{pdfDurum}</div>}
-      {pdfOnizleme && (() => { const es = pdfOnizleme.satir.filter(x => x.o), esm = pdfOnizleme.satir.filter(x => !x.o), sup = pdfOnizleme.satir.filter(x => x.supheli), ust = es.filter(x => { const e = (pdrSozlukOku(denemeler, x.o.studentName, x.o.className, x.o.numara) || {})[denemeNo]; return !!(e && Object.keys(e).some(k => k !== "girisTarihi")); }); return (
+      {pdfOnizleme && (() => { const es = pdfOnizleme.satir.filter(x => x.o), esm = pdfOnizleme.satir.filter(x => !x.o), sup = pdfOnizleme.satir.filter(x => x.supheli), ust = es.filter(x => { const e = (pdrSozlukOku(denemeler, x.o.studentName, x.o.className, x.o.numara) || {})[denemeNo]; return !!(e && Object.keys(x.nets).some(k => e[k] != null && e[k] !== "")); }), dl = pdfOnizleme.dersler || [], yarim = dl.length < 6, obur = yarim ? es.filter(x => { const e = (pdrSozlukOku(denemeler, x.o.studentName, x.o.className, x.o.numara) || {})[denemeNo]; return !!(e && ["turkce", "mat", "fen", "sosyal", "din", "ingilizce"].filter(k => !dl.includes(k)).some(k => e[k] != null && e[k] !== "")); }).length : 0; return (
         <div data-testid="mebi-pdf-onizleme" style={{ marginTop:10, background:"#F5F3FF", border:"1px solid #C4B5FD", borderRadius: 12, padding:10, fontSize: 12.5 }}>
-          <div style={{ fontWeight:800, color:"#5B21B6", marginBottom:4 }}>📄 {pdfOnizleme.dosya} · {pdfOnizleme.sayfa} sayfa · {pdfOnizleme.satir.length} öğrenci okundu</div>
+          <div style={{ fontWeight:800, color:"#5B21B6", marginBottom:4 }}>{pdfOnizleme.tur === "MEBİ Excel" ? "📗" : "📄"} {pdfOnizleme.dosya}{pdfOnizleme.sayfa ? ` · ${pdfOnizleme.sayfa} sayfa` : ""} · {pdfOnizleme.satir.length} öğrenci okundu</div>
+          <div data-testid="mebi-bolum" style={{ marginBottom:3 }}>📚 <b>{pdrMebiBolum(dl)}</b>{yarim ? <span style={{ color:"#5B21B6" }}> — öbür bölümü de yükleyince aynı denemede birleşir{obur ? ` (${obur} öğrencide öbür bölüm zaten yüklü)` : ""}.</span> : null}</div>
+          {pdfOnizleme.dosyaNo && pdfOnizleme.dosyaNo !== denemeNo && <div data-testid="mebi-no-uyari" style={{ color:"#B45309", marginBottom:3 }}>⚠️ Dosya adında "Deneme {pdfOnizleme.dosyaNo}" yazıyor, sen Deneme {denemeNo} seçtin. <button onClick={() => setDenemeNo(pdfOnizleme.dosyaNo)} style={{ border:"1px solid #F5C58A", background:"#fff", color:"#B45309", borderRadius:6, fontSize:11, fontWeight:700, padding:"1px 6px", cursor:"pointer" }}>Deneme {pdfOnizleme.dosyaNo} yap</button></div>}
           <div>✓ <b>{es.length}</b> öğrenci kayıtlı öğrencilerle eşleşti{esm.length ? <> · ⚠️ <b>{esm.length}</b> eşleşmedi (kaydedilmeyecek)</> : null}</div>
           {ust.length > 0 && <div style={{ color:"#B45309", marginTop:2 }}>⚠️ {ust.length} öğrencide Deneme {denemeNo} zaten dolu — üzerine yazılacak.</div>}
           {sup.length > 0 && <div style={{ color:"#B45309", marginTop:2 }}>⚠️ {sup.length} satırda doğru/yanlış/boş toplamı ya da net tutmadı; kaydetmeden önce kontrol et.</div>}
@@ -54336,8 +54437,8 @@ function DenemeGuncelYilTopluYukle({ ogrenciler, denemeler, setDenemeler, onKapa
                     <option value="">Öğrenciyi elle seç…</option>
                     {(ogrenciler || []).map((o, k) => ({ o, k })).filter(({ o }) => /^8/.test(String(o.className || "")) && (!x.sinif || String(o.className || "").toLocaleUpperCase("tr").replace(/[^0-9A-ZÇĞİÖŞÜ]/g, "") === x.sinif.toLocaleUpperCase("tr").replace(/[^0-9A-ZÇĞİÖŞÜ]/g, ""))).sort((a, b) => String(a.o.studentName).localeCompare(String(b.o.studentName), "tr")).map(({ o, k }) => <option key={k} value={k}>{o.studentName} · {o.className}{o.numara ? " · " + o.numara : ""}</option>)}
                   </select></>}</td>
-                {["turkce", "mat", "fen", "sosyal", "din", "ingilizce"].map(k => <td key={k} style={{ padding:"3px 5px", textAlign:"right" }}>{x.nets[k]}</td>)}
-                <td style={{ padding:"3px 5px", textAlign:"right", fontWeight:800 }}>{x.toplam}</td><td style={{ padding:"3px 5px", textAlign:"right" }}>{x.puan != null ? x.puan.toFixed(1) : ""}</td></tr>)}</tbody>
+                {["turkce", "mat", "fen", "sosyal", "din", "ingilizce"].map(k => <td key={k} style={{ padding:"3px 5px", textAlign:"right", color: x.nets[k] == null ? "#C4B5FD" : undefined }}>{x.nets[k] ?? "–"}</td>)}
+                <td style={{ padding:"3px 5px", textAlign:"right", fontWeight:800 }}>{x.toplam}</td><td style={{ padding:"3px 5px", textAlign:"right" }}>{x.puan != null ? Number(x.puan).toFixed(1) : ""}</td></tr>)}</tbody>
             </table>
           </div>
           <div style={{ display:"flex", gap:8, marginTop:8 }}>

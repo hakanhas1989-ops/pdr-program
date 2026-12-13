@@ -3038,7 +3038,7 @@ function PdrKesisimSvg({ gruplar, seriler, notSol, notSag }) {
       {notSol && <text x="10" y="22" fill={seriler[0].renk} fontSize="12" fontWeight="700">{notSol.map((t, i) => <tspan key={i} x="10" dy={i ? 15 : 0}>{t}</tspan>)}</text>}
       {notSag && <text x={W - 10} y="22" textAnchor="end" fill={seriler[1].renk} fontSize="12" fontWeight="700">{notSag.map((t, i) => <tspan key={i} x={W - 10} dy={i ? 15 : 0}>{t}</tspan>)}</text>}
       <line x1={x0 - 18} x2={x1 + 18} y1={yTaban} y2={yTaban} stroke="#C9C5BA" strokeWidth="1" />
-      <text x="8" y={yTaban + 4} fontSize="10.5" fill="#8A877E">%0</text>
+      <text x="6" y={yTaban + 13} fontSize="10" fill="#8A877E">%0</text>
       {gruplar.map((g, i) => {
         const ust = Math.min(...seriler.map(s => s.degerler[i] != null ? Y(s.degerler[i]) : yTaban));
         return <g key={i}>
@@ -3067,15 +3067,75 @@ function PdrKesisimSvg({ gruplar, seriler, notSol, notSag }) {
     </svg>
   );
 }
-function PdrKesisimGrafikleri({ records, ogrenciler, denemeler, sinavTuru }) {
+// 4) Risk haritası: sınıf düzeyine göre işaretli öğrenci oranı (o düzeydeki tüm öğrencilere göre)
+function pdrKesRisk(ogrenciler, riskHaritasi, aktifYil, kademe) {
+  const d = new Map();
+  (ogrenciler || []).filter(o => o && o.studentName && (!o.yil || !aktifYil || o.yil === aktifYil) && (!kademe || pdrKademeUyumlu(o.className, kademe)))
+    .forEach(o => { const z = pdrNormDuzeyi(o.className); if (!z) return; if (!d.has(z)) d.set(z, []); d.get(z).push(o); });
+  const kayitlar = (riskHaritasi || []).filter(r => r && r.maddeler && (!aktifYil || r.yil === aktifYil));
+  return [...d.entries()].sort((a, b) => a[0] - b[0]).map(([z, l]) => {
+    const isaret = {};
+    l.forEach(o => { const k = kayitlar.find(r => pdrAyniOgrenci(r.studentName, r.className, o.studentName, o.className, r.numara, o.numara));
+      if (k) Object.keys(k.maddeler).filter(m => k.maddeler[m]).forEach(m => { isaret[m] = (isaret[m] || 0) + 1; }); });
+    return { ad: `${z}. sınıf`, alt: `${l.length} öğrenci`, n: l.length, isaret };
+  });
+}
+// 5) Sınav kaygısı programı: oturum dönemlerine göre yüksek kaygılı (7-10) ve yönetilebilir (0-4) öğrenci oranı
+const PDR_KES_KAYGI_DONEM = [["1–2. oturum", [1, 2]], ["3–4. oturum", [3, 4]], ["5–6. oturum", [5, 6]], ["7–8. oturum", [7, 8]]];
+function pdrKesKaygi(mudahalePlan) {
+  const planlar = pdrPlanlarHepsi(mudahalePlan).filter(p => p.kaynak === "sinav-kaygisi-program");
+  return PDR_KES_KAYGI_DONEM.map(([ad, nolar]) => {
+    let yuksek = 0, rahat = 0, n = 0;
+    planlar.forEach(p => {
+      const l = (p.oturumlar || []).filter(o => nolar.includes(o.no) && typeof o.kaygiBas === "number");
+      if (!l.length) return;
+      const v = l[l.length - 1].kaygiBas; n++;
+      if (v >= 7) yuksek++; else if (v <= 4) rahat++;
+    });
+    return { ad, alt: `${n} öğrenci`, n, yuksek: n < PDR_KES_ESIK ? null : Math.round(100 * yuksek / n), rahat: n < PDR_KES_ESIK ? null : Math.round(100 * rahat / n) };
+  });
+}
+const pdrKesKisa = (t, m) => (t.length > m ? t.slice(0, m - 1) + "…" : t);
+function PdrKesisimGrafikleri({ records, ogrenciler, denemeler, sinavTuru, riskHaritasi, mudahalePlan, aktifYil, kademe }) {
   const [acik, setAcik] = useState(false), [mod, setMod] = useState("sinif");
-  const [kA, setKA] = useState(""), [kB, setKB] = useState(""), [kS, setKS] = useState("");
+  const [kA, setKA] = useState(""), [kB, setKB] = useState(""), [kS, setKS] = useState(""), [rA, setRA] = useState(""), [rB, setRB] = useState("");
   const ogrMap = useMemo(() => acik ? pdrKesOgrMap(records) : new Map(), [acik, records]);
   const konular = useMemo(() => pdrKesTumKonular(ogrMap), [ogrMap]);
   const netVar = sinavTuru === "lgs" && (ogrenciler || []).some(o => pdrNormDuzeyi(o.className) === 8);
-  const modlar = [["sinif", "Sınıfa göre konular"], ["sira", "Düzeliyorlar mı?"], ...(netVar ? [["net", "Net aralığına göre"]] : [])];
+  const modlar = [["sinif", "Sınıfa göre konular"], ["sira", "Düzeliyorlar mı?"], ...(netVar ? [["net", "Net aralığına göre"]] : []), ["risk", "Risk haritası"], ["kaygi", "Kaygı programı"]];
+  const riskG = useMemo(() => acik && mod === "risk" ? pdrKesRisk(ogrenciler, riskHaritasi, aktifYil, kademe) : [], [acik, mod, ogrenciler, riskHaritasi, aktifYil, kademe]);
+  const riskMaddeler = useMemo(() => {
+    const say = {}; riskG.forEach(g => Object.entries(g.isaret).forEach(([k, v]) => { say[k] = (say[k] || 0) + v; }));
+    return RISK_HARITASI_TUM_MADDELER.filter(m => say[m.key]).map(m => ({ t: m.key, ad: m.label, n: say[m.key] })).sort((a, b) => b.n - a.n);
+  }, [riskG]);
   const veri = useMemo(() => {
-    if (!acik || !konular.length) return null;
+    if (!acik) return null;
+    const enC = (d) => d.reduce((m, v, i) => v != null && (m < 0 || v > d[m]) ? i : m, -1);
+    const iki = (gruplar, a, b, adA, adB, oran, kim, fiil, dip) => {
+      const s = [{ ad: adA, renk: "#3F8F67", acik: "#DCEFE3", degerler: gruplar.map(g => oran(g, a)) }, { ad: adB, renk: "#4767C8", acik: "#DFE6F8", degerler: gruplar.map(g => oran(g, b)) }];
+      const ia = enC(s[0].degerler), ib = enC(s[1].degerler);
+      return { a, b, gruplar, seriler: s,
+        notSol: ia >= 0 ? [`${kim(gruplar[ia])} ${fiil}`, pdrKesKisa(adA, 21).toLocaleLowerCase("tr"), `%${s[0].degerler[ia]}`] : null,
+        notSag: ib >= 0 ? [`${kim(gruplar[ib])} ${fiil}`, pdrKesKisa(adB, 21).toLocaleLowerCase("tr"), `%${s[1].degerler[ib]}`] : null, dip };
+    };
+    if (mod === "kaygi") {
+      const g = pdrKesKaygi(mudahalePlan);
+      if (!g.some(x => x.n)) return { bos: "Henüz oturum başı kaygı termometresi girilmiş Sınav Kaygısı programı yok." };
+      const s = [{ ad: "Kaygısı yönetilebilir (0–4)", renk: "#3F8F67", acik: "#DCEFE3", degerler: g.map(x => x.rahat) }, { ad: "Kaygısı yüksek (7–10)", renk: "#4767C8", acik: "#DFE6F8", degerler: g.map(x => x.yuksek) }];
+      const son = s[0].degerler.map((v, i) => v != null ? i : -1).filter(i => i >= 0).pop(), ilk = s[1].degerler.findIndex(v => v != null);
+      return { gruplar: g, seriler: s,
+        notSol: son != null ? [g[son].ad.replace("oturum", "oturumda"), "kaygısı yönetilebilir", `%${s[0].degerler[son]}`] : null,
+        notSag: ilk >= 0 ? [g[ilk].ad.replace("oturum", "oturumda"), "kaygısı yüksek", `%${s[1].degerler[ilk]}`] : null,
+        dip: "Sınav Kaygısı (Bireysel) programındaki öğrencilerin oturum başı kaygı termometresi (0–10); her dönemde o dönemin son ölçümü alınır. 5–6 arası puanlar iki çizgiye de girmez. Çizgiler kesişiyorsa program grup düzeyinde işe yarıyor demektir." };
+    }
+    if (mod === "risk") {
+      if (!riskMaddeler.length) return { bos: "Bu yıl risk haritasında işaretlenmiş madde yok." };
+      const oran = (g, m) => g.n < PDR_KES_ESIK ? null : Math.round(100 * (g.isaret[m] || 0) / g.n);
+      const oner = pdrKesEnIyiCift(riskG, riskMaddeler, oran) || { a: riskMaddeler[0].t, b: (riskMaddeler[1] || riskMaddeler[0]).t };
+      const a = rA || oner.a, b = rB || oner.b, ad = (k) => (RISK_HARITASI_TUM_MADDELER.find(m => m.key === k) || {}).label || k;
+      return iki(riskG, a, b, ad(a), ad(b), oran, (g) => `${g.ad}larda`, "en çok", "Her sınıf düzeyindeki bütün öğrencilerin yüzde kaçının risk haritasında bu maddeyle işaretlendiği (bu yıl).");
+    }
+    if (!konular.length) return { bos: "Henüz konusu girilmiş öğrenci görüşmesi yok." };
     if (mod === "sira") {
       const t = kS || konular[0].t, g = pdrKesSira(ogrMap, t);
       const s = [{ ad: "Güneş katında", renk: "#3F8F67", acik: "#DCEFE3", degerler: g.map(x => x.gunes) }, { ad: "Zorlanıyor (fırtına, sis)", renk: "#4767C8", acik: "#DFE6F8", degerler: g.map(x => x.zor) }];
@@ -3089,29 +3149,83 @@ function PdrKesisimGrafikleri({ records, ogrenciler, denemeler, sinavTuru }) {
     const oran = (g, t) => g.n < PDR_KES_ESIK ? null : Math.round(100 * g.l.filter(o => o.konular.has(t)).length / g.n);
     const oner = pdrKesEnIyiCift(gruplar, konular, oran) || { a: konular[0].t, b: (konular[1] || konular[0]).t };
     const a = kA || oner.a, b = kB || oner.b;
-    const s = [{ ad: a, renk: "#3F8F67", acik: "#DCEFE3", degerler: gruplar.map(g => oran(g, a)) }, { ad: b, renk: "#4767C8", acik: "#DFE6F8", degerler: gruplar.map(g => oran(g, b)) }];
-    const enC = (d) => d.reduce((m, v, i) => v != null && (m < 0 || v > d[m]) ? i : m, -1);
-    const ia = enC(s[0].degerler), ib = enC(s[1].degerler), kim = mod === "net" ? (g) => `${g.ad} alanındakiler` : (g) => `${g.ad}lar`;
-    return { a, b, gruplar, seriler: s,
-      notSol: ia >= 0 ? [kim(gruplar[ia]), `en çok ${a.toLocaleLowerCase("tr")}`, `%${s[0].degerler[ia]}`] : null,
-      notSag: ib >= 0 ? [kim(gruplar[ib]), `en çok ${b.toLocaleLowerCase("tr")}`, `%${s[1].degerler[ib]}`] : null,
-      dip: mod === "net" ? "8. sınıflar son 3 denemenin ortancasına göre net aralığına ayrıldı; her aralıktaki öğrencilerin yüzde kaçıyla bu konuda görüşüldüğü." : "Her sınıf düzeyinde görüşülen öğrencilerin yüzde kaçının bu konuyla (ana ya da ek konu) geldiği." };
-  }, [acik, mod, kA, kB, kS, ogrMap, konular, ogrenciler, denemeler]);
-  const sec = (v, f, lbl, tid) => <select data-testid={tid} value={v} onChange={e => f(e.target.value)} style={{ flex: 1, minWidth: 0, padding: "5px 6px", borderRadius: 8, border: `1px solid ${BORDER}`, fontSize: 12, background: "#fff" }}>
-    <option value="">{lbl}</option>{konular.map(x => <option key={x.t} value={x.t}>{x.t} ({x.n})</option>)}</select>;
+    return iki(gruplar, a, b, a, b, oran, mod === "net" ? (g) => `${g.ad} alanındakiler` : (g) => `${g.ad}lar`, "en çok",
+      mod === "net" ? "8. sınıflar son 3 denemenin ortancasına göre net aralığına ayrıldı; her aralıktaki öğrencilerin yüzde kaçıyla bu konuda görüşüldüğü." : "Her sınıf düzeyinde görüşülen öğrencilerin yüzde kaçının bu konuyla (ana ya da ek konu) geldiği.");
+  }, [acik, mod, kA, kB, kS, rA, rB, ogrMap, konular, ogrenciler, denemeler, riskG, riskMaddeler, mudahalePlan]);
+  const secStil = { flex: 1, minWidth: 0, padding: "5px 6px", borderRadius: 8, border: `1px solid ${BORDER}`, fontSize: 12, background: "#fff" };
+  const sec = (v, f, lbl, tid, liste) => <select data-testid={tid} value={v} onChange={e => f(e.target.value)} style={secStil}>
+    <option value="">{lbl}</option>{(liste || konular).map(x => <option key={x.t} value={x.t}>{pdrKesKisa(x.ad || x.t, 34)} ({x.n})</option>)}</select>;
   return (
     <KgPanel tema="zihin" testid="kesisim" baslik="Kim [neyle] geliyor?" alt="Gruplar arasında iki oranın nasıl değiştiği, nerede kesiştiği"
-      dip={`${veri ? veri.dip + " " : ""}Grafikte isim yok, sadece yüzdeler var; ${PDR_KES_ESIK}'ten az öğrencisi olan grup gösterilmez. Hesap cihazda yapılır. Oranlar neden-sonuç göstermez, fikir verir.`}>
+      dip={`${veri && veri.dip ? veri.dip + " " : ""}Grafikte isim yok, sadece yüzdeler var; ${PDR_KES_ESIK}'ten az öğrencisi olan grup gösterilmez. Hesap cihazda yapılır. Oranlar neden-sonuç göstermez, fikir verir.`}>
       {!acik ? <button data-testid="kesisim-ac" onClick={() => setAcik(true)} style={{ width: "100%", padding: 10, borderRadius: 8, border: "none", background: "#3F8F67", color: "#fff", fontWeight: 800, fontSize: 12.5, cursor: "pointer" }}>📈 Grafikleri hazırla</button>
-      : !veri ? <div style={{ fontSize: 12.5, color: MUTED }}>Henüz konusu girilmiş öğrenci görüşmesi yok.</div>
       : <div>
-          <div style={{ display: "flex", gap: 4, marginBottom: 8 }}>{modlar.map(([k, ad]) => <button key={k} data-kes-mod={k} onClick={() => setMod(k)} style={{ flex: 1, padding: "6px 4px", borderRadius: 8, border: `1.5px solid ${mod === k ? "#3F8F67" : BORDER}`, background: mod === k ? "#3F8F67" : "#fff", color: mod === k ? "#fff" : TEXT, fontSize: 11.5, fontWeight: 700, cursor: "pointer" }}>{ad}</button>)}</div>
-          <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
-            {mod === "sira" ? sec(kS, setKS, "Konu seç", "kes-konu") : <>{sec(kA, setKA, `🟢 ${veri.a}`, "kes-a")}{sec(kB, setKB, `🔵 ${veri.b}`, "kes-b")}</>}
-          </div>
-          <PdrKesisimSvg gruplar={veri.gruplar} seriler={veri.seriler} notSol={veri.notSol} notSag={veri.notSag} />
-          {mod !== "sira" && !kA && !kB && <div style={{ fontSize: 11, color: MUTED, marginTop: 5 }}>En belirgin farkı gösteren iki konu kendiliğinden seçildi; istersen yukarıdan değiştir.</div>}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 8 }}>{modlar.map(([k, ad]) => <button key={k} data-kes-mod={k} onClick={() => setMod(k)} style={{ flex: "1 1 30%", padding: "6px 4px", borderRadius: 8, border: `1.5px solid ${mod === k ? "#3F8F67" : BORDER}`, background: mod === k ? "#3F8F67" : "#fff", color: mod === k ? "#fff" : TEXT, fontSize: 11.5, fontWeight: 700, cursor: "pointer" }}>{ad}</button>)}</div>
+          {!veri || veri.bos ? <div style={{ fontSize: 12.5, color: MUTED, padding: "8px 2px" }}>{veri ? veri.bos : ""}</div> : <>
+            {mod !== "kaygi" && <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+              {mod === "sira" ? sec(kS, setKS, "Konu seç", "kes-konu")
+                : mod === "risk" ? <>{sec(rA, setRA, `🟢 ${pdrKesKisa(veri.seriler[0].ad, 22)}`, "kes-ra", riskMaddeler)}{sec(rB, setRB, `🔵 ${pdrKesKisa(veri.seriler[1].ad, 22)}`, "kes-rb", riskMaddeler)}</>
+                : <>{sec(kA, setKA, `🟢 ${veri.a}`, "kes-a")}{sec(kB, setKB, `🔵 ${veri.b}`, "kes-b")}</>}
+            </div>}
+            <PdrKesisimSvg gruplar={veri.gruplar} seriler={veri.seriler} notSol={veri.notSol} notSag={veri.notSag} />
+            {(mod === "sinif" || mod === "net") && !kA && !kB && <div style={{ fontSize: 11, color: MUTED, marginTop: 5 }}>En belirgin farkı gösteren iki konu kendiliğinden seçildi; istersen yukarıdan değiştir.</div>}
+            {mod === "risk" && !rA && !rB && <div style={{ fontSize: 11, color: MUTED, marginTop: 5 }}>En belirgin farkı gösteren iki madde kendiliğinden seçildi; istersen yukarıdan değiştir.</div>}
+          </>}
         </div>}
+    </KgPanel>
+  );
+}
+// ── Piktogram: okuldaki öğrenciler figürlerle; görüşülenler ana konusunun rengiyle ──
+const PDR_PIKTO_RENK = ["#3F8F67", "#4767C8", "#D9822B", "#B5478C", "#7A5BC2", "#2A9AA8"];
+function pdrPiktoVeri(ogrenciler, records, aktifYil, kademe) {
+  const liste = (ogrenciler || []).filter(o => o && o.studentName && (!o.yil || !aktifYil || o.yil === aktifYil) && (!kademe || pdrKademeUyumlu(o.className, kademe)));
+  const ogrMap = pdrKesOgrMap(records);
+  const anaKonu = [];
+  ogrMap.forEach(o => { const say = {}; o.kayitlar.forEach(r => pdrKesKonular(r).forEach((t, i) => { say[t] = (say[t] || 0) + (i ? .5 : 1); }));
+    const en = Object.entries(say).sort((a, b) => b[1] - a[1])[0]; if (en) anaKonu.push(en[0]); });
+  const gorusulen = anaKonu.length, toplam = Math.max(liste.length, gorusulen);
+  const say = {}; anaKonu.forEach(t => { say[t] = (say[t] || 0) + 1; });
+  const sirali = Object.entries(say).sort((a, b) => b[1] - a[1]);
+  const ust = sirali.slice(0, 5).map(([t, n], i) => ({ ad: t, n, renk: PDR_PIKTO_RENK[i] }));
+  const diger = sirali.slice(5).reduce((t, [, n]) => t + n, 0);
+  const kat = [...ust, ...(diger ? [{ ad: "Diğer konular", n: diger, renk: PDR_PIKTO_RENK[5] }] : []), { ad: "Görüşülmedi", n: toplam - gorusulen, renk: "#C9C5BA", bos: true }];
+  const birim = toplam <= 60 ? 1 : toplam <= 300 ? 5 : 10;
+  return { toplam, gorusulen, kat, birim };
+}
+function PdrPiktogram({ ogrenciler, records, aktifYil, kademe }) {
+  const [acik, setAcik] = useState(false);
+  const v = useMemo(() => acik ? pdrPiktoVeri(ogrenciler, records, aktifYil, kademe) : null, [acik, ogrenciler, records, aktifYil, kademe]);
+  const sekil = (x, y, renk, k, bos, s) => <g key={k} fill={bos ? "url(#pk-bos)" : `url(#pk-${renk.slice(1)})`} transform={`translate(${x},${y}) scale(${s})`}>
+    <circle cx="0" cy="3.2" r="3" /><rect x="-3.6" y="7.2" width="7.2" height="8.6" rx="2.4" />
+    <rect x="-3" y="14.5" width="2.4" height="6.5" rx="1.1" /><rect x=".6" y="14.5" width="2.4" height="6.5" rx="1.1" /></g>;
+  let icerik = null;
+  if (v) {
+    const figurler = []; v.kat.forEach(c => { const adet = c.n ? Math.max(1, Math.round(c.n / v.birim)) : 0; for (let i = 0; i < adet; i++) figurler.push(c); });
+    const sutun = figurler.length > 60 ? 15 : 10, hucre = 340 / sutun, sk = Math.min(1.7, hucre / 15), satirH = 23 * sk, satir = Math.ceil(figurler.length / sutun), H = 70 + satir * satirH + 8;
+    const yuzde = v.toplam ? Math.round(100 * v.gorusulen / v.toplam) : 0, ilk = v.kat.find(c => !c.bos);
+    icerik = <>
+      <svg viewBox={`0 0 360 ${H}`} width="100%" style={{ display: "block", background: "#F8F7F3", borderRadius: 10 }} role="img">
+        <defs>
+          <pattern id="pk-zemin" width="7" height="7" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r=".7" fill="#D9D6CC" /></pattern>
+          <pattern id="pk-bos" width="2.2" height="2.2" patternUnits="userSpaceOnUse"><circle cx="1.1" cy="1.1" r=".7" fill="#B3AFA4" /></pattern>
+          {v.kat.filter(c => !c.bos).map(c => <pattern key={c.renk} id={`pk-${c.renk.slice(1)}`} width="2.2" height="2.2" patternUnits="userSpaceOnUse"><rect width="2.2" height="2.2" fill={c.renk} opacity=".25" /><circle cx="1.1" cy="1.1" r=".95" fill={c.renk} /></pattern>)}
+        </defs>
+        <rect width="360" height={H} fill="url(#pk-zemin)" opacity=".8" />
+        <text x="12" y="24" fontSize="13" fontWeight="700" fill="#3F8F67">{v.toplam} öğrenciden {v.gorusulen} öğrenciyle görüşüldü</text>
+        <text x="12" y="42" fontSize="12" fill="#55524A">%{yuzde} · en çok: <tspan fontWeight="700" fill={ilk ? ilk.renk : "#55524A"}>{ilk ? ilk.ad : "—"}</tspan>{ilk ? ` (${ilk.n})` : ""}</text>
+        <text x="348" y="58" textAnchor="end" fontSize="10.5" fill="#8A877E">her figür ≈ {v.birim} öğrenci</text>
+        {figurler.map((c, i) => sekil(10 + hucre / 2 + (i % sutun) * hucre, 66 + Math.floor(i / sutun) * satirH, c.renk, i, c.bos, sk))}
+      </svg>
+      <div style={{ marginTop: 8 }}>{v.kat.map(c => <div key={c.ad} style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, padding: "3px 2px", borderBottom: "1px dashed #E5E2D8" }}>
+        <span style={{ width: 10, height: 10, borderRadius: 5, background: c.renk, flexShrink: 0 }} /><span style={{ flex: 1, color: c.bos ? MUTED : TEXT }}>{c.ad}</span>
+        <b style={{ color: c.bos ? MUTED : c.renk }}>{c.n}</b><span style={{ color: MUTED, width: 38, textAlign: "right" }}>%{v.toplam ? Math.round(100 * c.n / v.toplam) : 0}</span></div>)}</div>
+    </>;
+  }
+  return (
+    <KgPanel tema="zihin" testid="piktogram" baslik="Okulumda [kimlerle] görüştüm?" alt="Her figür öğrencileri temsil eder; renkli olanlar görüşülenler, rengi ana görüşme konusu"
+      dip="Öğrencinin ana konusu, öğrenci görüşmelerinde en sık geçen konudur (ek konular yarım sayılır). Toplam, bu yılın öğrenci listesidir. İsim yok; hesap cihazda yapılır.">
+      {!acik ? <button data-testid="pikto-ac" onClick={() => setAcik(true)} style={{ width: "100%", padding: 10, borderRadius: 8, border: "none", background: "#3F8F67", color: "#fff", fontWeight: 800, fontSize: 12.5, cursor: "pointer" }}>👥 Piktogramı hazırla</button>
+        : !v || !v.toplam ? <div style={{ fontSize: 12.5, color: MUTED }}>Henüz öğrenci listesi ya da görüşme yok.</div> : icerik}
     </KgPanel>
   );
 }
@@ -67406,7 +67520,8 @@ function pdrBaslangicSekmesi() {
             <KgOkulBaslar ogrenciler={ogrenciler} records={kademeRecords} aktifYil={aktifYil} kademe={kademe} zihinHaritasi={zihinHaritasi} />
             <ZhGuvenirlikRaporu zihinHaritasi={zihinHaritasi} denemeler={denemeler} ogrenciler={ogrenciler} sinavTuru={sinavTuru} />
             <PdrYerelNormPaneli testKayitlari={testKayitlari} setTestKayitlari={setTestKayitlari} pasPerformanslar={pasPerformanslar} setPasPerformanslar={setPasPerformanslar} bilproDegerlendirmeler={bilproDegerlendirmeler} setBilproDegerlendirmeler={setBilproDegerlendirmeler} zihinHaritasi={zihinHaritasi} setZihinHaritasi={setZihinHaritasi} />
-            <PdrKesisimGrafikleri records={kademeRecords} ogrenciler={ogrenciler} denemeler={denemeler} sinavTuru={sinavTuru} />
+            <PdrPiktogram ogrenciler={ogrenciler} records={kademeRecords} aktifYil={aktifYil} kademe={kademe} />
+            <PdrKesisimGrafikleri records={kademeRecords} ogrenciler={ogrenciler} denemeler={denemeler} sinavTuru={sinavTuru} riskHaritasi={riskHaritasi} mudahalePlan={mudahalePlan} aktifYil={aktifYil} kademe={kademe} />
             <PdrNeIseYaradiPaneli mudahalePlan={mudahalePlan} records={records} />
             <AylikGorusmeGrafigi records={kademeRecords} yil={aktifYil} />
             {takipListesi.length > 0 && (

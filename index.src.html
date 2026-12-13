@@ -18329,6 +18329,11 @@ const KS_ASISTAN_ARACLAR = {
     girdi: '{"ogrenci": "ad", "sinif": "isteğe bağlı"}', ogrenciIster: true,
     calistir: (g, ctx, o) => ksAsistanOgrenciDosyasi(ctx, o),
   },
+  okul_grafikleri: {
+    aciklama: "İstatistik ekranındaki okul geneli grafiklerin verisini (yalnız yüzdeler, isim yok) getirir. tur: kimlerle (piktogram: okuldaki öğrencilerin kaçıyla görüşüldü, ana konulara göre) | sinif_konu (sınıf düzeylerine göre öğrencilerin hangi konularla geldiği) | duzeliyor (bir konuyla gelenlerde 1., 2., 3., 4.+ görüşmede içsel harita güneş/zorlanma oranı; konu ver) | net_araligi (8. sınıflar 0-30/30-50/50-70/70+ net aralığına göre görüşme konuları) | risk_haritasi (sınıf düzeylerine göre risk haritası maddeleri) | kaygi_programi (Sınav Kaygısı programındakilerin oturum dönemlerine göre yüksek/yönetilebilir kaygı oranı) | ne_ise_yaradi (müdahale programlarının ölçülen etkisi). 'Okulda en çok hangi konuyla geliyorlar', 'kaygı programı işe yarıyor mu', 'hangi sınıfta hangi risk' gibi okul geneli sorularda kullan.",
+    girdi: '{"tur": "sinif_konu", "konu": "isteğe bağlı (duzeliyor için)"}',
+    calistir: (g, ctx) => pdrAsistanOkulGrafikleri(ctx, g),
+  },
   gorusme_notlari: {
     aciklama: "Bir öğrencinin BÜTÜN görüşme notlarını (tarih, konu, notun tamamı) yeniden eskiye getirir. Öğrenciyle ilgili her değerlendirmede kullan. adet verme (yalnız danışman 'son 3 görüşme' gibi bir sayı söylerse ver).", girdi: '{"ogrenci": "ad", "sinif": "isteğe bağlı"}', ogrenciIster: true,
     calistir: (g, ctx, o) => {
@@ -19502,6 +19507,9 @@ function ksAsistanOgrenciDosyasi(ctx, o) {
     const zayif = dersler.map(d => ({ ad: d.label || d.ad || d.key, v: parseFloat(son.nets[d.key]) })).filter(x => !isNaN(x.v)).sort((a, c) => a.v - c.v).slice(0, 2);
     ak.push(`Bu yıl ${buYil.length} deneme, toplam netler: ${buYil.map(x => "D" + x.n + "=" + x.top.toFixed(1)).join(", ")}${zayif.length ? `; son denemede en düşük: ${zayif.map(z => z.ad + " " + z.v).join(", ")}` : ""}`);
     const dybM = pdrDybAsistanMetni(buYil.map(x => ({ no: x.n, nets: x.nets })), dersler); if (dybM) ak.push(dybM);
+    try { const gd = pdrDenemeGidisat(buYil.map(x => ({ no: +x.n, toplam: x.top, nets: x.nets })), dersler);
+      if (gd.yon) { const dd = gd.dersDegisim.filter(x => Math.abs(x.fark) >= 1); ak.push(`Deneme gidişatı: ${(PDR_DENEME_YON[gd.yon] || {}).ad || gd.yon} (${gd.metin})${dd.length ? `; en çok artan: ${dd.slice(0, 2).filter(x => x.fark > 0).map(x => `${x.label} ${pdrNetYaz(x.fark, true)}`).join(", ") || "-"}; en çok düşen: ${dd.slice().reverse().slice(0, 2).filter(x => x.fark < 0).map(x => `${x.label} ${pdrNetYaz(x.fark, true)}`).join(", ") || "-"}` : ""}${gd.uyari ? ". " + gd.uyari : ""}`); } } catch (e) {}
+    try { if ((ctx.sinavTuru || "lgs") === "lgs" && pdrNormDuzeyi(sinif) === 8) { const na = lgsNetAralikBul(ogrDen); if (na) { const bn = LGS_NET_ARALIK.find(x => x.no === na.aralik); ak.push(`Net aralığı: son ${na.adet} denemenin ortancası ${String(na.ortanca).replace(".", ",")} net → ${bn.ad} (${bn.baslik}). Deneme ekranındaki Net Aralığı Programı'nda bu aralığın öğrenci belgesi var.`); } } } catch (e) {}
   }
   const gecmis = ogrDen["7sinif"];
   if (gecmis && (gecmis.ortalama || gecmis.denemeler)) {
@@ -19526,6 +19534,7 @@ function ksAsistanOgrenciDosyasi(ctx, o) {
   }
   { const ni = pdrAsistanNottanIlgi(ctx, { name: ad, className: sinif }, p2); if (ni) b.push(`NOTLARDAN İLGİ/KARİYER: ${ni}`); }
   { const ih = pdrAsistanIcHarita(ctx, { name: ad, className: sinif }); if (ih) b.push(`\nİÇSEL HARİTA: ${ih}`); }
+  { const bv = pdrAsistanBenzerVakalar(ctx, o); if (bv) b.push("\n" + bv); }
   // BDT ve bireyi tanıma
   const bdt = (ctx.bdtAnaliz || []).filter(ayni);
   if (bdt.length) {
@@ -19577,6 +19586,76 @@ function ksAsistanOgrenciDosyasi(ctx, o) {
 }
 function ksTarihSiralaAlan(alan) { return (a, b) => ksTarihAnahtar(a[alan]).localeCompare(ksTarihAnahtar(b[alan])); }
 
+// ── Asistan: İstatistik grafiklerinin verisi (yalnız yüzdeler; 5'ten az öğrencili grup "az veri") ──
+function pdrAsistanOkulGrafikleri(ctx, g) {
+  const tur = String((g && g.tur) || "sinif_konu").toLocaleLowerCase("tr");
+  const kademe = ctx.kademe || "", aktifYil = ctx.aktifYil;
+  const records = (ctx.records || []).filter(r => !kademe || !r.className || pdrKademeUyumlu(r.className, kademe));
+  const ogrMap = pdrKesOgrMap(records), konular = pdrKesTumKonular(ogrMap);
+  const yz = (n, t) => t ? `%${Math.round(100 * n / t)}` : "%0";
+  const az = (x) => x.n < PDR_KES_ESIK ? ` (az veri: ${x.n} öğrenci, yorumlanmaz)` : "";
+  const dip = "\n(Kaynak: İstatistik → \"Kim neyle geliyor?\" / \"Okulumda kimlerle görüştüm?\" kartları. Oranlar neden-sonuç göstermez; isim yok.)";
+  if (tur.startsWith("kim") || tur.startsWith("pikto")) {
+    const v = pdrPiktoVeri(ctx.ogrenciler, records, aktifYil, kademe);
+    if (!v.toplam) return "Henüz öğrenci listesi ya da görüşme yok.";
+    return `KİMLERLE GÖRÜŞTÜM: ${v.toplam} öğrenciden ${v.gorusulen} öğrenciyle görüşüldü (${yz(v.gorusulen, v.toplam)}). Ana görüşme konusuna göre: ${v.kat.map(c => `${c.ad} ${c.n} (${yz(c.n, v.toplam)})`).join(", ")}.` + dip;
+  }
+  if (tur.startsWith("sinif") || tur.startsWith("konu")) {
+    const gr = pdrKesSinif(ogrMap);
+    if (!gr.length) return "Henüz konusu girilmiş öğrenci görüşmesi yok.";
+    const s = gr.map(x => `${x.ad} (${x.n} görüşülen öğrenci)${az(x)}: ` + (x.n < PDR_KES_ESIK ? "-" : konular.slice(0, 6).map(k => `${k.t} ${yz(x.l.filter(o => o.konular.has(k.t)).length, x.n)}`).join(", ")));
+    const oran = (x, t) => x.n < PDR_KES_ESIK ? null : Math.round(100 * x.l.filter(o => o.konular.has(t)).length / x.n);
+    const c = pdrKesEnIyiCift(gr, konular, oran);
+    return `SINIFA GÖRE GÖRÜŞME KONULARI (her düzeyde görüşülen öğrencilerin yüzde kaçı bu konuyla geldi; ana ya da ek konu):\n${s.join("\n")}${c ? `\nEn belirgin ters yönlü değişim: "${c.a}" ile "${c.b}".` : ""}` + dip;
+  }
+  if (tur.startsWith("duzel") || tur.startsWith("sira")) {
+    if (!konular.length) return "Henüz konusu girilmiş öğrenci görüşmesi yok.";
+    const q = ksSade(String(g.konu || "")), t = (q && (konular.find(k => ksSade(k.t) === q) || konular.find(k => ksSade(k.t).includes(q)) || {}).t) || konular[0].t;
+    const gr = pdrKesSira(ogrMap, t);
+    return `DÜZELİYORLAR MI? "${t}" konusuyla gelen öğrencilerde, o konudaki ilk görüşmeden itibaren görüşme notlarındaki içsel harita katı:\n` +
+      gr.map(x => `${x.ad} (${x.n} öğrenci)${az(x)}: ${x.gunes == null ? "-" : `güneş katında ${"%" + x.gunes}, zorlanıyor (fırtına/sis) ${"%" + x.zor}`}`).join("\n") +
+      `\nDiğer konular: ${konular.filter(k => k.t !== t).slice(0, 8).map(k => `${k.t} (${k.n})`).join(", ")}.` + dip;
+  }
+  if (tur.startsWith("net")) {
+    const gr = pdrKesNet(ogrMap, ctx.ogrenciler, ctx.denemeler);
+    if (!gr.some(x => x.n)) return "Net aralığı için denemesi girilmiş 8. sınıf öğrencisi yok.";
+    return `NET ARALIĞINA GÖRE (8. sınıflar son 3 denemenin ortancasına göre; her aralıktaki öğrencilerin yüzde kaçıyla bu konuda görüşüldü):\n` +
+      gr.map(x => `${x.ad} (${x.n} öğrenci)${az(x)}: ` + (x.n < PDR_KES_ESIK ? "-" : konular.slice(0, 6).map(k => `${k.t} ${yz(x.l.filter(o => o.konular.has(k.t)).length, x.n)}`).join(", "))).join("\n") + dip;
+  }
+  if (tur.startsWith("risk")) {
+    const gr = pdrKesRisk(ctx.ogrenciler, ctx.riskHaritasi, aktifYil, kademe);
+    const say = {}; gr.forEach(x => Object.entries(x.isaret).forEach(([k, v]) => { say[k] = (say[k] || 0) + v; }));
+    const md = RISK_HARITASI_TUM_MADDELER.filter(m => say[m.key]).sort((a, b) => say[b.key] - say[a.key]).slice(0, 8);
+    if (!md.length) return "Bu yıl risk haritasında işaretlenmiş madde yok.";
+    return `RİSK HARİTASI (her sınıf düzeyindeki bütün öğrencilerin yüzde kaçı bu maddeyle işaretli; bu yıl):\n` +
+      gr.map(x => `${x.ad} (${x.n} öğrenci)${az(x)}: ` + (x.n < PDR_KES_ESIK ? "-" : md.map(m => `${m.label} ${yz(x.isaret[m.key] || 0, x.n)}`).join(", "))).join("\n") + dip;
+  }
+  if (tur.startsWith("kaygi") || tur.startsWith("sinav")) {
+    const gr = pdrKesKaygi(ctx.mudahalePlan);
+    if (!gr.some(x => x.n)) return "Henüz oturum başı kaygı termometresi girilmiş Sınav Kaygısı programı yok.";
+    return `SINAV KAYGISI PROGRAMI (oturum başı kaygı termometresi 0-10; her dönemin son ölçümü; 5-6 puan iki gruba da girmez):\n` +
+      gr.map(x => `${x.ad} (${x.n} öğrenci)${az(x)}: ${x.yuksek == null ? "-" : `kaygısı yüksek (7-10) %${x.yuksek}, yönetilebilir (0-4) %${x.rahat}`}`).join("\n") + dip;
+  }
+  if (tur.startsWith("ne") || tur.startsWith("mudahale") || tur.startsWith("etki")) {
+    const l = pdrNeIseYaradi(ctx.mudahalePlan, ctx.records);
+    if (!l.length) return "Henüz müdahale planı yok.";
+    return `NE İŞE YARADI (müdahale programları; ölçülen = sonucu ölçülebilen plan):\n` + l.slice(0, 10).map(x => `${x.ad}: ${x.n} plan, ${x.tamam} tamamlandı, ${x.olculen} ölçülen → ${x.duzelen} düzelen, ${x.kotulesen} kötüleşen (${pdrGuvenEtiketi(x.olculen).ad})`).join("\n") +
+      "\n(Kaynak: İstatistik → \"Ne işe yaradı?\" paneli. Az vakada yorum temkinli yapılır.)";
+  }
+  return "tur anlaşılmadı. Seçenekler: kimlerle, sinif_konu, duzeliyor, net_araligi, risk_haritasi, kaygi_programi, ne_ise_yaradi.";
+}
+// Öğrenci dosyası için: benzer vakalar (isimsiz) ve onlarda uygulanan planların etkisi
+function pdrAsistanBenzerVakalar(ctx, o) {
+  try {
+    const r = pdrBenzerVakalar({ name: o.name, className: o.className, numara: o.numara }, ctx.ogrenciler, ctx.records, ctx.zihinHaritasi || {}, ctx.mudahalePlan, 3);
+    if (!r.liste.length) return "";
+    return "BENZER VAKALAR (isimsiz; görüşme konuları, Zihin Haritası ve içsel harita katına göre):\n" + r.liste.map((x, i) => {
+      const duz = pdrNormDuzeyi(x.v.o.className);
+      const pl = x.planlar.length ? x.planlar.map(p => `${p.g.ad}: ${p.e.metin}`).join("; ") : "plan yok";
+      return `• Vaka ${i + 1}${duz ? ` (${duz}. sınıf)` : ""}: benzerlik %${Math.round(x.skor * 100)}; ortak: ${x.ortak.slice(0, 4).join(", ") || "-"}; uygulanan: ${pl}${x.iyiSeri.length > 1 ? `; görüşme sonu iyi oluş ${x.iyiSeri.join("→")}` : ""}`;
+    }).join("\n") + "\n(Benzer vakadaki işe yarayan bir yaklaşım bu öğrenci için fikir verir, kanıt değildir.)";
+  } catch (e) { return ""; }
+}
 // ── Programın mimarisi ve işlevi (asistanın "program bilgisi") ──────────────────
 // Ekran listesi ve açıklamalar programın kendi Şema/Özellik tablolarından üretilir;
 // programa yeni bir sekme eklendiğinde asistan da kendiliğinden öğrenir.
@@ -19594,6 +19673,7 @@ function ksAsistanProgramOzet() {
 - Veri modeli: Merkezde ÖĞRENCİ vardır (ad soyad gizlilik için kısaltılmış/maskeli saklanır, ör. "AYŞE YI****"; sınıf; okul no). Öğrenciye bağlı kayıtlar: görüşme notları (öğrenci/veli/öğretmen görüşmesi, konu, tarih, grup görüşmesi) → bu notlardan BDT bilişsel çarpıtmaları, bireyi tanıma bilgileri ve uyum izleme önerileri çıkar; risk kayıtları; müdahale planları (hedef, adımlar, oturumlar, ilerleme); hatırlatmalar; denemeler (bu yıl D1, D2… ve geçmiş dönem G1…); testler; devamsızlık; sevkler; Profil 1 (8 boyutlu PDR puanları) ve Profil 2 (akademik bilgiler, ilgiler, kariyer hedefi, yıl sonu not ortalamaları).
 - Ekranlar (gruplar hâlinde, köşeli parantezde ekran anahtarı):
 ${gruplar}
+- Son eklenenler: üst çubukta 🔍 arama düğmesi (öğrenci bulup özetini açar, not ekler); öğrenci ekranında içsel harita GİDİŞATI (düzeliyor / bozuluyor / dalgalı / durağan), deneme gidişatı ve deneme kartlarında doğru-yanlış-boş, Özet'te Benzer vakalar; Deneme ekranında Net Aralığı Programı ve MEBİ Excel/PDF (sözel-sayısal ayrı) yükleme; İstatistik'te piktogram, kesişim grafikleri ve Ne işe yaradı? paneli. Okul geneli örüntü sorularında (en çok hangi konu, hangi sınıfta hangi risk, kaygı programı işe yarıyor mu, müdahaleler ne işe yaradı) okul_grafikleri aracını kullan.
 - Sen (Asistan) bu programın içindesin: verileri araçlarla okursun, ekranları açarsın, formları doldurursun; kayıt için danışmanın onayını alırsın; silemezsin, dışarıya bir şey gönderemezsin.
 - Danışman programın nasıl kullanılacağını sorarsa ("… nerede?", "nasıl girerim?") ilgili ekranı ve 2-4 adımı kısa anlat; ayrıntı gerekirse program_rehberi aracını kullan; istenirse ekranda_ac ile o ekranı aç. Programda olmayan bir özelliği uydurma.`;
 }
@@ -20966,8 +21046,8 @@ const KS_ARAC_GRUPLARI = {
     araclar: ["ogrenci_ekle", "devamsizlik_kaydet", "profil_puanla", "profil2_guncelle"] },
   hatirlatma: { re: /hatirla|randevu|takvim|yarin|haftaya|gun sonra|unutma/,
     araclar: ["hatirlatma_ekle", "ekranda_hatirlatma", "hatirlatma_tamamla"] },
-  rapor: { re: /grafik|sema|diyagram|infografik|rapor|meb|istatistik|sinif|sube|okul genel|sosyometri|kriz kayd|grup calisma|karsilastir|liste/,
-    araclar: ["grafik_ciz", "diyagram_ciz", "infografik_rapor", "meb_raporu", "okul_kayitlari", "sinif_bilgisi"] },
+  rapor: { re: /en cok|hangi konu|ise yar|duzeliyor|kimlerle|piktogram|kesis|okulda|kaygi program|net aralig|grafik|sema|diyagram|infografik|rapor|meb|istatistik|sinif|sube|okul genel|sosyometri|kriz kayd|grup calisma|karsilastir|liste/,
+    araclar: ["grafik_ciz", "diyagram_ciz", "infografik_rapor", "meb_raporu", "okul_kayitlari", "sinif_bilgisi", "okul_grafikleri"] },
   veli: { re: /mektup|yazi|davet|veli|bilgilendir|tesekkur|bildirim/, araclar: ["veli_mektubu"] },
   program: { re: /program|nerede|nasil yap|sekme|ekran|oturum|etkinlik|ozellik|ne yapabil/, araclar: ["program_rehberi", "program_ara", "program_oturumu"] },
   bilgi: { re: /nedir|ne demek|acikla|kuram|bilgi|kitap|kaynak|arastirma|teknik|yontem|ornek/, araclar: ["kutuphane_ara", "kutuphane_oku", "alan_bilgisi", "sinav_rehberi"] },
@@ -50372,7 +50452,7 @@ function pdrAsistanCtx(p) {
     bdtAnaliz: p.bdtAnaliz, bireyiTanima: p.bireyiTanima, ogrenciler: p.ogrenciler, uyumIzleme: p.uyumIzleme, kademe: p.kademe || "", konuHaritasiVerisi: p.konuHaritasiVerisi || {}, ilkokulTaramalar: p.ilkokulTaramalar || [],
     bilproDegerlendirmeler: p.bilproDegerlendirmeler || [], oogDegerlendirmeler: p.oogDegerlendirmeler || [], castDegerlendirmeler: p.castDegerlendirmeler || [], pasDegerlendirmeler: p.pasDegerlendirmeler || [], pasPerformanslar: p.pasPerformanslar || [],
     sinavKaygisi: (p.ekVeri && p.ekVeri.sinavKaygisi) || {}, hazirlikNotlari: (p.ekVeri && p.ekVeri.hazirlikNotlari) || {}, ilerlemeNotlari: (p.ekVeri && p.ekVeri.ilerlemeNotlari) || {},
-    riskHaritasi: (p.ekVeri && p.ekVeri.riskHaritasi) || [], sosyometri: (p.ekVeri && p.ekVeri.sosyometri) || [], netHaritasiKayitlari: (p.ekVeri && p.ekVeri.netHaritasiKayitlari) || [],
+    riskHaritasi: (p.ekVeri && p.ekVeri.riskHaritasi) || [], zihinHaritasi: (p.ekVeri && p.ekVeri.zihinHaritasi) || {}, sosyometri: (p.ekVeri && p.ekVeri.sosyometri) || [], netHaritasiKayitlari: (p.ekVeri && p.ekVeri.netHaritasiKayitlari) || [],
     krizKayitlari: (p.ekVeri && p.ekVeri.krizKayitlari) || [], grupCalismalari: (p.ekVeri && p.ekVeri.grupCalismalari) || [],
     asistanNotlari: p.asistanNotlari || [], mudahaleOnerileri: p.mudahaleOnerileri || {}, profNotlari: p.profNotlari || {},
     kaydet: {
@@ -63726,7 +63806,7 @@ const SEMA_ICERIK = {
   evrak_takip: [["Yıl boyu evrak listesi, hedef tarih, geciken/yaklaşan uyarısı"], ["Programdaki kayıtlardan ipucu (risk haritası, sevk, görüşme sayıları)"]],
   net_haritasi: [["Net gelişimi ve kazanım trendi"], ["Hata tipi ve boş bırakma analizi"], ["Yanlış Analizi kalıcı, geçmişi tutuluyor"], ["Belgeden okunan netler Deneme'ye de kaydedilir"], ["Deneme Değerlendirme Raporu"], ["Hata haritası: yanlış nedenleri tüm denemelerde, haftanın önceliği, son 3 deneme gidişatı", true]],
   konu_haritasi: [["Konu bazlı çalışma takibi, 8. sınıf 266 kazanım"], ["Konu başına beklenen soru ve öncelik listesi"], ["Bu hafta derslerde (tahmini) + kitap sayfası; Din Kültürü ve İngilizce dahil", true], ["LGS Beceri Haritası (17 beceri)"], ["Ön Koşul Köprüsü ve psikoeğitim rehberi"], ["Geçmiş LGS 2022–2026: Çözdür ve beceri analizi"], ["MEBİ denemeleri ve MEB örnek soruları analizi"], ["Tahmin paneli ve 2027 LGS Tahmini Deneme"], ["Soru üzerinde çözüm yolu (AI / Gemini)"], ["Ders Kitabı analizi (6 ders): kavram ve sayfaya göre çıkmış soru"], ["MEB Yaprak Testleri: 68 test, 1031 soru analizi"], ["Soru 'neden' kutusu: zorlaştıran etkenler, seçenek yakınlığı"], ["Kitaptan Tekrar Planı (deneme yanlışlarına göre)"], ["2026-27 Kasım örnek soruları ve MEBİ Kasım denemesi", true]],
-  deneme: [["Deneme sonuçları, toplu Excel"], ["Geçmiş dönem ortalaması, yüzdelik dilim"], ["Net Yükseltme Kontrol Listesi"], ["LGS Çalışma Programı (kişisel, haftalık)"], ["Aylık Çalışma Programı (Kolay / Orta / Zor)"], ["MEBİ sonuç PDF'i yükleme (cihazda okunur, öğrenci eşleştirme)", true], ["Deneme Karşılaştırma: yükselen / düşen öğrenciler, şube tablosu", true], ["Çalışma programı: hata konuları öncelikli, hedef okula göre aylık net", true]],
+  deneme: [["Deneme sonuçları, toplu Excel"], ["Geçmiş dönem ortalaması, yüzdelik dilim"], ["Net Yükseltme Kontrol Listesi"], ["LGS Çalışma Programı (kişisel, haftalık)"], ["Aylık Çalışma Programı (Kolay / Orta / Zor)"], ["MEBİ sonuç Excel/PDF yükleme: ders ders doğru-yanlış-boş, sözel ve sayısal ayrı dosyalar birleşir (cihazda okunur)", true], ["Öğrenci deneme kartında doğru/yanlış/boş ve yorum; deneme gidişatı grafiği"], ["Net Aralığı Programı (0-30, 30-50, 50-70, 70+ öğrenci belgeleri)"], ["Deneme Karşılaştırma: yükselen / düşen öğrenciler, şube tablosu", true], ["Çalışma programı: hata konuları öncelikli, hedef okula göre aylık net", true]],
   kazanimlar: [["Etkinlik kartından ilgili PDF sayfasına git"], ["Sınıf rehberlik planı: bu hafta / sıradaki etkinlik kartı"]],
   testler: [["Burdon Dikkat Testi"], ["D2, Frankfurter, Stroop, Çeldiricili Dikkat (ÇDT)"], ["Okul Olgunluğu Taraması, Sesli Okuma Akıcılığı"], ["Bender, Frostig, Gesell, Porteus"], ["WISC-R, Cattell 2A/3A, Metropolitan, Goodenough-Harris"], ["Bir İnsan Çiz (Koppitz), Louisa Düss"], ["SCAS-Çocuk, CDI, Beck, Conners, BEİER"], ["Mesleki Eğilim, Kuder, 16PF"], ["BİLPRO, CAS, otizm taraması, ÖÖG ön-tarama"], ["Dikkat Güçlendirme, Okuma-Yazma Destek, Kaynaştırma (BEP)"], ["Düzey taramaları (grafikli analiz)"], ["Tekrarlanan testlerde değişim karşılaştırması"], ["Tarama Sonuçları sütunu (ders bazında işlevsel düzey)"], ["Boş form yazdır: ÖÖG, CAST, PASS, SCAS, Sınav Kaygısı…"]],
   risk: [["Risk listesi ve vaka adımları"], ["Birleşik Sinyal, Takip Boşluğu, Veli Görüşülmedi"], ["AI / Manuel sonuç değerlendirmesi"]],
@@ -63742,7 +63822,7 @@ const SEMA_ICERIK = {
   kriz: [["Kriz müdahale kayıtları"]],
   sosyometri: [["3 kriterli sosyometri"], ["Kâğıt form PDF ve hızlı giriş"]],
   sinif_sunumu: [["Sınıfa / veliye gösterilebilir net sunumu"], ["Tam ekran sunum"]],
-  istatistik: [["Görüşme ve kapsam istatistikleri"], ["Aylara göre kırılım"], ["Aylık görüşme grafiği (öğrenci / veli / toplam)"]],
+  istatistik: [["Görüşme ve kapsam istatistikleri"], ["Aylara göre kırılım"], ["Aylık görüşme grafiği (öğrenci / veli / toplam)"], ["Okulumda kimlerle görüştüm? (piktogram: her figür öğrenci, renk ana konu)"], ["Kim neyle geliyor? (kesişim grafikleri: sınıfa göre konular, düzeliyorlar mı, net aralığına göre, risk haritası, kaygı programı)"], ["Ne işe yaradı? (müdahale programlarının ölçülen etkisi)"]],
   isci_raporu: [["Günlük öncelikler"], ["Veri Bekçisi"], ["Akademik uyarılar"], ["Açılış kartı: bugün dikkat isteyenler"]],
   ayarlar: [["Kademe ve sınav türü"], ["Yedek al / geri yükle (birleştirme modu)"], ["Yedek hatırlatma (30 gün)"], ["Kayıp Kayıt Bul (son silinenler)"], ["Gizlilik kalkanı ve cihazda şifreleme"], ["Ekran düzeni bekçisi"], ["Bildirim ayarları"], ["Asistan mikrofonu buradan açılır", true]],
 };
@@ -65450,7 +65530,7 @@ const SEKME_ACIKLAMALARI = {
   sinif_profili: "Sınıf bazında genel görünüm: öğrenci listesi, Öncelik Listesi, Risk Haritası, net tablosu/grafiği ve Sınıf Haritası yazdırma.",
   devamsizlik: "Öğrencilerin devamsızlık günlerini kaydet, ani artışları takip et.",
   risk: "Riskli gördüğün öğrencileri işaretle, önceliklendir ve takip et.",
-  deneme: "Deneme (D1, D2, …) sonuçlarını gir; toplu Excel yükleme de burada.",
+  deneme: "Deneme (D1, D2, …) sonuçlarını gir; toplu yükleme de burada: MEBİ'nin Excel ya da PDF dosyası ders ders (doğru, yanlış, boş) okunur, sözel ve sayısal ayrı dosyalar aynı denemede birleşir. Net Aralığı Programı (0-30, 30-50, 50-70, 70+) da burada.",
   net_haritasi: "Öğrencinin net gelişimini görsel takip et; ayrıntılı deneme sonucu girildiyse konu bazlı tamamlanma analizini de burada görürsün.",
   konu_haritasi: "Öğrencinin hangi konuları tamamladığını / tekrar etmesi gerektiğini kaydet.",
   testler: "Standart test sonuçlarını gir ve programdaki araçları uygula: Bir İnsan Çiz (fotoğrafla), ÇDT dikkat testi, Dikkat Güçlendirme Programı, Okuma-Yazma Destek Programı (değerlendirme, bireysel plan, haftalık akıcılık izleme), Kaynaştırma Eğitsel Değerlendirme (eğitsel performans, BEP taslağı, öğretmen uyarlamaları, Bireysel Gelişim Raporu), SCAS, BEİER, Mesleki Eğilim, BİLPRO, düzey taramaları — hepsi rapora otomatik eklenir.",
@@ -65467,7 +65547,7 @@ const SEKME_ACIKLAMALARI = {
   sosyometri: "Sınıf içi akran ilişkilerini ölçen anketi uygula ve analiz et — hiç seçilmeyen öğrenciyi burada görürsün.",
   uyum_izleme: "Öğrencinin okula/sınıfa uyumunu zaman içinde izle.",
   isci_raporu: "Günlük öncelik özetini ve dikkat gerektiren noktaları otomatik gösterir.",
-  istatistik: "Görüşme, risk ve kapsam istatistiklerini genel ve sınıf bazında gösterir.",
+  istatistik: "Görüşme, risk ve kapsam istatistiklerini genel ve sınıf bazında gösterir. Ayrıca: \"Okulumda kimlerle görüştüm?\" piktogramı, \"Kim neyle geliyor?\" kesişim grafikleri (sınıfa göre konular, düzeliyorlar mı, net aralığına göre, risk haritası, kaygı programı) ve \"Ne işe yaradı?\" paneli.",
   prof_danisma: "Süpervizyon amaçlı mesleki soru-cevap ve danışma alanı.",
   asistan: "Kendi asistanın: işi yazarak söyle, programdaki verilere bakıp yapsın; kayıt eklemeden önce onay ister.",
   ayarlar: "Okul kademesi, sınav türü, yedek alma/geri yükleme (30 günde bir hatırlatır) ve bildirim ayarları.",
@@ -66538,7 +66618,7 @@ function pdrBaslangicSekmesi() {
             profNotlari={profNotlari} setProfNotlari={setProfNotlari}
             bilproDegerlendirmeler={bilproDegerlendirmeler} oogDegerlendirmeler={oogDegerlendirmeler} castDegerlendirmeler={castDegerlendirmeler}
             pasDegerlendirmeler={pasDegerlendirmeler} pasPerformanslar={pasPerformanslar}
-            ekVeri={{ sinavKaygisi, hazirlikNotlari, ilerlemeNotlari, riskHaritasi, sosyometri, netHaritasiKayitlari, krizKayitlari, grupCalismalari }}
+            ekVeri={{ sinavKaygisi, hazirlikNotlari, ilerlemeNotlari, riskHaritasi, sosyometri, netHaritasiKayitlari, krizKayitlari, grupCalismalari, zihinHaritasi }}
           />
         )}
         {/* ── PDR ASİSTANI: her ekranda bas-konuş düğmesi ── */}
@@ -66562,7 +66642,7 @@ function pdrBaslangicSekmesi() {
             profNotlari={profNotlari} setProfNotlari={setProfNotlari}
             bilproDegerlendirmeler={bilproDegerlendirmeler} oogDegerlendirmeler={oogDegerlendirmeler} castDegerlendirmeler={castDegerlendirmeler}
             pasDegerlendirmeler={pasDegerlendirmeler} pasPerformanslar={pasPerformanslar}
-            ekVeri={{ sinavKaygisi, hazirlikNotlari, ilerlemeNotlari, riskHaritasi, sosyometri, netHaritasiKayitlari, krizKayitlari, grupCalismalari }}
+            ekVeri={{ sinavKaygisi, hazirlikNotlari, ilerlemeNotlari, riskHaritasi, sosyometri, netHaritasiKayitlari, krizKayitlari, grupCalismalari, zihinHaritasi }}
           />
         )}
 

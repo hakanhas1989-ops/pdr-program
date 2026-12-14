@@ -52656,6 +52656,8 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
   }));
   const denemeAvg = denemeGirilen.length ? (denemeGirilen.reduce((s,d)=>s+d.toplam,0)/denemeGirilen.length).toFixed(1) : null;
   // Okulun deneme verisi (öğrenci gidişatındaki zorluk düzeltmesi için; cihazda hesaplanır)
+  // Okulda MEBİ sıralaması olan denemelerden puan → Türkiye yüzdeliği eğrisi (sıralaması henüz yayınlanmamış denemeye puandan tahmin için)
+  const puanYuzdelikEgri = useMemo(() => pdrPuanYuzdelikEgrisi(denemeler), [denemeler]);
   const denemeHedef = pdrDenemeHedefTaban(pdrSeciliOgr(kayitliListesi, seciliOgrenci, aktifOgrenci));
   const okulDenemeD = useMemo(() => denemeKarsilastirmaVerisi(denemeler, kayitliListesi, dersler), [denemeler, kayitliListesi, dersler]);
 
@@ -53384,7 +53386,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                           <span style={{ fontSize: 12.5, fontWeight: 600, color:TEXT }}>Deneme {d.no}<PdrDenemeFarkCipi fark={pdrDenemeGidisat(denemeGirilen, dersler).farklar[d.no]} /></span>
                           <span style={{ fontSize:20, fontWeight: 800, color:c }}>{d.toplam.toFixed(1)}</span>
                         </div>
-                        <PdrDenemeYuzdelikSatiri nets={d.nets} toplam={d.toplam} dersler={dersler} hedef={denemeHedef} />
+                        <PdrDenemeYuzdelikSatiri nets={d.nets} toplam={d.toplam} dersler={dersler} hedef={denemeHedef} egri={puanYuzdelikEgri} />
                         <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:4 }}>
                           {dersler.map(ld => {
                             const val = parseFloat(d.nets?.[ld.key])||0;
@@ -54206,19 +54208,40 @@ function pdrDenemeHedefTaban(ogr) {
   const t = l.find(x => x.okul === h.okul && (!h.alan || !x.alan || x.alan === h.alan)) || l.find(x => x.okul === h.okul);
   return { okul: h.okul, yuzdelik: t && t.yuzdelik != null ? t.yuzdelik : null, taban: t ? t.taban : null };
 }
+// Okuldaki tüm öğrencilerin, MEBİ sıralaması bilinen denemelerindeki (puan, Türkiye yüzdeliği) çiftleri → 10 puanlık
+// dilimlerde ortanca, puan arttıkça yüzdelik azalacak biçimde düzeltilmiş eğri. MEBİ puanı Türkiye geneline göre
+// ölçeklendiği için aynı puan farklı denemelerde yaklaşık aynı yüzdeliğe düşer.
+function pdrPuanYuzdelikEgrisi(denemeler) {
+  const c = [];
+  Object.values(denemeler || {}).forEach(od => Object.entries(od || {}).forEach(([no, n]) => { if (no === "7sinif" || !n) return; const p = parseFloat(n._puan), y = parseFloat(n._yuzdelik); if (!isNaN(p) && !isNaN(y)) c.push([p, y]); }));
+  if (c.length < 30) return null;
+  const kova = {}; c.forEach(([p, y]) => { (kova[Math.round(p / 10) * 10] ||= []).push(y); });
+  let e = Object.entries(kova).filter(([, l]) => l.length >= 3).map(([p, l]) => { l.sort((a, b) => a - b); return [+p, l[Math.floor(l.length / 2)]]; }).sort((a, b) => a[0] - b[0]);
+  for (let i = e.length - 2; i >= 0; i--) if (e[i][1] < e[i + 1][1]) e[i][1] = e[i + 1][1]; // puan arttıkça yüzdelik artmaz
+  return e.length >= 3 ? e : null;
+}
+function pdrPuandanYuzdelik(egri, p) {
+  if (!egri || p == null || p < egri[0][0] - 10 || p > egri[egri.length - 1][0] + 10) return null;
+  if (p <= egri[0][0]) return egri[0][1]; if (p >= egri[egri.length - 1][0]) return egri[egri.length - 1][1];
+  for (let i = 0; i < egri.length - 1; i++) { const [p1, y1] = egri[i], [p2, y2] = egri[i + 1]; if (p >= p1 && p <= p2) return y1 + (p - p1) / (p2 - p1) * (y2 - y1); }
+  return null;
+}
 // Deneme kartı satırı: puan + Türkiye yüzdeliği (MEBİ "Gen. Sıra" varsa gerçek; yoksa okulun LGS 2026 verisinden net karşılığı tahmini) + hedef okul kıyası
-function PdrDenemeYuzdelikSatiri({ nets, toplam, dersler, hedef }) {
+function PdrDenemeYuzdelikSatiri({ nets, toplam, dersler, hedef, egri }) {
   const lgsMi = (dersler || []).some(d => d.key === "mat") && (dersler || []).some(d => d.key === "turkce");
   const n = nets || {}, gercek = n._yuzdelik != null && n._yuzdelik !== "" ? +n._yuzdelik : null, puan = n._puan != null && n._puan !== "" ? +n._puan : null;
-  const tah = lgsMi && toplam > 0 && gercek == null ? ksNetPuanTahmin(toplam) : null;
+  // Sıra yoksa: önce aynı denemenin puanından (okulun MEBİ sıralamalı denemelerine göre), puan da yoksa netten LGS karşılığı
+  const pTah = gercek == null && puan != null ? pdrPuandanYuzdelik(egri, puan) : null;
+  const tah = lgsMi && toplam > 0 && gercek == null && pTah == null ? ksNetPuanTahmin(toplam) : null;
   if (gercek == null && puan == null && !tah) return null;
-  const y = gercek != null ? gercek : tah ? tah.yuzdelik : null, f = v => String(Math.round(v * 100) / 100).replace(".", ",");
+  const y = gercek != null ? gercek : pTah != null ? +pTah.toFixed(1) : tah ? tah.yuzdelik : null, f = v => String(Math.round(v * 100) / 100).replace(".", ",");
   const hd = hedef && hedef.yuzdelik != null && y != null ? { ...hedef, icinde: y <= hedef.yuzdelik } : null;
   return (
     <div data-testid="deneme-yuzdelik" style={{ fontSize: 11.5, color: TEXT, background: BG, borderRadius: 8, padding: "5px 8px", marginBottom: 6, lineHeight: 1.5 }}>
       {puan != null && <span>Puan <b>{f(puan)}</b>{y != null ? " · " : ""}</span>}
       {gercek != null ? <span title={`Türkiye sırası ${n._sira}`}>Türkiye yüzdeliği <b>%{f(gercek)}</b> <span style={{ color: MUTED }}>({String(n._sira || "").replace("/", " / ")})</span></span>
-        : tah ? <span>LGS karşılığı ≈ <b>%{f(tah.yuzdelik)}</b> <span style={{ color: MUTED }}>({puan == null ? `≈${tah.puan} puan; ` : ""}bu net, okulun 2026 LGS sonuçlarına göre — tahmin)</span></span> : null}
+        : pTah != null ? <span data-yuzdelik-tur="puan">Türkiye yüzdeliği ≈ <b>%{f(+pTah.toFixed(1))}</b> <span style={{ color: MUTED }}>(puana göre tahmin; MEBİ sıralaması yayınlanınca kesinleşir)</span></span>
+        : tah ? <span data-yuzdelik-tur="lgs">LGS karşılığı ≈ <b>%{f(tah.yuzdelik)}</b> <span style={{ color: MUTED }}>({puan == null ? `≈${tah.puan} puan; ` : ""}bu net, okulun 2026 LGS sonuçlarına göre — tahmin)</span></span> : null}
       {hd && <div data-testid="deneme-hedef" style={{ color: hd.icinde ? "#1A8C5B" : "#B45309" }}>🎯 {hd.okul}: taban %{f(hd.yuzdelik)} — {hd.icinde ? "bu sonuçla tabanın içinde" : `tabanın ${f(y - hd.yuzdelik)} yüzdelik dilim gerisinde`}</div>}
     </div>
   );

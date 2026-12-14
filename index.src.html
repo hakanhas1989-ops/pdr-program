@@ -20611,8 +20611,11 @@ const KS_OZEL_YETENEK_BILGI = "Özel yetenek sınavıyla alır, LGS puanı gerek
 function ksOzelYetenekSatirlar() {
   return KS_OZEL_YETENEK_OKULLARI.split("\n").map(sat => { const [ilce, okul, tur, alan, pansiyon] = sat.split("|"); return { ilce, okul, tur, alan, pansiyon, taban: null, yuzdelik: null, ozel: true }; });
 }
-// Yaklaşık net → puan → yüzdelik (2025-2026 sonuçlarından derlenmiş, ±; o yılın soru zorluğuna ve ortalamalara göre değişir)
-const KS_LGS_NET_PUAN = [[90, 500, 0.01], [85, 482, 0.3], [80, 462, 1.2], [75, 442, 3.5], [70, 422, 7], [65, 400, 12], [60, 380, 18], [55, 355, 25], [50, 330, 34], [45, 305, 43], [40, 280, 53], [30, 235, 70], [20, 195, 85]];
+// Yaklaşık net → puan → yüzdelik. 15.12.2026'da OKULUN KENDİ LGS 2026 sonuçlarıyla ayarlandı (isimsiz 424 öğrencinin
+// toplam net + genel yüzdelik çifti; her net için ±2,5 net penceresinde tek yönlü düzeltilmiş ortanca). Puan: yüzdelik ≤%11'de
+// okulun gerçek puan–yüzdelik listesinden, üstünde 2025-26 genel tablosundan (sürekli olacak şekilde kaydırılarak). ± tahmindir;
+// her yıl soru zorluğu ve ortalamalarla değişir. Yeni yılın sonuçları gelince aynı yöntemle yenilenir.
+const KS_LGS_NET_PUAN = [[90, 500, 0.01], [85, 468, 1.44], [80, 455, 2.6], [75, 439, 4.36], [70, 421, 6.64], [65, 399, 10.26], [60, 386, 13.63], [55, 373, 18.14], [50, 364, 21.13], [45, 349, 26.36], [40, 335, 32.31], [35, 324, 36.27], [30, 306, 42.75], [25, 286, 50.76], [20, 265, 58.82], [15, 243, 66.8], [10, 218, 76.5], [5, 187, 87.58], [0, 174, 91.88]];
 const KS_TABAN_TUR_AD = { fen: "Fen Lisesi", anadolu: "Anadolu Lisesi", sosyal: "Sosyal Bilimler Lisesi", aihl: "Anadolu İmam Hatip", mtal: "Mesleki ve Teknik" };
 function ksTabanSatirlar() {
   const l = [];
@@ -52653,6 +52656,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
   }));
   const denemeAvg = denemeGirilen.length ? (denemeGirilen.reduce((s,d)=>s+d.toplam,0)/denemeGirilen.length).toFixed(1) : null;
   // Okulun deneme verisi (öğrenci gidişatındaki zorluk düzeltmesi için; cihazda hesaplanır)
+  const denemeHedef = pdrDenemeHedefTaban(pdrSeciliOgr(kayitliListesi, seciliOgrenci, aktifOgrenci));
   const okulDenemeD = useMemo(() => denemeKarsilastirmaVerisi(denemeler, kayitliListesi, dersler), [denemeler, kayitliListesi, dersler]);
 
   // Sınıf düğmeleri de seçili kademeye göre süzülür (ilkokul seçiliyken ortaokul sınıfları görünmez; veri silinmez, sadece gizlenir)
@@ -53380,6 +53384,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                           <span style={{ fontSize: 12.5, fontWeight: 600, color:TEXT }}>Deneme {d.no}<PdrDenemeFarkCipi fark={pdrDenemeGidisat(denemeGirilen, dersler).farklar[d.no]} /></span>
                           <span style={{ fontSize:20, fontWeight: 800, color:c }}>{d.toplam.toFixed(1)}</span>
                         </div>
+                        <PdrDenemeYuzdelikSatiri nets={d.nets} toplam={d.toplam} dersler={dersler} hedef={denemeHedef} />
                         <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:4 }}>
                           {dersler.map(ld => {
                             const val = parseFloat(d.nets?.[ld.key])||0;
@@ -54194,6 +54199,30 @@ function pdrDenemeGidisat(denemeler, dersler) {
   return out;
 }
 // ===== ÖĞRENCİ DENEME GİDİŞATI BİTİŞ =====
+// Öğrencinin ilk hedef okulu ve taban yüzdeliği (lise taban listesinden)
+function pdrDenemeHedefTaban(ogr) {
+  const h = ogr && (ogr.hedefOkullar || [])[0]; if (!h) return null;
+  let l = []; try { l = pdrTabanListesi(); } catch (e) {}
+  const t = l.find(x => x.okul === h.okul && (!h.alan || !x.alan || x.alan === h.alan)) || l.find(x => x.okul === h.okul);
+  return { okul: h.okul, yuzdelik: t && t.yuzdelik != null ? t.yuzdelik : null, taban: t ? t.taban : null };
+}
+// Deneme kartı satırı: puan + Türkiye yüzdeliği (MEBİ "Gen. Sıra" varsa gerçek; yoksa okulun LGS 2026 verisinden net karşılığı tahmini) + hedef okul kıyası
+function PdrDenemeYuzdelikSatiri({ nets, toplam, dersler, hedef }) {
+  const lgsMi = (dersler || []).some(d => d.key === "mat") && (dersler || []).some(d => d.key === "turkce");
+  const n = nets || {}, gercek = n._yuzdelik != null && n._yuzdelik !== "" ? +n._yuzdelik : null, puan = n._puan != null && n._puan !== "" ? +n._puan : null;
+  const tah = lgsMi && toplam > 0 && gercek == null ? ksNetPuanTahmin(toplam) : null;
+  if (gercek == null && puan == null && !tah) return null;
+  const y = gercek != null ? gercek : tah ? tah.yuzdelik : null, f = v => String(Math.round(v * 100) / 100).replace(".", ",");
+  const hd = hedef && hedef.yuzdelik != null && y != null ? { ...hedef, icinde: y <= hedef.yuzdelik } : null;
+  return (
+    <div data-testid="deneme-yuzdelik" style={{ fontSize: 11.5, color: TEXT, background: BG, borderRadius: 8, padding: "5px 8px", marginBottom: 6, lineHeight: 1.5 }}>
+      {puan != null && <span>Puan <b>{f(puan)}</b>{y != null ? " · " : ""}</span>}
+      {gercek != null ? <span title={`Türkiye sırası ${n._sira}`}>Türkiye yüzdeliği <b>%{f(gercek)}</b> <span style={{ color: MUTED }}>({String(n._sira || "").replace("/", " / ")})</span></span>
+        : tah ? <span>LGS karşılığı ≈ <b>%{f(tah.yuzdelik)}</b> <span style={{ color: MUTED }}>({puan == null ? `≈${tah.puan} puan; ` : ""}bu net, okulun 2026 LGS sonuçlarına göre — tahmin)</span></span> : null}
+      {hd && <div data-testid="deneme-hedef" style={{ color: hd.icinde ? "#1A8C5B" : "#B45309" }}>🎯 {hd.okul}: taban %{f(hd.yuzdelik)} — {hd.icinde ? "bu sonuçla tabanın içinde" : `tabanın ${f(y - hd.yuzdelik)} yüzdelik dilim gerisinde`}</div>}
+    </div>
+  );
+}
 function PdrDenemeGidisatPaneli({ denemeler, dersler, okulD }) {
   const g = useMemo(() => pdrDenemeGidisat(denemeler, dersler), [denemeler, dersler]);
   // Zorluk düzeltmesi: aynı ilk ve son denemeye giren okul öğrencilerinin ortalama değişimi
@@ -54526,13 +54555,17 @@ async function pdrMebiPdfOku(file) {
       nets[d.key] = String(+Net.toFixed(2)); dyb[d.key] = { d: D, y: Y, b: B };
       if (Math.abs(D + Y + B - d.maks) > 0.01 || Math.abs((D - Y / 3) - Net) > 0.05) supheli = true;
     });
-    sonuc.push({ ad, sinif, no, puan, nets, dyb, supheli, toplam: +Object.values(nets).reduce((t, v) => t + (parseFloat(v) || 0), 0).toFixed(2) });
+    // Türkiye sırası: soldan ilk "sıra/katılımcı" (Gen. Sıra; il/ilçe/okul sıraları sonra gelir ve daha küçüktür)
+    const sira = pdrMebiSiraCoz(r.slice().sort((a, b) => a.x - b.x).map(o => o.s).join(" ").replace(/\s*\/\s*/g, "/"));
+    sonuc.push({ ad, sinif, no, puan, sira, nets, dyb, supheli, toplam: +Object.values(nets).reduce((t, v) => t + (parseFloat(v) || 0), 0).toFixed(2) });
   });
   return { satirlar: sonuc, atlanan, sayfa: pdf.numPages, dersSiraBaslikta: !!dersSira, dersler: sira.map(d => d.key) };
 }
 // MEBİ "Okul Raporu" Excel'i (sözel ya da sayısal bölüm ayrı, ya da tek dosya): başlık satırını bulur,
 // her ders için D / Y / B / Net sütunlarını okur. Ders sütunu yoksa null döner (yalnız toplam net biçimi).
 const PDR_MEBI_EXCEL_DERS = [["sosyal", /INKILA/], ["din", /DIN KULT|^DIN\b/], ["ingilizce", /YABANCI|INGILIZ/], ["mat", /MATEMAT/], ["fen", /FEN BIL|^FEN\b/], ["turkce", /TURKCE/]];
+// MEBİ "Gen. Sıra" hücresi: "110741/275732" → Türkiye sırası / katılımcı. Yalnız Türkiye ölçeği (≥10.000 katılımcı) kabul edilir
+function pdrMebiSiraCoz(v) { const m = /(\d{1,7})\s*\/\s*(\d{4,7})/.exec(String(v ?? "")); if (!m) return null; const a = +m[1], n = +m[2]; return n >= 10000 && a >= 1 && a <= n ? { s: a, n } : null; }
 function pdrMebiExcelOku(rows) {
   const h = (rows || []).slice(0, 8).findIndex(r => (r || []).some(c => /AD SOYAD|ADI SOYADI/.test(pdrExcelNorm(c))));
   if (h < 0) return null;
@@ -54546,7 +54579,7 @@ function pdrMebiExcelOku(rows) {
   const dersler = PDR_MEBI_DERS.filter(d => sut[d.key] && (sut[d.key].net != null || (sut[d.key].d != null && sut[d.key].y != null)));
   if (!dersler.length) return null;
   const bul = (re) => bas.findIndex(t => re.test(t));
-  const cAd = bul(/AD SOYAD|ADI SOYADI/), cSinif = bul(/^SINIF/), cSube = bul(/^SUBE/), cNo = bul(/OKUL NO|NUMARA|^NO$/), cPuan = bul(/HAM PUAN|^PUAN$/);
+  const cAd = bul(/AD SOYAD|ADI SOYADI/), cSinif = bul(/^SINIF/), cSube = bul(/^SUBE/), cNo = bul(/OKUL NO|NUMARA|^NO$/), cPuan = bul(/HAM PUAN|^PUAN$/), cSira = bul(/^GEN\.? ?SIRA|^GENEL SIRA/);
   const sayi = (v) => { if (typeof v === "number") return v; const s = String(v ?? "").trim(); return s === "" ? null : pdrMebiSayi(s); };
   const satirlar = [], atlanan = [];
   rows.slice(h + 1).forEach(r => {
@@ -54565,7 +54598,7 @@ function pdrMebiExcelOku(rows) {
     });
     if (bos) { atlanan.push(ad); return; }
     const p = cPuan >= 0 ? sayi(r[cPuan]) : null;
-    satirlar.push({ ad, sinif, no: cNo >= 0 ? String(r[cNo] ?? "").trim() : "", puan: p != null && p > 0 ? p : null, nets, dyb, supheli, toplam: +Object.values(nets).reduce((t, v) => t + (parseFloat(v) || 0), 0).toFixed(2) });
+    satirlar.push({ ad, sinif, no: cNo >= 0 ? String(r[cNo] ?? "").trim() : "", puan: p != null && p > 0 ? p : null, sira: cSira >= 0 ? pdrMebiSiraCoz(r[cSira]) : null, nets, dyb, supheli, toplam: +Object.values(nets).reduce((t, v) => t + (parseFloat(v) || 0), 0).toFixed(2) });
   });
   return { satirlar, atlanan, sayfa: null, dersSiraBaslikta: true, dersler: dersler.map(d => d.key) };
 }
@@ -54626,7 +54659,9 @@ function DenemeGuncelYilTopluYukle({ ogrenciler, denemeler, setDenemeler, onKapa
       const tam = (pdfOnizleme.dersler || []).length >= 6, eski = tam ? {} : { ...(mevcut[denemeNo] || {}) };
       delete eski._topluNet;
       const puan = x.puan != null ? x.puan : eski._puan;
-      yeni[key] = { ...mevcut, [denemeNo]: { ...eski, ...x.nets, girisTarihi: today(), _kaynak: pdfOnizleme.tur || "MEBİ PDF", ...(puan != null ? { _puan: puan } : {}), _dyb: { ...(eski._dyb || {}), ...x.dyb } } };
+      // Türkiye sırası → gerçek Türkiye yüzdeliği (sıra / katılımcı × 100); yeni dosyada yoksa eskisi korunur
+      const sira = x.sira ? { _sira: `${x.sira.s}/${x.sira.n}`, _yuzdelik: +(100 * x.sira.s / x.sira.n).toFixed(2) } : (eski._sira ? { _sira: eski._sira, _yuzdelik: eski._yuzdelik } : {});
+      yeni[key] = { ...mevcut, [denemeNo]: { ...eski, ...x.nets, girisTarihi: today(), _kaynak: pdfOnizleme.tur || "MEBİ PDF", ...(puan != null ? { _puan: puan } : {}), ...sira, _dyb: { ...(eski._dyb || {}), ...x.dyb } } };
       islenen++;
     });
     setDenemeler(yeni); await saveDenemeler(yeni);

@@ -54567,8 +54567,13 @@ const PDR_MEBI_EXCEL_DERS = [["sosyal", /INKILA/], ["din", /DIN KULT|^DIN\b/], [
 // MEBİ "Gen. Sıra" hücresi: "110741/275732" → Türkiye sırası / katılımcı. Yalnız Türkiye ölçeği (≥10.000 katılımcı) kabul edilir
 function pdrMebiSiraCoz(v) { const m = /(\d{1,7})\s*\/\s*(\d{4,7})/.exec(String(v ?? "")); if (!m) return null; const a = +m[1], n = +m[2]; return n >= 10000 && a >= 1 && a <= n ? { s: a, n } : null; }
 function pdrMebiExcelOku(rows) {
-  const h = (rows || []).slice(0, 8).findIndex(r => (r || []).some(c => /AD SOYAD|ADI SOYADI/.test(pdrExcelNorm(c))));
-  if (h < 0) return null;
+  const adRe = /AD SOYAD|ADI SOYADI|AD-SOYAD|ADI-SOYADI|OGRENCI ADI|^ADI$|^AD$|^ISIM/;
+  const h = (rows || []).slice(0, 8).findIndex(r => (r || []).some(c => adRe.test(pdrExcelNorm(c))));
+  if (h < 0) {
+    // MEBİ "Okul Raporu" gibi isimsiz dosya: ders sütunları var ama ad yok → öğrenciyle eşleştirilemez, açık mesaj ver
+    const isimsiz = (rows || []).slice(0, 8).some(r => (r || []).some(c => PDR_MEBI_EXCEL_DERS.some(([, re]) => re.test(pdrExcelNorm(c)))));
+    return isimsiz ? { hata: "isimsiz", satirlar: [] } : null;
+  }
   const bas = rows[h].map(pdrExcelNorm), sut = {};
   bas.forEach((t, j) => {
     const d = PDR_MEBI_EXCEL_DERS.find(([, re]) => re.test(t)); if (!d) return;
@@ -54579,11 +54584,12 @@ function pdrMebiExcelOku(rows) {
   const dersler = PDR_MEBI_DERS.filter(d => sut[d.key] && (sut[d.key].net != null || (sut[d.key].d != null && sut[d.key].y != null)));
   if (!dersler.length) return null;
   const bul = (re) => bas.findIndex(t => re.test(t));
-  const cAd = bul(/AD SOYAD|ADI SOYADI/), cSinif = bul(/^SINIF/), cSube = bul(/^SUBE/), cNo = bul(/OKUL NO|NUMARA|^NO$/), cPuan = bul(/HAM PUAN|^PUAN$/), cSira = bul(/^GEN\.? ?SIRA|^GENEL SIRA/);
+  // Ad ve soyad ayrı sütunlardaysa ("Adı" + "Soyadı") birleştirilir
+  const cAd = bul(/AD SOYAD|ADI SOYADI|AD-SOYAD|ADI-SOYADI|OGRENCI ADI|^ISIM/) >= 0 ? bul(/AD SOYAD|ADI SOYADI|AD-SOYAD|ADI-SOYADI|OGRENCI ADI|^ISIM/) : bul(/^ADI?$/), cSoyad = bul(/^SOYADI?$/), cSinif = bul(/^SINIF/), cSube = bul(/^SUBE/), cNo = bul(/OKUL NO|NUMARA|^NO$/), cPuan = bul(/HAM PUAN|^PUAN$/), cSira = bul(/^GEN\.? ?SIRA|^GENEL SIRA/);
   const sayi = (v) => { if (typeof v === "number") return v; const s = String(v ?? "").trim(); return s === "" ? null : pdrMebiSayi(s); };
   const satirlar = [], atlanan = [];
   rows.slice(h + 1).forEach(r => {
-    const ad = String(r[cAd] ?? "").replace(/\s+/g, " ").trim(); if (!ad || !/\p{L}{2,}/u.test(ad)) return;
+    const ad = (String(r[cAd] ?? "") + (cSoyad >= 0 && cSoyad !== cAd ? " " + String(r[cSoyad] ?? "") : "")).replace(/\s+/g, " ").trim(); if (!ad || !/\p{L}{2,}/u.test(ad)) return;
     const s1 = String(cSinif >= 0 ? r[cSinif] ?? "" : "").trim(), s2 = String(cSube >= 0 ? r[cSube] ?? "" : "").replace(/\s*şube(si)?/i, "").trim();
     const sinif = /\p{L}/u.test(s1) ? s1.replace(/\s*şube(si)?/i, "").replace(/\s+/g, "") : (s1 && s2 ? `${s1.replace(/\D/g, "")}-${s2.toLocaleUpperCase("tr")}` : s1);
     const nets = {}, dyb = {}; let supheli = false, bos = true;
@@ -54683,6 +54689,7 @@ function DenemeGuncelYilTopluYukle({ ogrenciler, denemeler, setDenemeler, onKapa
         const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
         if (rows.length < 2) throw new Error("Dosyada veri satırı bulunamadı.");
         const mx = pdrMebiExcelOku(rows);
+        if (mx && mx.hata === "isimsiz") throw new Error("Bu dosyada öğrenci adı yok (MEBİ \"Okul Raporu\" gibi yalnız sınıf/şube ve netler var). Program netleri öğrenciyle adından eşleştirir. MEBİ'den öğrenci adlarının olduğu sonuç listesini (Excel ya da PDF) seçin.");
         if (mx && mx.satirlar.length) { setPdfOnizleme(null); onizlemeKur(mx, file.name, "MEBİ Excel"); setYukleniyor(false); return; }
 
         function trNormalize(s) {

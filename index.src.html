@@ -1620,6 +1620,15 @@ function pdrKalkanGenisMetin(t, o) {
     const al = (k.length > 1 && !pdrKalkanAdDegil(k[1]) && /^[A-ZÇĞİÖŞÜÂÎÛ]/.test(k[1])) ? k.join(" ") : k[0];
     return on + iliski + pdrKalkanGenisKod(o, "KİŞİ", al) + ad.slice(al.length);
   });
+  // "Demir isimli öğrenci", "Ayaz adlı arkadaşı", "Kaan adında biri": isimli/adlı'dan önceki büyük harfli
+  // sözcük(ler) sözlükte olmasa da addır (15.12.2026; soyadı gibi sözlük dışı adlar için).
+  t = t.replace(/(^|[^\p{L}\p{N}\]])((?:[A-ZÇĞİÖŞÜÂÎÛ][\p{L}]+\s+){0,2}[A-ZÇĞİÖŞÜÂÎÛ][\p{L}]+)(['’][\p{L}]+)?(\s+(?:isimli|isminde|ismindeki|adlı|adındaki|adında)(?![\p{L}]))/gu, (m, on, ad, ek, son) => {
+    const k = ad.split(/\s+/).filter(w => !pdrKalkanAdDegil(w));
+    if (!k.length) return m;
+    const temiz = k.join(" "), i = ad.indexOf(temiz);
+    if (i < 0) return m;
+    return on + ad.slice(0, i) + pdrKalkanGenisKod(o, "KİŞİ", temiz) + ad.slice(i + temiz.length) + (ek || "") + son;
+  });
   // Soyadı sezgisi: "Gülfiye Akbaş", "Elvanur Sağıroğlu" (ad sözlükte olmasa da tipik soyadı sonu)
   t = t.replace(PDR_KALKAN_RE_SOYAD, (m, on, ad, b, soyad) => {
     if (pdrKalkanAdDegil(ad) || pdrKalkanAdDegil(soyad)) return m;
@@ -7879,7 +7888,7 @@ const PDR_NOT_AI_MODELLER = [
   { id: "gemma", ad: "Gemma 4 (ücretsiz)", model: "@cf/google/gemma-4-26b-a4b-it" },
   { id: "gemini", ad: "Gemini Flash (ücretsiz, kotası sınırlı)", model: "gemini-3.6-flash" },
 ];
-const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", ozet: "claude", kutuphane: "claude", icHarita: "claude" };
+const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", doldur: "gemma", ozet: "claude", kutuphane: "claude", icHarita: "claude" };
 function pdrNotAiOku() { try { return { ...PDR_NOT_AI_VARSAYILAN, ...(JSON.parse(localStorage.getItem("pdr_not_ai_model") || "{}")) }; } catch (e) { return { ...PDR_NOT_AI_VARSAYILAN }; } }
 function pdrNotAiYaz(alan, deger) { try { const v = pdrNotAiOku(); v[alan] = deger; localStorage.setItem("pdr_not_ai_model", JSON.stringify(v)); } catch (e) {} try { window.dispatchEvent(new Event("pdr-not-ai-model")); } catch (e) {} }
 function pdrNotAiUcretsizMi(alan) { return pdrNotAiOku()[alan] !== "claude"; }
@@ -23071,6 +23080,106 @@ function DefterFotoAktar({ form, setForm, onDoldu }) {
   );
 }
 
+// 📝 Serbest nottan bölümlü notu doldurma (15.12.2026).
+// Serbest not, defter fotoğrafındaki aynı bölüm listesiyle yapay zekâya gider. Gizlilik: istek gizlilik
+// kalkanından geçer (kayıtlı adlar ve sözlükteki adlar kodlanır, yanıtta cihazda geri çevrilir); istem ayrıca
+// kod olmayan kişi adlarını rolüne çevirmesini ister. AI kayıt yapmaz, serbest notu değiştirmez; var olan
+// kutular silinmez, yalnız eklenir. Konu seçilmemişse önce konu önerilir (konuya özel kutular ona göre açılır).
+function pdrNottanIstem(tur, konu, tarih, metin) {
+  const f = pdrDefterIstem(tur, konu, tarih);
+  const bolumler = f.slice(f.indexOf("BÖLÜMLER:"), f.indexOf("KURALLAR:"));
+  return `Aşağıdaki metin, bir okul psikolojik danışmanının ${String(tur || "Öğrenci").toLocaleLowerCase("tr")} görüşmesi için yazdığı serbest nottur${konu ? ` (konu: ${konu})` : ""}. Notu dikkatle oku ve bölümlere yerleştir.
+
+NOT:
+"""${String(metin || "").slice(0, 8000)}"""
+
+${bolumler}KURALLAR:
+- Yalnız notta YAZANI aktar; yorum, tanı ya da tahmin ekleme. Notta karşılığı olmayan bölümü hiç yazma.
+- Öğrencinin bir sözünü aktarırken, not o sözün hangi soruya ya da duruma cevap olduğunu söylüyorsa bunu da ilgili "_baglam" alanına yaz.
+- Özel adları (MEBİ, LGS, EBA, BİLSEM, RAM, WhatsApp, okul ve platform adları) değiştirmeden aynen yaz.
+- Seçenekli bölümlerde yalnız listedeki ifadeleri aynen kullan; notta açıkça karşılığı olanları seç (ör. mesajlaşma ya da sosyal medya üzerinden olan zorbalık "siber" sayılır).
+- Metin alanlarına notun ilgili kısmını kısa, düzgün cümlelerle yaz; anlamı değiştirme, uydurma.
+- Metinde "Öğrenci-1", "Kişi-1" gibi kodlar varsa onları aynen kullan. Kod olmayan bir kişi adı görürsen adı yazma, rolünü yaz (ör. "sınıf arkadaşı", "annesi").
+- Emin olmadığın yerleri "belirsiz" dizisine kısa maddeler olarak yaz.
+- SADECE şu JSON'u döndür:
+{"bolum":{...},"belirsiz":[]}`;
+}
+async function pdrNottanOku(tur, konu, tarih, metin) {
+  const sistem = "Okul psikolojik danışmanının görüşme notunu forma aktaran yardımcısın. Yalnız yazılanı aktarırsın ve SADECE istenen JSON'u döndürürsün.";
+  const istem = pdrNottanIstem(tur, konu, tarih, metin);
+  let txt = "", model = "";
+  if (pdrNotAiUcretsizMi("doldur")) { const r = await pdrNotAiUcretsiz("doldur", sistem, istem); txt = (r && r.metin) || ""; model = pdrNotAiModelAd(r && r.model) + " (ücretsiz)"; }
+  else {
+    const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 3000, temperature: 0, system: sistem, messages: [{ role: "user", content: istem }] }) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d.error) throw new Error((d.error && (d.error.message || d.error)) || `HTTP ${res.status}`);
+    txt = (d.content || []).map(b => b.text || "").join(""); model = "Claude";
+  }
+  txt = String(txt).replace(/<think>[\s\S]*?<\/think>/g, "");
+  let j; try { j = pdrDefterJson(txt); } catch (e) { throw new Error("yanıt biçimi bozuk geldi; tekrar dene ya da başka model seç"); }
+  if (!j || typeof j !== "object") throw new Error("boş yanıt");
+  delete j.ek; j.__model = model; return j;
+}
+function NottanDoldur({ form, setForm, onDoldu }) {
+  const [acik, setAcik] = useState(false);
+  const [durum, setDurum] = useState(""), [sonuc, setSonuc] = useState(null), [konular, setKonular] = useState(null);
+  const metin = String(form.raw || "").trim();
+  const tur = form.meetingType || "Öğrenci";
+  const meshgul = durum.endsWith("…");
+  const doldur = async (konu, alt) => {
+    setKonular(null); setSonuc(null); setDurum("Not okunuyor…");
+    try {
+      const yeniKonu = konu !== undefined && konu !== form.topic;
+      const ai = await pdrNottanOku(tur, yeniKonu ? konu : form.topic, form.tarih, metin);
+      const konuluyap = f => yeniKonu ? { ...f, topic: konu, altKonu: alt || "" } : f;
+      const r = pdrDefterUygula(konuluyap(form), ai);
+      setForm(f => pdrDefterUygula(konuluyap(f), ai).form);
+      try { if (yeniKonu) window.dispatchEvent(new Event("pdr-konu-degisti")); } catch (e) {}
+      setSonuc({ model: ai.__model || "", konu: yeniKonu ? konu + (alt ? " / " + alt : "") : "", dolan: r.dolan.map(s => s.baslik), belirsiz: (Array.isArray(ai.belirsiz) ? ai.belirsiz : []).map(x => String(x)).filter(Boolean).slice(0, 6) });
+      if (onDoldu) onDoldu(r.dolan.map(s => s.id));
+      setDurum("");
+    } catch (e) { setDurum("Doldurulamadı: " + (e.message || e)); }
+  };
+  const basla = async () => {
+    if (!metin) { setDurum("Önce aşağıdaki serbest nota yaz."); return; }
+    if (form.topic || tur === "Öğretmen") return doldur();
+    setSonuc(null); setDurum("Konu öneriliyor…");
+    let l = [];
+    try { l = await pdrKonuOnerAI(metin, null); } catch (e) { l = []; }
+    if (!l.length) l = pdrKonuOnerYerel(metin);
+    setDurum(""); setKonular(l.slice(0, 4));
+  };
+  const btn = (renk, dolu) => ({ padding: "6px 11px", borderRadius: 8, fontSize: 12.5, fontWeight: 800, cursor: "pointer", border: `1.5px solid ${renk}`, background: dolu ? renk : "#fff", color: dolu ? "#fff" : renk });
+  if (!acik) return <button data-testid="nottan-ac" onClick={() => setAcik(true)} style={{ ...btn(ACCENT, false), width: "100%", margin: "4px 0 2px", borderStyle: "dashed" }}>📝 Serbest nottan doldur</button>;
+  return (
+    <div data-testid="nottan-panel" style={{ background: "#fff", border: `1.5px dashed ${ACCENT}`, borderRadius: 12, padding: 9, margin: "6px 0" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+        <b style={{ fontSize: 12.5, color: ACCENT }}>📝 Serbest nottan doldur</b>
+        <button data-testid="nottan-kapat" onClick={() => { setAcik(false); setDurum(""); setSonuc(null); setKonular(null); }} style={{ background: "none", border: "none", color: MUTED, fontSize: 16, cursor: "pointer" }}>×</button>
+      </div>
+      <div style={{ fontSize: 12, color: TEXT, lineHeight: 1.5, marginBottom: 4 }}>Aşağıya yazdığın serbest not okunur ve kutucuklar doldurulur{!form.topic && tur !== "Öğretmen" ? "; konu seçilmediyse önce konu önerilir" : ""}. Adlar gizlilik kalkanıyla kodlanarak gider. Dolu kutular silinmez, serbest not değişmez; kontrol edip sen kaydedersin.</div>
+      <PdrNotAiSecim alan="doldur" etiket="Dolduracak model" />
+      {!konular && <button data-testid="nottan-doldur" disabled={meshgul} onClick={basla} style={{ ...btn(ACCENT, true), width: "100%", opacity: meshgul ? 0.6 : 1 }}>{meshgul ? durum : (metin ? "Notu oku ve doldur" : "Notu oku ve doldur (önce serbest nota yaz)")}</button>}
+      {konular && <div data-testid="nottan-konular" style={{ marginTop: 4 }}>
+        <div style={{ fontSize: 12, fontWeight: 800, color: "#B45309", marginBottom: 4 }}>Konu seçilmemiş. Önerilen konu:</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          {konular.map((o, i) => <button key={i} data-testid="nottan-konu" onClick={() => doldur(o.topic, o.altKonu)} style={{ ...btn(PURPLE, i === 0), textAlign: "left", fontWeight: 700 }}>{o.topic}{o.altKonu ? " / " + o.altKonu : ""} <span style={{ fontWeight: 600, opacity: .8 }}>· seç ve doldur</span></button>)}
+          {!konular.length && <div style={{ fontSize: 12, color: MUTED }}>Notta belirgin bir konu bulunamadı.</div>}
+          <button data-testid="nottan-konusuz" onClick={() => doldur()} style={btn(MUTED, false)}>Konu seçmeden doldur</button>
+        </div>
+      </div>}
+      {durum && !meshgul && <div data-testid="nottan-durum" style={{ fontSize: 12.5, color: "#C0392B", marginTop: 6 }}>{durum}</div>}
+      {sonuc && <div data-testid="nottan-sonuc" style={{ fontSize: 12.5, lineHeight: 1.5, marginTop: 7, background: "#ECFDF5", borderRadius: 8, padding: "6px 8px" }}>
+        {sonuc.model && <div style={{ fontSize: 11, color: MUTED }}>Okuyan: {sonuc.model}</div>}
+        {sonuc.konu && <div><b>Konu seçildi:</b> {sonuc.konu}</div>}
+        {sonuc.dolan.length ? <div><b>Dolduruldu:</b> {sonuc.dolan.join(", ")}.</div> : <div>Kutulara yerleştirilecek yeni bilgi bulunamadı.</div>}
+        {sonuc.belirsiz.length > 0 && <div style={{ color: "#B45309", marginTop: 3 }}><b>Kontrol et:</b> {sonuc.belirsiz.join(" · ")}</div>}
+        <div style={{ color: MUTED, marginTop: 3 }}>Henüz kaydedilmedi. Kutuları kontrol et, sonra kaydet.</div>
+      </div>}
+    </div>
+  );
+}
 function BolumluNot({ form, setForm, records }) {
   const set = pdrBolumSeti(form.meetingType);
   const b = form.bolum || {};
@@ -23160,6 +23269,7 @@ function BolumluNot({ form, setForm, records }) {
           </div>
         )}
         <DefterFotoAktar form={form} setForm={setForm} onDoldu={ids => setAcik(a => { const n = { ...a }; ids.forEach(i => { n[i] = true; }); return n; })} />
+        <NottanDoldur form={form} setForm={setForm} onDoldu={ids => { setKapali(false); setAcik(a => { const n = { ...a }; ids.forEach(i => { n[i] = true; }); return n; }); }} />
         {!konuSet.length && form.meetingType !== "Öğretmen" && <div style={{ fontSize: 11, color: MUTED, margin: "6px 0 2px" }}>💡 Konu seçersen (ör. Akran / Zorbalık, Akademik, Aile, Sınav Kaygısı) konuya özel alanlar da açılır.</div>}
         <div style={{ marginTop: son ? 0 : 8 }}>
           {[...set.filter(x => x.id !== "plan"), ...konuSet.map(x => ({ ...x, konu: true })), ...set.filter(x => x.id === "plan")].map((s, i, arr) => { const dolu = pdrBolumDolu(s, b), ac = !!acik[s.id]; const ilkKonu = s.konu && !(arr[i - 1] || {}).konu; return (

@@ -7888,7 +7888,7 @@ const PDR_NOT_AI_MODELLER = [
   { id: "gemma", ad: "Gemma 4 (ücretsiz)", model: "@cf/google/gemma-4-26b-a4b-it" },
   { id: "gemini", ad: "Gemini Flash (ücretsiz, kotası sınırlı)", model: "gemini-3.6-flash" },
 ];
-const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", doldur: "gemma", ozet: "claude", kutuphane: "claude", icHarita: "claude", plan: "claude" };
+const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", doldur: "gemma", ozet: "claude", kutuphane: "claude", icHarita: "claude", plan: "claude", deneme: "claude" };
 function pdrNotAiOku() { try { return { ...PDR_NOT_AI_VARSAYILAN, ...(JSON.parse(localStorage.getItem("pdr_not_ai_model") || "{}")) }; } catch (e) { return { ...PDR_NOT_AI_VARSAYILAN }; } }
 function pdrNotAiYaz(alan, deger) { try { const v = pdrNotAiOku(); v[alan] = deger; localStorage.setItem("pdr_not_ai_model", JSON.stringify(v)); } catch (e) {} try { window.dispatchEvent(new Event("pdr-not-ai-model")); } catch (e) {} }
 function pdrNotAiUcretsizMi(alan) { return pdrNotAiOku()[alan] !== "claude"; }
@@ -7901,8 +7901,17 @@ function pdrNotAiModelAd(id) {
 async function pdrNotAiUcretsiz(alan, sistem, metin) {
   const sec = PDR_NOT_AI_MODELLER.find(m => m.id === pdrNotAiOku()[alan]) || PDR_NOT_AI_MODELLER[1];
   const a = pdrAsistanAyarOku();
-  const ayar = { ...a, saglayici: "ucretsiz", ucretsizModel: sec.model, ucretsizUrl: a.ucretsizUrl || PDR_ASISTAN_VARSAYILAN_AYAR.ucretsizUrl, onbellek: false };
-  const r = await ksAsistanModelCagir(ayar, sistem, [{ role: "user", content: metin }], null);
+  const cagir = (model) => ksAsistanModelCagir({ ...a, saglayici: "ucretsiz", ucretsizModel: model, ucretsizUrl: a.ucretsizUrl || PDR_ASISTAN_VARSAYILAN_AYAR.ucretsizUrl, onbellek: false }, sistem, [{ role: "user", content: metin }], null);
+  // Seçilen model boş yanıt verir ya da hata verirse sıradaki ücretsiz model denenir. Gemma seçiliyse veri Google'a
+  // (Gemini ücretsiz katmanı veriyi ürün geliştirmede kullanır) gönderilmez: Gemma → Qwen (ikisi de Cloudflare).
+  const qwen = "@cf/qwen/qwen3.8-27b", gemma = (PDR_NOT_AI_MODELLER.find(m => m.id === "gemma") || {}).model;
+  const sira = pdrAsistanGeminiMi(sec.model) ? [sec.model, gemma, qwen] : [sec.model, qwen];
+  let r = null, ilkHata = null;
+  for (let i = 0; i < sira.length; i++) {
+    try { r = await cagir(sira[i]); if (String((r && r.metin) || "").trim()) { if (i > 0) r = { ...r, yedek: true }; break; } ilkHata = ilkHata || new Error("boş yanıt"); r = null; }
+    catch (e) { ilkHata = ilkHata || e; r = null; }
+  }
+  if (!r) throw ilkHata || new Error("ücretsiz modeller yanıt vermedi");
   try { window.__pdrNotAiSon = { ...(window.__pdrNotAiSon || {}), [alan]: { model: pdrNotAiModelAd(r.model), yedek: !!r.yedek } }; window.dispatchEvent(new Event("pdr-not-ai-model")); } catch (e) {}
   return r;
 }
@@ -22508,6 +22517,10 @@ HEDEF: (Son denemeler icin gercekci hedef net ve hedef okul)
 
 ${kutuphaneOzetleri.length > 0 ? "Kutuphane referanslarindan (varsa yonetmelik/mevzuat maddeleri dahil) yararlan. " : ""}Sade, somut, PDR ve ogr. koçlugu diline uygun yaz. Markdown kullanma.`;
 
+  if (pdrNotAiUcretsizMi("deneme")) {
+    const r = await pdrNotAiUcretsiz("deneme", LGS_KOCLUK, prompt);
+    return String((r && r.metin) || "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+  }
   const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -58025,6 +58038,7 @@ function DenemeTabip({ denemeler, setDenemeler, kayitliListesi, aktifOgrenci, se
                     style={{ width:"100%", padding:"11px", background:"linear-gradient(135deg, #1F7A5A 0%, #0F4D38 100%)", color:"#fff", border:"none", borderRadius: 12, fontSize: 12.5, fontWeight: 600, cursor:"pointer", marginBottom:8 }}>
                     🔒 Kapalı Sistemle Deneme Analizi
                   </button>
+                  <PdrNotAiSecim alan="deneme" etiket="AI analiz modeli" ucretsizNot="Ücretsiz modelde analiz daha yüzeysel olabilir. Görüşme notları da (Kalkan'dan geçirilerek) gider; Gemini'nin ücretsiz katmanı gönderilen veriyi Google ürünlerini geliştirmede kullanır, bu yüzden ücretsizde Gemma önerilir." />
                   <button onClick={() => handleDenemeAnaliz(seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara)} disabled={denemeAiLoading}
                     style={{ width:"100%", padding:"11px", background: denemeAiLoading ? BORDER : PURPLE, color: denemeAiLoading ? MUTED : "#fff", border:"none", borderRadius: 12, fontSize: 12.5, fontWeight: 600, cursor:"pointer", marginBottom: pdrSozlukOku(denemeAnaliz, seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara) ? 12 : 0 }}>
                     {denemeAiLoading ? "⏳ AI analiz yapıyor…" : "✦ AI Deneme & Hazırlık Analizi"}

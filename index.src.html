@@ -7888,7 +7888,7 @@ const PDR_NOT_AI_MODELLER = [
   { id: "gemma", ad: "Gemma 4 (ücretsiz)", model: "@cf/google/gemma-4-26b-a4b-it" },
   { id: "gemini", ad: "Gemini Flash (ücretsiz, kotası sınırlı)", model: "gemini-3.6-flash" },
 ];
-const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", doldur: "gemma", ozet: "claude", kutuphane: "claude", icHarita: "claude" };
+const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", doldur: "gemma", ozet: "claude", kutuphane: "claude", icHarita: "claude", plan: "claude" };
 function pdrNotAiOku() { try { return { ...PDR_NOT_AI_VARSAYILAN, ...(JSON.parse(localStorage.getItem("pdr_not_ai_model") || "{}")) }; } catch (e) { return { ...PDR_NOT_AI_VARSAYILAN }; } }
 function pdrNotAiYaz(alan, deger) { try { const v = pdrNotAiOku(); v[alan] = deger; localStorage.setItem("pdr_not_ai_model", JSON.stringify(v)); } catch (e) {} try { window.dispatchEvent(new Event("pdr-not-ai-model")); } catch (e) {} }
 function pdrNotAiUcretsizMi(alan) { return pdrNotAiOku()[alan] !== "claude"; }
@@ -44938,13 +44938,17 @@ function lgsCozdurKonuOncelik(kayitlar, adet) {
   if (!l.length) return null;
   const tk = (t) => { try { return ksTarihAnahtar(t) || ""; } catch (e) { return String(t || ""); } };
   const son3 = l.slice().sort((a, b) => tk(a.tarih).localeCompare(tk(b.tarih))).slice(-3);
-  const K = {};
+  const K = {}, BEC = {}, TIP = { olumsuz: [0, 0], diger: [0, 0], gorsel: [0, 0] }, ZR = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]];
   son3.forEach((k, i) => { let a; try { a = lgsDenemeAnaliz(k.kitapcik, k.isaret); } catch (e) { return; }
     const sonMu = i === son3.length - 1;
+    a.zayif.forEach(z => { const t = BEC[z.id] = BEC[z.id] || [0, 0]; t[0] += z.hata; t[1] += z.sayi; });
+    Object.keys(TIP).forEach(t => { TIP[t][0] += a.tip[t][0]; TIP[t][1] += a.tip[t][1]; });
+    a.zorluk.forEach((z, zi) => { ZR[zi][0] += z[0]; ZR[zi][1] += z[1]; });
     a.konular.forEach(x => { const y = K[x.ders + "|" + x.konu] = K[x.ders + "|" + x.konu] || { ders: x.ders, konu: x.konu, hata: 0, y: 0, b: 0, sayi: 0, denemeSay: 0, son: null, puan: 0 };
       y.hata += x.hata; y.y += x.y || 0; y.b += x.b || 0; y.sayi += x.sayi; y.denemeSay++; if (sonMu) y.son = { kitapcik: k.kitapcik, no: x.no, hata: x.hata, sayi: x.sayi }; y.puan += x.hata * (sonMu ? 1.5 : 1); }); });
   const liste = Object.values(K).sort((a, b) => b.denemeSay - a.denemeSay || b.puan - a.puan).slice(0, adet || 8);
-  return liste.length ? { liste, denemeler: son3.map(k => lgsKitapcikAd(k.kitapcik)) } : null;
+  const beceri = Object.entries(BEC).filter(([, x]) => x[1] >= 3).map(([id, x]) => ({ ad: LGS_BECERI[id] ? LGS_BECERI[id][0] : id, hata: x[0], sayi: x[1], oran: Math.round(100 * x[0] / x[1]) })).sort((a, b) => b.oran - a.oran).slice(0, 5);
+  return liste.length ? { liste, denemeler: son3.map(k => lgsKitapcikAd(k.kitapcik)), beceri, tip: TIP, zorluk: ZR } : null;
 }
 async function lgsDenemeOku() {
   try { const r = await window.storage.get("pdr-lgs-deneme"); PDR_LGS_DENEME = (r && r.value && JSON.parse(r.value)) || {}; } catch (e) {}
@@ -55199,13 +55203,14 @@ function lgsPlanNetleri(ogrenciDenemeler) {
   // Doğru/yanlış/boş (MEBİ PDF'inden gelen _dyb) — son 3 denemenin toplamı
   const dyb = {}; let dybAdet = 0;
   l.forEach(([, x]) => { if (!x._dyb) return; dybAdet++; LGS_PLAN_DERSLER.forEach(d => { const z = x._dyb[d.key]; if (!z) return; const t = dyb[d.key] = dyb[d.key] || { d: 0, y: 0, b: 0 }; t.d += +z.d || 0; t.y += +z.y || 0; t.b += +z.b || 0; }); });
+  const netSeri = {}; LGS_PLAN_DERSLER.forEach(d => { netSeri[d.key] = l.map(([, x]) => parseFloat(x[d.key])).map(v => isNaN(v) ? null : v); });
   // Denemeden denemeye gidişat için sıralı seri (eskiden yeniye)
   const dybSeri = {}; l.forEach(([, x]) => { if (!x._dyb) return; LGS_PLAN_DERSLER.forEach(d => { const z = x._dyb[d.key]; if (z) (dybSeri[d.key] = dybSeri[d.key] || []).push({ y: +z.y || 0, b: +z.b || 0 }); }); });
   // Deneme başına ortalama (birden çok denemede toplam yerine)
   if (dybAdet > 1) Object.values(dyb).forEach(t => { ["d", "y", "b"].forEach(k => { t[k] = +(t[k] / dybAdet).toFixed(1); }); });
-  return { netler: n, adet: l.length, nolar: l.map(([k]) => k), dyb: dybAdet ? dyb : null, dybAdet, dybSeri: dybAdet ? dybSeri : null };
+  return { netler: n, adet: l.length, nolar: l.map(([k]) => k), dyb: dybAdet ? dyb : null, dybAdet, dybSeri: dybAdet ? dybSeri : null, netSeri };
 }
-function lgsCalismaPlani({ netler, konuVerisi, duzeyKey, tarih, cozdur, dyb, dybAdet, dybSeri, hedef }) {
+function lgsCalismaPlani({ netler, konuVerisi, duzeyKey, tarih, cozdur, dyb, dybAdet, dybSeri, hedef, blokDuzelt }) {
   const N = {}; LGS_PLAN_DERSLER.forEach(d => { const v = parseFloat((netler || {})[d.key]); N[d.key] = isNaN(v) ? 0 : Math.max(-d.maks / 3, Math.min(d.maks, v)); });
   const toplam = +LGS_PLAN_DERSLER.reduce((t, d) => t + N[d.key], 0).toFixed(1);
   const pt = ksNetPuanTahmin(Math.max(0, toplam));
@@ -55234,6 +55239,14 @@ function lgsCalismaPlani({ netler, konuVerisi, duzeyKey, tarih, cozdur, dyb, dyb
   let fark = dersBlok - dersler.reduce((t, d) => t + d.blok, 0);
   const sira = [...dersler].sort((a, b) => b.agirlik - a.agirlik);
   for (let i = 0; fark !== 0 && i < 200; i++) { const d = sira[i % sira.length]; if (fark > 0 && d.blok < ust) { d.blok++; fark--; } else if (fark < 0 && d.blok > alt(d)) { d.blok--; fark++; } }
+  // AI koç önerisi danışman "Uygula" dediyse: ders blokları kaydırılır, haftalık toplam değişmez
+  const duzeltilen = new Set();
+  if (blokDuzelt && blokDuzelt.length) {
+    blokDuzelt.forEach(x => { const d = dersler.find(y => y.key === x.ders); if (!d) return; const yeni = Math.max(1, Math.min(ust + 1, d.blok + x.degisim)); if (yeni !== d.blok) { d.blok = yeni; d.aiDegisim = x.degisim; duzeltilen.add(d.key); } });
+    let f2 = dersBlok - dersler.reduce((t, d) => t + d.blok, 0);
+    const sira2 = sira.filter(d => !duzeltilen.has(d.key));
+    for (let i = 0; f2 !== 0 && sira2.length && i < 200; i++) { const d = sira2[i % sira2.length]; if (f2 > 0 && d.blok < ust) { d.blok++; f2--; } else if (f2 < 0 && d.blok > alt(d)) { d.blok--; f2++; } }
+  }
   // Günlere dağıt: aynı gün aynı dersi iki kez koyma (mümkünse), en ağır dersleri günlere yay
   const gunler = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"].map((ad, i) => ({ ad, haftaSonu: i >= 5, bloklar: [] }));
   const kalan = Object.fromEntries(dersler.map(d => [d.key, d.blok]));
@@ -55382,7 +55395,7 @@ ${kisa ? `<div class="kucuk" style="margin-top:6px"><b>Öncelikli konular:</b> $
 }
 function lgsPlanSayfa2(p) {
   const E = ootEsc;
-  return `<div class="sayfa s2"><div class="iki"><div>
+  return `<div class="sayfa s2">${lgsPlanAiHtml(p.ai)}<div class="iki"><div>
 <h2>Dersler: durum ve haftalık blok</h2>
 <table><tr><th>Ders</th><th>Net</th>${p.dybVar ? `<th>D / Y / B${p.dybAdet > 1 ? " (ort.)" : ""}</th>` : ""}<th style="width:26%">Başarı</th><th>Kaçan net (× katsayı)</th><th>Haftalık çalışma (blok)</th></tr>
 ${p.dersler.map(d => `<tr><td><b style="color:${d.renk}">${E(d.ad)}</b></td><td>${d.net}/${d.maks}</td>${p.dybVar ? `<td>${d.dyb ? `${d.dyb.d} / <b style="color:#C0392B">${d.dyb.y}</b> / <b style="color:#B45309">${d.dyb.b}</b>` : "—"}</td>` : ""}<td><div class="cubuk"><i style="width:${d.oran}%;background:${d.renk}"></i></div><span class="kucuk">%${d.oran}</span></td><td>${d.eksik}${d.kat > 1 ? " ×4" : ""}</td><td><b>${d.blok}</b></td></tr>`).join("")}
@@ -55412,7 +55425,7 @@ const LGS_PLAN_KISISEL_CSS = `@page{size:A4 portrait;margin:10mm}body{margin:0;f
 table.gunSatir th{width:62px;vertical-align:middle;text-align:center}table.gunSatir th.hs{background:#6A4C93}table.gunSatir td{padding:4px}
 .bloklar{display:flex;flex-wrap:wrap;gap:4px}.bloklar .blok{flex:1 1 150px;margin:0}
 tr,.blok,.kart,.kutu,li{break-inside:avoid;page-break-inside:avoid}h2{break-after:avoid}
-.iki{display:block}.iki>div+div{margin-top:4px}
+.iki{display:block}.iki>div+div{margin-top:4px}.aiKoc{background:#F6F3FC;border:1px solid #D9CEF0;border-radius:8px;padding:4px 10px 6px;margin-bottom:6px;font-size:9.6pt;line-height:1.4;break-inside:avoid}.aiKoc h2{color:#5B3F9A;border-color:#D9CEF0;margin-top:4px}.aiKoc p{margin:4px 0}.aiKoc ol{margin:4px 0;padding-left:18px}.aiKoc li{margin:2px 0}
 h1{font-size:16pt}.kart{padding:3px 9px;margin:2px 4px 2px 0}.kart b{font-size:12.5pt}.kart span{font-size:8pt}.kutu{padding:5px 8px;margin:4px 0;font-size:9.3pt;line-height:1.35}h2{margin:8px 0 4px}
 .bloklar .blok{padding:2px 5px}.blok b{font-size:8.4pt}.blok span{font-size:7.8pt;line-height:1.25;display:block}table.gunSatir td{padding:3px}
 .sayfa:not(.s2){page-break-before:auto;break-before:auto;break-inside:avoid;page-break-inside:avoid;margin-top:10px}table.takip th,table.takip td{font-size:8.5pt}table.takip td{height:36px}`;
@@ -55442,6 +55455,134 @@ ${eksikler.length ? `<div class="kutu"><b>Deneme sonucu olmadığı için progra
 ${ozet}${ogrSayfalari}${ortak}${LGS_PLAN_DIP}
 </body></html>`;
 }
+// ── AI koç değerlendirmesi ──
+// Yapay zekâya yalnız sayılar gider (ad, sınıf, okul adı gitmez). Öneri danışman onaylamadan programı değiştirmez.
+const LGS_KOC_SISTEM = `Sen LGS'ye hazırlanan 8. sınıf öğrencilerine çalışan, deneyimli ve eğitimli bir akademik öğrenci koçusun. Okul psikolojik danışmanıyla (rehber öğretmen) birlikte çalışırsın. Önündeki veri bir öğrencinin deneme sonuçları ve programın kurallarla hazırladığı haftalık çalışma programıdır. Görevin bu veriyi derinlemesine okuyup öğrenciye özel, uygulanabilir bir koçluk değerlendirmesi yazmak.
+
+BİLGİ TABANIN
+LGS: 90 soru. Sözel oturum 75 dk (Türkçe 20, İnkılap Tarihi 10, Din Kültürü 10, İngilizce 10); sayısal oturum 80 dk (Matematik 20, Fen Bilimleri 20). 3 yanlış 1 doğruyu götürür. Puan katsayısı Türkçe, Matematik, Fen 4; diğerleri 1 — yani bu üç dersteki 1 net diğerlerindekinin 4 katı değerdedir. Sorular beceri temellidir: uzun metin, grafik-tablo okuma, çıkarım ve çok adımlı problem ağırlıklıdır. Sınav haziran ortasındadır.
+Öğrenme bilimi (kanıtı güçlü yöntemler): (1) Kendini sınama / geri getirme: kapalı kitapla hatırlamaya çalışmak ve soru çözmek, tekrar okumaktan ve altını çizmekten çok daha etkilidir. (2) Aralıklı tekrar: bir konuyu tek oturumda bitirmek yerine günlere yaymak (ör. aynı gün, 3 gün sonra, 1 hafta sonra). (3) Karışık çalışma: konu oturduktan sonra farklı konuların sorularını karışık çözmek ayırt etme becerisini geliştirir; konu henüz oturmamışsa önce tek konu + çözümlü örnek. (4) Çözümlü örnek: başlangıç düzeyinde önce çözülmüş örneği adım adım incelemek, sonra benzerini kendi çözmek. (5) Hata analizi: her yanlış ve boşun kök nedeni ayrılır — bilgi eksikliği, kavram yanılgısı, işlem hatası, okuma/dikkat hatası (soru kökünü, "değildir"i kaçırma), süre baskısı. Nedene göre çare farklıdır. (6) Uygulama niyeti: "Eğer X olursa, o zaman Y yapacağım" biçimindeki planlar alışkanlık kurmayı ve dikkat dağıtıcılara direnmeyi kolaylaştırır. (7) Öz yeterlik: küçük, ulaşılabilir, ölçülebilir hedefler ve çabaya/yönteme yönelik geri bildirim motivasyonu artırır; kıyaslama ve etiketleme düşürür. (8) Uyku, düzenli molalar ve dinlenme günü öğrenmeyi korur; aşırı yüklenme erken tükenmeye yol açar.
+Doğru/yanlış/boş yorumu: boş ağırlıklı → konu eksiği ya da süre yetmemesi (çare: konu + çözümlü örnek, sonra süreli test). Yanlış ağırlıklı → kavram yanılgısı ya da dikkat/okuma hatası (çare: hata defteri, kök neden işaretleme, soru kökünü işaretleyerek okuma). Boşlar azalırken yanlışlar artıyorsa → emin olmadan işaretleme; eleme kuralı öğret (en az bir şıkkı eleyemiyorsan boş bırak). Olumsuz soru kökünde hata oranı yüksekse → okuma/dikkat sorunu. Zor sorularda hata normaldir; kolay-orta sorularda hata önceliklidir, çünkü en hızlı net oradan gelir. Kolay sorulardaki hata çoğu zaman dikkat ya da konu temeli sorunudur.
+Düzeye göre: düşük düzeyde (≈0–40 net) temel konular, kolay-orta soru, kısa oturumlar, küçük başarılar; orta düzeyde aralıklı tekrar, hata defteri, süreli branş testi; yüksek düzeyde süre yönetimi, zor/yeni nesil soru, dikkat hatalarını sıfırlama, tam deneme provası.
+Döneme göre: Eylül–Ocak konu tamamlama; Şubat–Nisan tekrar + deneme; Mayıs–Haziran yeni konu açmadan deneme ve hata defteri.
+
+KURALLARIN
+- Yalnız verilen veriye dayan. Veride olmayan bir şeyi (aile, kaygı, motivasyon, kaynak kitap adı, çalışma saati alışkanlığı) varsayma ve uydurma. Sayıları veride yazdığı gibi aktar.
+- Psikolojik teşhis ya da etiket koyma (kaygı, dikkat eksikliği vb. yazma). Veri bir örüntüye işaret ediyorsa "danışmanla konuşulabilir" diye yalnız danismanaNot alanında belirt.
+- Öğrenciye "sen" diye, sıcak ama net ve kısa cümlelerle yaz; 8. sınıf öğrencisinin anlayacağı dil kullan. Akademik terim yazma.
+- Genel geçer öğüt yazma ("düzenli çalış", "kendine inan" gibi). Her öneri somut olsun: ne yapılacak, ne kadar, ne zaman, hangi konuda. Konu adlarını veride geçtiği gibi kullan.
+- Puan değeri yüksek olanı önceliklendir: katsayı 4 olan derslerdeki ve kolay-orta sorulardaki kayıplar önce gelir.
+- Haftalık program öğrencinin düzeyine ve dönemine göre kurallarla hazırlandı; onu baştan yazma, yalnız gerekiyorsa blok kaydırması öner. Blok önerisinde toplam blok sayısı değişmez: artıların toplamı eksilerin toplamına eşit olsun, bir derse en çok ±2, en çok 4 satır. Veride güçlü bir gerekçe yoksa boş liste döndür.
+- Türkçe yaz.
+
+YANIT: Yalnız şu JSON'u döndür, başka hiçbir şey yazma:
+{"ozet":"4-6 cümle: öğrencinin şu anki durumu ve verideki en önemli örüntü (ör. hangi derste neden puan kaybediyor, gidişat ne söylüyor)","guclu":["verideki 1-2 güçlü yön, sayıyla"],"oncelikler":[{"baslik":"kısa başlık","neden":"veriden gerekçe, sayıyla","nasil":"somut uygulama: ne, ne kadar, ne zaman"}],"blok":[{"ders":"turkce|mat|fen|sosyal|din|ingilizce","degisim":1,"neden":"kısa gerekçe"}],"denemeTaktigi":["deneme sırasında uygulayacağı 2-3 somut kural"],"egerOzaman":["Eğer ..., o zaman ... (2 adet, verideki soruna özel)"],"mesaj":"öğrenciye 1-2 cümle, çabaya ve yönteme odaklı cesaretlendirme","danismanaNot":"rehber öğretmen için 1-2 cümle: izlenmesi gereken nokta"}
+oncelikler tam 3 madde olsun.`;
+function lgsPlanAiVeri(p, ek) {
+  const f = (x) => String(x).replace(".", ",");
+  const st = [];
+  st.push(`Tarih: ${p.okulAyi ? p.okulAyi + ". okul ayı, " : ""}${p.donem.ad}. LGS'ye yaklaşık ${pdrLgsAyKaldi()} ay var.`);
+  st.push(`Düzey: ${p.duzey.ad} (${p.duzey.alt}–${Math.min(90, p.duzey.ust)} net). Toplam net ${f(p.toplam)}/90, tahmini puan ≈ ${p.puan}. 2 ay hedefi ≈ ${f(p.hedefNet)} net.`);
+  if (p.hedef) st.push(`Hedef okul: taban puanı ${p.hedef.taban}, bunun için gereken toplam net ≈ ${p.hedef.gereken}.`);
+  st.push(`Kaynak: ${ek.kaynak}.`);
+  st.push("\nDERSLER (net/soru · son denemelerin ortalaması):");
+  p.dersler.forEach(d => {
+    const seri = ek.netSeri && ek.netSeri[d.key] ? ek.netSeri[d.key].filter(v => v != null) : [];
+    const dy = ek.dybSeri && ek.dybSeri[d.key] ? ek.dybSeri[d.key] : [];
+    st.push(`- ${d.ad} (katsayı ${d.kat}): net ${f(d.net)}/${d.maks}${d.dyb ? `, doğru/yanlış/boş ort. ${f(d.dyb.d)}/${f(d.dyb.y)}/${f(d.dyb.b)}` : ""}${seri.length > 1 ? `; deneme deneme net: ${seri.map(f).join(" → ")}` : ""}${dy.length > 1 ? `; deneme deneme yanlış: ${dy.map(x => x.y).join(" → ")}, boş: ${dy.map(x => x.b).join(" → ")}` : ""}${d.goturen ? `; yanlışların götürdüğü net ≈ ${f(d.goturen)}` : ""}${d.tani ? `; program teşhisi: ${d.tani.ad}` : ""}; programda haftada ${d.blok} blok (konu payı %${d.konuOran}).`);
+  });
+  const cz = ek.cozdur;
+  if (cz && cz.liste && cz.liste.length) {
+    st.push(`\nSORU SORU İŞARETLENEN DENEMELER: ${cz.denemeler.join(", ")}`);
+    st.push("Hata yapılan konular (yanlış / boş / o konudaki soru sayısı):");
+    cz.liste.forEach(k => st.push(`- ${k.ders} – ${k.konu}: ${k.y || 0} yanlış, ${k.b || 0} boş / ${k.sayi} soru${k.denemeSay > 1 ? ` (${k.denemeSay} denemede tekrar etti)` : ""}`));
+    if (cz.beceri && cz.beceri.length) st.push("Becerilere göre hata oranı: " + cz.beceri.map(b => `${b.ad} %${b.oran} (${b.hata}/${b.sayi})`).join(", "));
+    if (cz.tip) { const o = cz.tip.olumsuz, d = cz.tip.diger, g = cz.tip.gorsel; st.push(`Olumsuz soru kökünde ("değildir", "söylenemez") hata: ${o[0]}/${o[1]}; diğer sorularda: ${d[0]}/${d[1]}; görsel/grafikli sorularda: ${g[0]}/${g[1]}.`); }
+    if (cz.zorluk) st.push("Zorluğa göre hata (hata/soru): " + ["kolay", "orta", "zor", "çok zor"].map((a, i) => `${a} ${cz.zorluk[i + 1][0]}/${cz.zorluk[i + 1][1]}`).join(", ") + ".");
+  }
+  if (p.konular && p.konular.length) st.push("\nPROGRAMIN ÖNCELİKLİ KONULARI: " + p.konular.slice(0, 8).map(k => `${k.ders} – ${k.konu}`).join("; "));
+  st.push(`\nHAFTALIK PROGRAM: hafta içi ${p.duzey.ici}, hafta sonu ${p.duzey.sonu} blok (1 blok = 40 dk + 10 dk mola); Cumartesi deneme + analiz.`);
+  return st.join("\n");
+}
+async function lgsPlanAiDegerlendir(veri) {
+  let txt = "", model = "";
+  if (pdrNotAiUcretsizMi("plan")) { const r = await pdrNotAiUcretsiz("plan", LGS_KOC_SISTEM, veri); txt = (r && r.metin) || ""; model = pdrNotAiModelAd(r && r.model) + " (ücretsiz)"; }
+  else {
+    const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 3000, temperature: 0.3, system: LGS_KOC_SISTEM, messages: [{ role: "user", content: veri }] }) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d.error) throw new Error((d.error && (d.error.message || d.error)) || `HTTP ${res.status}`);
+    txt = (d.content || []).map(b => b.text || "").join(""); model = "Claude";
+  }
+  txt = String(txt).replace(/<think>[\s\S]*?<\/think>/g, "");
+  let j; try { j = pdrDefterJson(txt); } catch (e) { throw new Error("yanıt biçimi bozuk geldi; tekrar dene ya da başka model seç"); }
+  if (!j || typeof j !== "object" || !j.ozet) throw new Error("boş yanıt");
+  const dizi = (x) => (Array.isArray(x) ? x : x ? [x] : []).map(v => typeof v === "string" ? v.trim() : v).filter(Boolean);
+  // Blok önerisi doğrulama: bilinen ders, ±2, toplam sıfır
+  let blok = dizi(j.blok).filter(b => b && LGS_PLAN_DERSLER.some(d => d.key === b.ders) && Number.isInteger(+b.degisim) && +b.degisim !== 0 && Math.abs(+b.degisim) <= 2).map(b => ({ ders: b.ders, degisim: +b.degisim, neden: String(b.neden || "") })).slice(0, 4);
+  if (blok.reduce((t, b) => t + b.degisim, 0) !== 0) blok = [];
+  return { ozet: String(j.ozet), guclu: dizi(j.guclu).slice(0, 2), oncelikler: dizi(j.oncelikler).filter(o => o && o.baslik).slice(0, 3), blok, denemeTaktigi: dizi(j.denemeTaktigi).slice(0, 3), egerOzaman: dizi(j.egerOzaman).slice(0, 3), mesaj: String(j.mesaj || ""), danismanaNot: String(j.danismanaNot || ""), model, tarih: today() };
+}
+const lgsPlanAiAnahtar = (ad, sinif, no) => "pdr_lgs_plan_ai|" + [sinif, no || "", ad].join("|");
+function lgsPlanAiOku(ad, sinif, no) { try { return JSON.parse(localStorage.getItem(lgsPlanAiAnahtar(ad, sinif, no)) || "null"); } catch (e) { return null; } }
+function lgsPlanAiYaz(ad, sinif, no, v) { try { if (v) localStorage.setItem(lgsPlanAiAnahtar(ad, sinif, no), JSON.stringify(v)); else localStorage.removeItem(lgsPlanAiAnahtar(ad, sinif, no)); } catch (e) {} }
+function lgsPlanAiHtml(ai) {
+  if (!ai) return "";
+  const E = ootEsc, ad = (k) => (LGS_PLAN_DERSLER.find(d => d.key === k) || {}).ad || k;
+  return `<div class="aiKoc"><h2>🤖 Koç değerlendirmesi</h2><p>${E(ai.ozet)}</p>
+${ai.guclu.length ? `<p><b>Güçlü yanların:</b> ${ai.guclu.map(E).join(" · ")}</p>` : ""}
+<ol>${ai.oncelikler.map(o => `<li><b>${E(o.baslik)}</b> — ${E(o.neden || "")}<br><i>Nasıl:</i> ${E(o.nasil || "")}</li>`).join("")}</ol>
+${ai.blokUygulandi && ai.blok.length ? `<p class="kucuk"><b>Programa yansıtıldı:</b> ${ai.blok.map(b => `${E(ad(b.ders))} ${b.degisim > 0 ? "+" : ""}${b.degisim} blok (${E(b.neden)})`).join("; ")}</p>` : ""}
+${ai.denemeTaktigi.length ? `<p><b>Denemede:</b> ${ai.denemeTaktigi.map(E).join(" · ")}</p>` : ""}
+${ai.egerOzaman.length ? `<p><b>Eğer–o zaman planların:</b> ${ai.egerOzaman.map(E).join(" · ")}</p>` : ""}
+${ai.mesaj ? `<p><i>${E(ai.mesaj)}</i></p>` : ""}<div class="kucuk">Yapay zekâ değerlendirmesi (${E(ai.model)}, ${E(ai.tarih)}); rehber öğretmenin onayıyla eklendi.</div></div>`;
+}
+function LgsPlanAiKoc({ p, veriEk, ai, setAi, ogrAd, ogrSinif, ogrNo }) {
+  const [durum, setDurum] = useState("");
+  const mesgul = durum.endsWith("…");
+  const ad = (k) => (LGS_PLAN_DERSLER.find(d => d.key === k) || {}).ad || k;
+  const calistir = async () => {
+    setDurum("Koç değerlendiriyor…");
+    try { const r = await lgsPlanAiDegerlendir(lgsPlanAiVeri(p, veriEk)); setAi(r); lgsPlanAiYaz(ogrAd, ogrSinif, ogrNo, r); setDurum(""); }
+    catch (e) { setDurum("Hata: " + (e && e.message || e)); }
+  };
+  const blokUygula = (v) => { const y = { ...ai, blokUygulandi: v }; setAi(y); lgsPlanAiYaz(ogrAd, ogrSinif, ogrNo, y); };
+  const kutu = { fontSize: 11.5, lineHeight: 1.55, color: TEXT };
+  return (
+    <div data-testid="lgs-plan-ai" style={{ background: "#F3F0FA", border: "1px solid #CFC3EA", borderRadius: 10, padding: 10, marginBottom: 8 }}>
+      <div style={{ fontSize: 12, fontWeight: 800, color: "#5B3F9A", marginBottom: 4 }}>🤖 AI koç değerlendirmesi</div>
+      <div style={{ fontSize: 11, color: MUTED, lineHeight: 1.45, marginBottom: 4 }}>Netler, doğru/yanlış/boş, gidişat ve Çözdür hataları öğrenme bilimine dayalı bir koç istemiyle değerlendirilir. Yapay zekâya yalnız sayılar gider; öğrencinin adı, sınıfı, okulu gitmez. Blok önerisi sen "Uygula" demeden programı değiştirmez.</div>
+      <PdrNotAiSecim alan="plan" etiket="Model" ucretsizNot="Ücretsiz model daha yüzeysel değerlendirir; derin analiz için Claude önerilir." />
+      {!ai && <button data-testid="lgs-plan-ai-calistir" disabled={mesgul} onClick={calistir} style={{ width: "100%", padding: 9, background: "#6A4C93", color: "#fff", border: "none", borderRadius: 10, fontSize: 12, fontWeight: 800, cursor: mesgul ? "wait" : "pointer" }}>{mesgul ? durum : "🤖 Koç değerlendirmesi yap"}</button>}
+      {durum && !mesgul && <div style={{ fontSize: 11, color: "#B91C1C", marginTop: 4 }}>{durum}</div>}
+      {ai && (
+        <div style={kutu}>
+          <div style={{ marginBottom: 6 }}>{ai.ozet}</div>
+          {ai.guclu.length > 0 && <div style={{ marginBottom: 6 }}><b>Güçlü yanlar:</b> {ai.guclu.join(" · ")}</div>}
+          {ai.oncelikler.map((o, i) => <div key={i} style={{ background: "#fff", borderRadius: 8, padding: "6px 8px", marginBottom: 5 }}><b>{i + 1}. {o.baslik}</b><div style={{ color: MUTED }}>{o.neden}</div><div><i>Nasıl:</i> {o.nasil}</div></div>)}
+          {ai.blok.length > 0 && (
+            <div style={{ background: "#fff", borderRadius: 8, padding: "6px 8px", marginBottom: 5 }}>
+              <b>Blok önerisi:</b> {ai.blok.map(b => `${ad(b.ders)} ${b.degisim > 0 ? "+" : ""}${b.degisim} (${b.neden})`).join("; ")}
+              <div style={{ marginTop: 5 }}>
+                <button data-testid="lgs-plan-ai-uygula" onClick={() => blokUygula(!ai.blokUygulandi)} style={{ padding: "5px 10px", fontSize: 11, fontWeight: 700, borderRadius: 8, border: "none", background: ai.blokUygulandi ? "#E5E7EB" : "#1E7B4F", color: ai.blokUygulandi ? TEXT : "#fff", cursor: "pointer" }}>{ai.blokUygulandi ? "↩ Öneriyi geri al" : "✓ Programa uygula"}</button>
+                {ai.blokUygulandi && <span style={{ fontSize: 11, color: "#1E7B4F", marginLeft: 6 }}>Programa yansıtıldı</span>}
+              </div>
+            </div>
+          )}
+          {ai.denemeTaktigi.length > 0 && <div style={{ marginBottom: 4 }}><b>Denemede:</b> {ai.denemeTaktigi.join(" · ")}</div>}
+          {ai.egerOzaman.length > 0 && <div style={{ marginBottom: 4 }}><b>Eğer–o zaman:</b> {ai.egerOzaman.join(" · ")}</div>}
+          {ai.mesaj && <div style={{ marginBottom: 4 }}><i>{ai.mesaj}</i></div>}
+          {ai.danismanaNot && <div style={{ background: "#FFF6E5", borderRadius: 8, padding: "5px 8px", marginBottom: 4 }}><b>Sana not (çıktıda görünmez):</b> {ai.danismanaNot}</div>}
+          <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", fontSize: 11, color: MUTED }}>
+            <span>{ai.model} · {ai.tarih} · yazdırılan programa eklenir</span>
+            <button disabled={mesgul} onClick={calistir} style={{ fontSize: 11, padding: "3px 8px", borderRadius: 8, border: `1px solid ${BORDER}`, background: CARD, cursor: "pointer" }}>{mesgul ? durum : "↻ Yeniden değerlendir"}</button>
+            <button onClick={() => { setAi(null); lgsPlanAiYaz(ogrAd, ogrSinif, ogrNo, null); }} style={{ fontSize: 11, padding: "3px 8px", borderRadius: 8, border: `1px solid ${BORDER}`, background: CARD, cursor: "pointer" }}>Kaldır</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif, ogrNo, hedefOkullar }) {
   const otomatik = lgsPlanNetleri(ogrenciDenemeler);
   const [cozdur, setCozdur] = useState(null);
@@ -55450,10 +55591,13 @@ function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif
   const [elle, setElle] = useState(() => Object.fromEntries(LGS_PLAN_DERSLER.map(d => [d.key, ""])));
   const [elleMod, setElleMod] = useState(false);
   const [duzeyKey, setDuzeyKey] = useState("");
+  const [ai, setAi] = useState(() => lgsPlanAiOku(ogrAd, ogrSinif, ogrNo));
+  useEffect(() => { setAi(lgsPlanAiOku(ogrAd, ogrSinif, ogrNo)); }, [ogrAd, ogrSinif, ogrNo]);
   const kaynakElle = elleMod || !otomatik;
   const netler = kaynakElle ? elle : otomatik.netler;
   const doluMu = kaynakElle ? LGS_PLAN_DERSLER.some(d => elle[d.key] !== "") : true;
-  const p = doluMu ? lgsCalismaPlani({ netler, konuVerisi, duzeyKey, tarih: new Date(), cozdur, dyb: otomatik && otomatik.dyb, dybAdet: otomatik && otomatik.dybAdet, dybSeri: otomatik && otomatik.dybSeri, hedef: lgsPlanHedef(hedefOkullar) }) : null;
+  const p = doluMu ? lgsCalismaPlani({ netler, konuVerisi, duzeyKey, tarih: new Date(), cozdur, dyb: otomatik && otomatik.dyb, dybAdet: otomatik && otomatik.dybAdet, dybSeri: otomatik && otomatik.dybSeri, hedef: lgsPlanHedef(hedefOkullar), blokDuzelt: ai && ai.blokUygulandi ? ai.blok : null }) : null;
+  if (p) p.ai = ai;
   const kaynakMetni = kaynakElle ? "elle girilen netler" : `son ${otomatik.adet} deneme ortalaması`;
   return (
     <div data-testid="lgs-plan" style={{ background: CARD, border: `1px solid ${BORDER}`, boxShadow: "0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius: 12, padding: 14, marginTop: 14 }}>
@@ -55464,7 +55608,7 @@ function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif
       {acik && (
         <div style={{ marginTop: 10 }}>
           <div style={{ fontSize: 11, color: MUTED, lineHeight: 1.5, marginBottom: 8 }}>
-            Net ve puan düzeyine göre kişisel haftalık program ve "nasıl çalışacaksın" rehberi. Ders ağırlıkları kaybedilen soru × LGS katsayısına göre; Konu Haritası doluysa öncelikli konular ondan gelir. Yapay zekâ kullanılmaz.
+            Net ve puan düzeyine göre kişisel haftalık program ve "nasıl çalışacaksın" rehberi. Ders ağırlıkları kaybedilen soru × LGS katsayısına göre; Konu Haritası doluysa öncelikli konular ondan gelir. Program kurallarla hazırlanır; istersen aşağıdan AI koç değerlendirmesi eklenir.
           </div>
           {otomatik && (
             <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: TEXT, marginBottom: 8 }}>
@@ -55506,6 +55650,7 @@ function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif
                   {LGS_PLAN_DUZEYLER.map(d => <option key={d.key} value={d.key}>{d.ad} ({d.alt}–{Math.min(90, d.ust)} net)</option>)}
                 </select>
               </label>
+              <LgsPlanAiKoc p={p} veriEk={{ kaynak: kaynakMetni, netSeri: !kaynakElle && otomatik ? otomatik.netSeri : null, dybSeri: !kaynakElle && otomatik ? otomatik.dybSeri : null, cozdur }} ai={ai} setAi={setAi} ogrAd={ogrAd} ogrSinif={ogrSinif} ogrNo={ogrNo} />
               <button data-testid="lgs-plan-ac" onClick={() => ootBelgeAc(lgsPlanHtml(p, { ad: ogrAd, sinif: ogrSinif, kaynak: kaynakMetni }), "LGS Calisma Programi - " + ogrAd)}
                 style={{ width: "100%", padding: 11, background: ACCENT, color: "#fff", border: "none", borderRadius: 12, fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}>
                 📄 Programı Aç (Yazdır / PDF)

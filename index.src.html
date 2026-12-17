@@ -55329,7 +55329,7 @@ function lgsCalismaPlani({ netler, konuVerisi, duzeyKey, tarih, cozdur, dyb, dyb
   const hedefNet = Math.min(90, hedefOkul && hedefOkul.fark > 0 ? Math.min(hedefOkul.gereken, Math.max(0, toplam) + aylik * 2) : Math.max(0, toplam) + aylik * 2);
   return { N, toplam, puan: pt.puan, yuzdelik: pt.yuzdelik, duzey, puanAraligi: lgsPlanPuanAraligi(duzey), sonraki, donem, konuOran, dersler, gunler, konular, konuKaynak,
     hedefNet: +hedefNet.toFixed(0), hedefPuan: ksNetPuanTahmin(hedefNet).puan, ayKaldi, gunlukSoru: duzey.soru, aylik: +(+aylik).toFixed(1), hedefOkul,
-    okulAyi: lgsOkulAyi(tarih), dybVar: !!dyb, dybAdet: dybAdet || 1, yediTemel: (duzey.key === "temel" || duzey.key === "gelisim") ? dersler.filter(d => d.oran < 45).map(d => ({ ad: d.ad, metin: LGS_YEDI_TEMEL[d.key] })).filter(x => x.metin) : [],
+    konuSirasi, okulAyi: lgsOkulAyi(tarih), dybVar: !!dyb, dybAdet: dybAdet || 1, yediTemel: (duzey.key === "temel" || duzey.key === "gelisim") ? dersler.filter(d => d.oran < 45).map(d => ({ ad: d.ad, metin: LGS_YEDI_TEMEL[d.key] })).filter(x => x.metin) : [],
     cozdurDenemeler: cozdur && cozdur.liste && cozdur.liste.length ? cozdur.denemeler : null,
     cozdurKonu: cozdur && cozdur.liste ? cozdur.liste.map(k => ({ ...k, oneri: lgsKonuYbOneri(k) })).filter(k => k.oneri).slice(0, 8) : [] };
 }
@@ -55388,7 +55388,7 @@ ${p.hedefOkul ? `<div class="kart" style="border-color:#6A4C93;background:#f3eef
 </div>
 <div class="kutu"><b>Bu düzeyde ana fikir:</b> ${E(p.duzey.ozet)} <b>Dönem notu:</b> ${E(p.donem.not)}</div>
 ${p.yediTemel && p.yediTemel.length ? `<div class="kutu" style="background:#FFF6E5;border-color:#E9B949"><b>Önce temel:</b> ${p.yediTemel.map(x => `<b>${E(x.ad)}</b> — ${E(x.metin)}`).join(" · ")}. Bu derslerde başarı %45'in altında; 8. sınıf konuları bu temelin üzerine kurulur.</div>` : ""}
-<h2>Haftalık program</h2>
+<h2>Haftalık program${p.aiHafta ? ` <span style="font-size:9pt;color:#1E6B45;font-weight:600">· öğrencinin eksiklerine göre AI ile kuruldu (${E(p.aiHafta.tarih)})</span>` : ""}</h2>${p.aiHafta && p.aiHafta.aciklama ? `<div class="kucuk" style="margin:-2px 0 4px">${E(p.aiHafta.aciklama)}</div>` : ""}
 <div class="kucuk">Hafta içi okul sonrası ${p.duzey.ici} blok, hafta sonu ${p.duzey.sonu} blok. Bir blok = 40 dk çalışma + 10 dk mola. Konu/soru oranı ≈ %${p.konuOran} konu, %${100 - p.konuOran} soru.</div>
 ${kisa ? gunTablo : gunSatir}
 ${kisa ? `<div class="kucuk" style="margin-top:6px"><b>Öncelikli konular:</b> ${p.konular.slice(0, 5).map(k => E(k.ders + " – " + k.konu)).join(" · ") || "—"} &nbsp;|&nbsp; <b>Blok/hafta:</b> ${p.dersler.map(d => E(d.ad) + " " + d.blok).join(", ")}</div>` : ""}`;
@@ -55583,6 +55583,143 @@ function LgsPlanAiKoc({ p, veriEk, ai, setAi, ogrAd, ogrSinif, ogrNo }) {
     </div>
   );
 }
+// ── AI ile haftalık program (canlı): iskelet (günlük blok sayısı, deneme günleri, ders başına blok) programdan gelir,
+//    yapay zekâ yalnız ders bloklarının sırasını, konusunu ve yapılacak işi yazar. Kurala uymayan yanıt kabul edilmez.
+function lgsPlanIskelet(p) {
+  const gunSay = p.gunler.map(g => g.bloklar.filter(b => b.tip === "ders").length);
+  const dersSay = {}; p.gunler.forEach(g => g.bloklar.forEach(b => { if (b.tip === "ders") dersSay[b.key] = (dersSay[b.key] || 0) + 1; }));
+  return { gunSay, dersSay };
+}
+const lgsPlanImza = (p, cozdur) => JSON.stringify([p.dersler.map(d => d.net), cozdur && cozdur.denemeler]);
+const LGS_HAFTA_KURAL = `KURALLARIN
+- Görevin öğrencinin GELECEK HAFTASINI gün gün, blok blok kurmak. 1 blok = 40 dk çalışma + 10 dk mola.
+- İSKELETE AYNEN UY: her günün ders bloğu sayısı ve her dersin haftalık blok sayısı veride verildi; bunları değiştirme. Deneme/analiz blokları program tarafından ayrıca eklenir, sen yalnız ders bloklarını yaz.
+- Konuyu yalnız o dersin "işlenmiş konular" listesinden, listede yazıldığı gibi seç. Liste boşsa konu alanını boş bırak.
+- Öncelik sırası: Çözdür'de hata yapılan konular → programın öncelikli konuları → LGS'de çok soru çıkan konular. Katsayısı 4 olan derslerdeki kayıplar önce gelir.
+- Aralıklı tekrar: hata yapılan bir konu haftada en az 2 kez, farklı günlere yayılarak gelsin (önce konu + çözümlü örnek, birkaç gün sonra kendini sınama/soru).
+- Konu çalışması ile soru çözümünün oranı her dersin "konu payı"na yakın olsun. Boş ağırlıklı derste konu/örnek, yanlış ağırlıklı derste soru + hata analizi ağırlık kazansın.
+- Aynı gün aynı ders art arda gelmesin. Günün ilk bloğuna o günün en zor işini koy. Cumartesi'nin ders blokları deneme analizinden çıkan eksiklere, Pazar'ınki hafif tekrara ve hata defterine ayrılsın.
+- "is" alanı tek kısa cümle (en çok 90 karakter): yöntem + miktar. Ör. "2 çözümlü örnek incele, sonra 12 kolay soru", "Kapalı kitap özet çıkar + 15 soru", "Hata defterindeki 10 soruyu yeniden çöz". Soru sayıları düzeyin günlük soru hedefine uygun olsun.
+- Psikolojik teşhis koyma, veride olmayanı uydurma. Türkçe yaz.
+
+YANIT: Yalnız şu JSON'u döndür, başka hiçbir şey yazma:
+{"aciklama":"2-3 cümle: bu haftanın odağı ve neden (veriden)","gunler":[{"gun":"Pazartesi","bloklar":[{"ders":"turkce|mat|fen|sosyal|din|ingilizce","konu":"listedeki konu adı","is":"yapılacak iş"}]}]}
+gunler tam 7 eleman olsun (Pazartesi'den Pazar'a), her günün bloklar sayısı iskeletle aynı olsun.`;
+function lgsPlanAiHaftaVeri(p, ek, ai) {
+  const isk = lgsPlanIskelet(p), ad = (k) => (LGS_PLAN_DERSLER.find(d => d.key === k) || {}).ad || k;
+  const st = [lgsPlanAiVeri(p, ek), "\nİSKELET (değiştirme):"];
+  p.gunler.forEach((g, i) => st.push(`- ${g.ad}: ${isk.gunSay[i]} ders bloğu${g.bloklar.some(b => b.tip !== "ders") ? ` (ayrıca: ${g.bloklar.filter(b => b.tip !== "ders").map(b => b.ad).join(", ")})` : ""}`));
+  st.push("Dersin haftalık blok sayısı: " + Object.entries(isk.dersSay).map(([k, v]) => `${k} (${ad(k)}) ${v}`).join(", ") + ".");
+  st.push(`Günlük soru hedefi (düzey): yaklaşık ${p.gunlukSoru} soru.`);
+  st.push("\nİŞLENMİŞ KONULAR (yalnız bunlardan seç; öncelik sırasıyla):");
+  p.dersler.forEach(d => st.push(`- ${d.key} (${d.ad}), konu payı %${d.konuOran}: ${(p.konuSirasi && p.konuSirasi[d.key] || []).slice(0, 14).join("; ") || "—"}`));
+  if (ai && ai.oncelikler && ai.oncelikler.length) st.push("\nKOÇ DEĞERLENDİRMESİNİN ÖNCELİKLERİ: " + ai.oncelikler.map(o => o.baslik).join("; "));
+  return st.join("\n");
+}
+function lgsPlanAiHaftaDenetle(p, j) {
+  const isk = lgsPlanIskelet(p), hatalar = [];
+  const gl = j && Array.isArray(j.gunler) ? j.gunler : [];
+  if (gl.length !== 7) return { hatalar: [`7 gün olmalı, ${gl.length} gün geldi`] };
+  const say = {}, gunler = gl.map((g, i) => {
+    const bl = (g && Array.isArray(g.bloklar) ? g.bloklar : []);
+    if (bl.length !== isk.gunSay[i]) hatalar.push(`${p.gunler[i].ad}: ${isk.gunSay[i]} ders bloğu olmalı, ${bl.length} geldi`);
+    return bl.map(b => {
+      const d = LGS_PLAN_DERSLER.find(x => x.key === (b && b.ders));
+      if (!d) { hatalar.push(`${p.gunler[i].ad}: bilinmeyen ders "${b && b.ders}"`); return null; }
+      say[d.key] = (say[d.key] || 0) + 1;
+      const liste = (p.konuSirasi && p.konuSirasi[d.key]) || [];
+      const konu = b.konu ? liste.find(k => pdrExcelNorm(k) === pdrExcelNorm(b.konu)) || null : null;
+      return { ders: d.key, konu, is: String(b.is || "").trim().slice(0, 110) };
+    });
+  });
+  Object.keys(isk.dersSay).forEach(k => { if ((say[k] || 0) !== isk.dersSay[k]) hatalar.push(`${k}: haftada ${isk.dersSay[k]} blok olmalı, ${say[k] || 0} geldi`); });
+  return { hatalar, gunler };
+}
+async function lgsPlanAiHaftaKur(p, veri) {
+  const sistem = LGS_KOC_SISTEM.split("KURALLARIN")[0] + LGS_HAFTA_KURAL;
+  const cagir = async (mesajlar) => {
+    if (pdrNotAiUcretsizMi("plan")) { const r = await pdrNotAiUcretsiz("plan", sistem, mesajlar.map(m => m.content).join("\n\n")); return { txt: (r && r.metin) || "", model: pdrNotAiModelAd(r && r.model) + " (ücretsiz)" }; }
+    const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 6000, temperature: 0.2, system: sistem, messages: mesajlar }) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d.error) throw new Error((d.error && (d.error.message || d.error)) || `HTTP ${res.status}`);
+    return { txt: (d.content || []).map(b => b.text || "").join(""), model: "Claude" };
+  };
+  const coz = (txt) => { try { return pdrDefterJson(String(txt).replace(/<think>[\s\S]*?<\/think>/g, "")); } catch (e) { return null; } };
+  let mesajlar = [{ role: "user", content: veri }];
+  let r = await cagir(mesajlar), j = coz(r.txt), den = lgsPlanAiHaftaDenetle(p, j);
+  if (den.hatalar.length) {
+    // Bir kez düzeltme iste: hangi kurala uymadığı söylenir
+    mesajlar = [...mesajlar, { role: "assistant", content: String(r.txt).slice(0, 12000) || "{}" }, { role: "user", content: "Yanıt iskelete uymadı:\n- " + den.hatalar.slice(0, 12).join("\n- ") + "\nİskeleti aynen koruyarak JSON'u yeniden yaz." }];
+    r = await cagir(mesajlar); j = coz(r.txt); den = lgsPlanAiHaftaDenetle(p, j);
+  }
+  if (den.hatalar.length) throw new Error("yapay zekâ program kurallarına uymadı (" + den.hatalar.slice(0, 2).join("; ") + "). Tekrar dene; ücretsiz modeldeysen Claude'u seç.");
+  return { gunler: den.gunler, aciklama: String((j && j.aciklama) || ""), model: r.model, tarih: today() };
+}
+// Onaylanmış AI haftasını programın ders bloklarına yerleştirir; iskelet değiştiyse (ör. düzey değişti) uygulamaz
+function lgsPlanAiHaftaUygula(p, h) {
+  if (!h || !h.gunler || h.gunler.length !== 7) return false;
+  const isk = lgsPlanIskelet(p);
+  if (h.gunler.some((g, i) => g.length !== isk.gunSay[i])) return false;
+  const say = {}; h.gunler.forEach(g => g.forEach(b => { say[b.ders] = (say[b.ders] || 0) + 1; }));
+  if (Object.keys(isk.dersSay).some(k => (say[k] || 0) !== isk.dersSay[k])) return false;
+  p.gunler = p.gunler.map((g, i) => { let k = 0; return { ...g, bloklar: g.bloklar.map(b => { if (b.tip !== "ders") return b; const a = h.gunler[i][k++]; const d = LGS_PLAN_DERSLER.find(x => x.key === a.ders); return { tip: "ders", key: d.key, ad: d.ad, renk: d.renk, konu: a.konu, is: a.is || (a.konu || "") }; }) }; });
+  p.aiHafta = h;
+  return true;
+}
+const lgsPlanAiHaftaAnahtar = (ad, sinif, no) => "pdr_lgs_plan_aihafta|" + [sinif, no || "", ad].join("|");
+function lgsPlanAiHaftaOku(ad, sinif, no) { try { return JSON.parse(localStorage.getItem(lgsPlanAiHaftaAnahtar(ad, sinif, no)) || "null"); } catch (e) { return null; } }
+function lgsPlanAiHaftaYaz(ad, sinif, no, v) { try { if (v) localStorage.setItem(lgsPlanAiHaftaAnahtar(ad, sinif, no), JSON.stringify(v)); else localStorage.removeItem(lgsPlanAiHaftaAnahtar(ad, sinif, no)); } catch (e) {} }
+function LgsPlanAiHafta({ p, imza, veriEk, ai, hafta, uygulandi, setHafta, ogrAd, ogrSinif, ogrNo }) {
+  const [durum, setDurum] = useState("");
+  const [taslak, setTaslak] = useState(null);
+  const mesgul = durum.endsWith("…");
+  const ad = (k) => (LGS_PLAN_DERSLER.find(d => d.key === k) || {}).ad || k;
+  const renk = (k) => (LGS_PLAN_DERSLER.find(d => d.key === k) || {}).renk || "#999";
+  const kur = async () => {
+    setDurum("Yapay zekâ haftayı kuruyor…"); setTaslak(null);
+    try { const h = await lgsPlanAiHaftaKur(p, lgsPlanAiHaftaVeri(p, veriEk, ai)); setTaslak({ ...h, imza }); setDurum(""); }
+    catch (e) { setDurum("Hata: " + (e && e.message || e)); }
+  };
+  const uygula = () => { setHafta(taslak); lgsPlanAiHaftaYaz(ogrAd, ogrSinif, ogrNo, taslak); setTaslak(null); };
+  const kaldir = () => { setHafta(null); lgsPlanAiHaftaYaz(ogrAd, ogrSinif, ogrNo, null); };
+  const eski = hafta && hafta.imza !== imza;
+  const uyumsuz = hafta && !uygulandi;
+  const gunAd = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
+  return (
+    <div data-testid="lgs-plan-aihafta" style={{ background: "#EEF6F1", border: "1px solid #BFE0CC", borderRadius: 10, padding: 10, marginBottom: 8 }}>
+      <div style={{ fontSize: 12, fontWeight: 800, color: "#1E6B45", marginBottom: 4 }}>🗓️ Haftalık programı AI kursun</div>
+      <div style={{ fontSize: 11, color: MUTED, lineHeight: 1.45, marginBottom: 6 }}>Günlük blok sayısı, deneme günleri ve derslerin blok sayısı programdan gelir; yapay zekâ her bloğun konusunu ve yapılacak işi öğrencinin eksiklerine göre yazar. Kurala uymayan program kabul edilmez. Yeni deneme ya da Çözdür girince yeniden kurarak canlı tut.</div>
+      {hafta && !eski && !uyumsuz && <div style={{ fontSize: 11.5, color: "#1E6B45", marginBottom: 6 }}>✓ Yazdırılan programdaki haftalık tablo AI programı ({hafta.model}, {hafta.tarih}).{hafta.aciklama ? " " + hafta.aciklama : ""}</div>}
+      {eski && !uyumsuz && <div style={{ fontSize: 11.5, color: "#B45309", marginBottom: 6 }}>⚠ {hafta.tarih} tarihli AI programı kullanılıyor ama öğrencinin verisi o günden beri değişti. Yeniden kurmanı öneririm.</div>}
+      {uyumsuz && <div style={{ fontSize: 11.5, color: "#B45309", marginBottom: 6 }}>⚠ Kayıtlı AI programı artık programın iskeletine uymuyor (düzey ya da blok sayıları değişti); şimdilik kurallarla hazırlanan tablo gösteriliyor. Yeniden kur.</div>}
+      {!taslak && <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+        <button data-testid="lgs-plan-aihafta-kur" disabled={mesgul} onClick={kur} style={{ flex: 1, padding: 9, background: "#1E7B4F", color: "#fff", border: "none", borderRadius: 10, fontSize: 12, fontWeight: 800, cursor: mesgul ? "wait" : "pointer" }}>{mesgul ? durum : hafta ? "↻ Haftayı yeniden kur" : "🗓️ Bu haftayı AI kursun"}</button>
+        {hafta && !mesgul && <button onClick={kaldir} style={{ padding: "9px 10px", fontSize: 11.5, borderRadius: 10, border: `1px solid ${BORDER}`, background: CARD, cursor: "pointer" }}>Kurallı tabloya dön</button>}
+      </div>}
+      {durum && !mesgul && <div style={{ fontSize: 11, color: "#B91C1C", marginTop: 4 }}>{durum}</div>}
+      {taslak && (
+        <div>
+          {taslak.aciklama && <div style={{ fontSize: 11.5, lineHeight: 1.5, marginBottom: 6 }}>{taslak.aciklama}</div>}
+          {taslak.gunler.map((g, i) => (
+            <div key={i} style={{ display: "flex", gap: 6, marginBottom: 4, alignItems: "flex-start" }}>
+              <div style={{ width: 30, fontSize: 11, fontWeight: 800, color: "#1E6B45", paddingTop: 3 }}>{gunAd[i]}</div>
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 3 }}>
+                {g.length === 0 && <div style={{ fontSize: 11, color: MUTED }}>— (deneme/analiz günü)</div>}
+                {g.map((b, k) => <div key={k} style={{ fontSize: 11, background: "#fff", borderLeft: `3px solid ${renk(b.ders)}`, borderRadius: 6, padding: "3px 6px" }}><b>{ad(b.ders)}</b>{b.konu ? ` – ${b.konu}` : ""}: {b.is}</div>)}
+              </div>
+            </div>
+          ))}
+          <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+            <button data-testid="lgs-plan-aihafta-uygula" onClick={uygula} style={{ flex: 1, padding: 8, background: "#1E7B4F", color: "#fff", border: "none", borderRadius: 10, fontSize: 12, fontWeight: 800, cursor: "pointer" }}>✓ Programa uygula</button>
+            <button onClick={() => setTaslak(null)} style={{ padding: "8px 12px", fontSize: 12, borderRadius: 10, border: `1px solid ${BORDER}`, background: CARD, cursor: "pointer" }}>Vazgeç</button>
+          </div>
+          <div style={{ fontSize: 10.5, color: MUTED, marginTop: 4 }}>{taslak.model} · Deneme/analiz blokları programda olduğu gibi kalır.</div>
+        </div>
+      )}
+    </div>
+  );
+}
 function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif, ogrNo, hedefOkullar }) {
   const otomatik = lgsPlanNetleri(ogrenciDenemeler);
   const [cozdur, setCozdur] = useState(null);
@@ -55592,12 +55729,16 @@ function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif
   const [elleMod, setElleMod] = useState(false);
   const [duzeyKey, setDuzeyKey] = useState("");
   const [ai, setAi] = useState(() => lgsPlanAiOku(ogrAd, ogrSinif, ogrNo));
-  useEffect(() => { setAi(lgsPlanAiOku(ogrAd, ogrSinif, ogrNo)); }, [ogrAd, ogrSinif, ogrNo]);
+  const [hafta, setHafta] = useState(() => lgsPlanAiHaftaOku(ogrAd, ogrSinif, ogrNo));
+  useEffect(() => { setAi(lgsPlanAiOku(ogrAd, ogrSinif, ogrNo)); setHafta(lgsPlanAiHaftaOku(ogrAd, ogrSinif, ogrNo)); }, [ogrAd, ogrSinif, ogrNo]);
   const kaynakElle = elleMod || !otomatik;
   const netler = kaynakElle ? elle : otomatik.netler;
   const doluMu = kaynakElle ? LGS_PLAN_DERSLER.some(d => elle[d.key] !== "") : true;
   const p = doluMu ? lgsCalismaPlani({ netler, konuVerisi, duzeyKey, tarih: new Date(), cozdur, dyb: otomatik && otomatik.dyb, dybAdet: otomatik && otomatik.dybAdet, dybSeri: otomatik && otomatik.dybSeri, hedef: lgsPlanHedef(hedefOkullar), blokDuzelt: ai && ai.blokUygulandi ? ai.blok : null }) : null;
   if (p) p.ai = ai;
+  // Kurallı tablo (iskelet) önce saklanır; AI haftası onaylıysa onun üstüne yerleşir
+  const pIskelet = p ? { ...p, gunler: p.gunler } : null;
+  if (p && hafta) lgsPlanAiHaftaUygula(p, hafta);
   const kaynakMetni = kaynakElle ? "elle girilen netler" : `son ${otomatik.adet} deneme ortalaması`;
   return (
     <div data-testid="lgs-plan" style={{ background: CARD, border: `1px solid ${BORDER}`, boxShadow: "0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius: 12, padding: 14, marginTop: 14 }}>
@@ -55650,6 +55791,7 @@ function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif
                   {LGS_PLAN_DUZEYLER.map(d => <option key={d.key} value={d.key}>{d.ad} ({d.alt}–{Math.min(90, d.ust)} net)</option>)}
                 </select>
               </label>
+              <LgsPlanAiHafta p={pIskelet} imza={lgsPlanImza(p, cozdur)} veriEk={{ kaynak: kaynakMetni, netSeri: !kaynakElle && otomatik ? otomatik.netSeri : null, dybSeri: !kaynakElle && otomatik ? otomatik.dybSeri : null, cozdur }} ai={ai} hafta={hafta} uygulandi={!!p.aiHafta} setHafta={setHafta} ogrAd={ogrAd} ogrSinif={ogrSinif} ogrNo={ogrNo} />
               <LgsPlanAiKoc p={p} veriEk={{ kaynak: kaynakMetni, netSeri: !kaynakElle && otomatik ? otomatik.netSeri : null, dybSeri: !kaynakElle && otomatik ? otomatik.dybSeri : null, cozdur }} ai={ai} setAi={setAi} ogrAd={ogrAd} ogrSinif={ogrSinif} ogrNo={ogrNo} />
               <button data-testid="lgs-plan-ac" onClick={() => ootBelgeAc(lgsPlanHtml(p, { ad: ogrAd, sinif: ogrSinif, kaynak: kaynakMetni }), "LGS Calisma Programi - " + ogrAd)}
                 style={{ width: "100%", padding: 11, background: ACCENT, color: "#fff", border: "none", borderRadius: 12, fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}>

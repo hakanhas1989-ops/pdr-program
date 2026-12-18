@@ -55470,6 +55470,88 @@ ${eksikler.length ? `<div class="kutu"><b>Deneme sonucu olmadığı için progra
 ${ozet}${ogrSayfalari}${ortak}${LGS_PLAN_DIP}
 </body></html>`;
 }
+// ── Koça danışman bilgisi: etiketler, Enneagram ve seçili ölçek/form sonuçları ──
+// Yalnız işaretli etiketler, Enneagram tip numarası ve aşağıdaki listedeki ölçeklerin SAYISAL/DÜZEY özetleri gider.
+// Gitmeyenler: ad-soyad, görüşme notları, serbest yazılı form cevapları, depresyon/benlik/projektif/zekâ testleri.
+const LGS_KOC_ETIKETLER = [
+  ["kaygi", "Sınav kaygısı belirgin"], ["dikkat", "Dikkat dağınıklığı / odaklanma güçlüğü"], ["motivasyon", "Motivasyonu düşük"],
+  ["erteleme", "Erteleme alışkanlığı"], ["mukemmel", "Mükemmeliyetçi, hata yapmaktan korkuyor"], ["ekran", "Telefon/ekran kullanımı fazla"],
+  ["uyku", "Uyku düzeni bozuk"], ["zaman", "Kurs/etüt yoğun, çalışma zamanı kısıtlı"], ["beklenti", "Çevresinin beklentisinden baskı hissediyor"],
+  ["destek", "Öğrenmede destek ihtiyacı var (BEP/kaynaştırma)"],
+];
+const LGS_ENNEAGRAM = ["", "1 · Mükemmeliyetçi", "2 · Yardımsever", "3 · Başarı odaklı", "4 · Bireyci", "5 · Araştırmacı", "6 · Sadık / güven arayan", "7 · Maceracı / hevesli", "8 · Lider / meydan okuyan", "9 · Barışçı / uyumlu"];
+const LGS_KOC_OLCEK_TIPLERI = { d2: "d2 Dikkat Testi", dikkat_cdt: "Dikkat testi (CDT)", stroop_tbag: "Stroop Testi", burdon: "Burdon Dikkat Testi", frankfurter: "Frankfurter Dikkat Testi", dikkat_egitim: "Dikkat eğitimi takibi", scas_cocuk: "Spence Çocuk Kaygı Ölçeği" };
+const lgsKocBilgiAnahtar = (ad, sinif, no) => "pdr_lgs_koc_bilgi|" + [sinif, no || "", ad].join("|");
+function lgsKocBilgiOku(ad, sinif, no) { try { return JSON.parse(localStorage.getItem(lgsKocBilgiAnahtar(ad, sinif, no)) || "null") || { etiket: [], ennea: "", olcek: true }; } catch (e) { return { etiket: [], ennea: "", olcek: true }; } }
+function lgsKocBilgiYaz(ad, sinif, no, v) { try { localStorage.setItem(lgsKocBilgiAnahtar(ad, sinif, no), JSON.stringify(v)); } catch (e) {} }
+// Seçili ölçeklerin ve LGS ön görüşme formunun (yalnız yapılandırılmış alanlar) satır satır özeti
+function lgsKocOlcekSatirlari(testKayitlari, ad, sinif, no) {
+  const tum = (pdrSozlukOku(testKayitlari || {}, ad, sinif, no) || []).filter(k => k && k.tip);
+  const sat = [];
+  Object.keys(LGS_KOC_OLCEK_TIPLERI).forEach(tip => {
+    const k = tum.filter(x => x.tip === tip).sort((a, b) => pdrTarihMs(b.tarih) - pdrTarihMs(a.tarih))[0];
+    if (!k) return;
+    let o = "";
+    try {
+      if (tip === "scas_cocuk") { const v = k.veri || {}, r = scasPuanla(v.cevaplar || [], v.cinsiyetKullanilan, v.yasGrubuKullanilan); const yuksek = (r.altOlcekler || []).filter(a => a.duzey && a.duzey.ad && a.duzey.ad !== "Normal").map(a => `${a.ad}: ${a.duzey.ad}`); o = `genel düzey ${r.genelDuzey ? r.genelDuzey.ad : "—"}${yuksek.length ? "; normal dışı alt ölçekler: " + yuksek.join(", ") : ""}`; }
+      else o = testSonucOzeti(k);
+    } catch (e) { o = ""; }
+    o = String(o || "").replace(/\s+/g, " ").slice(0, 220);
+    if (o && o !== "—") sat.push(`- ${LGS_KOC_OLCEK_TIPLERI[tip]} (${k.tarih || "tarih yok"}): ${o}`);
+  });
+  const f = tum.filter(x => x.tip === "lgs_on_form").sort((a, b) => pdrTarihMs(b.tarih) - pdrTarihMs(a.tarih))[0];
+  if (f && f.veri) {
+    const v = f.veri, c = (id) => Array.isArray(v[id]) ? v[id].join(", ") : (v[id] || "");
+    const zk = (z) => LGS_ON_DERSLER.filter((d, i) => v[`d${i}_zorluk`] === z);
+    const p = [];
+    if (zk("Zor").length || zk("Kolay").length) p.push(`zor bulduğu dersler ${zk("Zor").join(", ") || "—"}; kolay bulduğu ${zk("Kolay").join(", ") || "—"}`);
+    if (v.oda) p.push(`kendi odası ${v.oda}`);
+    if (c("kurs")) p.push(`kurs/etüt ${c("kurs")}${LGS_ON_GUNLER.some((g, i) => v[`kg${i}`]) ? " (" + LGS_ON_GUNLER.map((g, i) => v[`kg${i}`] ? `${g.slice(0, 3)} ${v[`kg${i}`]}` : "").filter(Boolean).join(", ") + ")" : ""}`);
+    if (v.yatisOkul || v.ekran || v.telefonCalisirken) p.push(`okul günü yatış ${v.yatisOkul || "—"}, kalkış ${v.kalkisOkul || "—"}; ders dışı ekran ${v.ekran || "—"}; çalışırken telefon ${v.telefonCalisirken || "—"}`);
+    if (v.saatOkul || v.saatHafta || v.gunlukSoru) p.push(`kendi beyanı: okul günü ${v.saatOkul || "—"} sa, hafta sonu ${v.saatHs || "—"} sa çalışma; günde ${v.gunlukSoru || "—"} soru; ayda ${v.aylikDeneme || "—"} deneme; programı ${v.program || "—"}`);
+    if (v.kaygi || v.motivasyon) p.push([v.kaygi ? `kendi değerlendirmesiyle kaygı ${v.kaygi}/5` : "", v.motivasyon ? `motivasyon ${v.motivasyon}/5` : ""].filter(Boolean).join(", "));
+    if (p.length) sat.push(`- LGS ön görüşme formu (${f.tarih || "tarih yok"}, öğrenci doldurdu): ${p.join("; ")}`);
+  }
+  return sat;
+}
+function lgsKocBilgiMetni(bilgi, olcekSatir) {
+  const st = [];
+  const et = (bilgi && bilgi.etiket || []).map(id => (LGS_KOC_ETIKETLER.find(x => x[0] === id) || [])[1]).filter(Boolean);
+  if (et.length) st.push("REHBER ÖĞRETMENİN GÖZLEMİ (işaretlediği durumlar, teşhis değil): " + et.join("; ") + ".");
+  if (bilgi && bilgi.ennea) st.push(`ENNEAGRAM (öğrencinin doldurduğu envanter, rehber öğretmen girdi): Tip ${LGS_ENNEAGRAM[+bilgi.ennea]}.`);
+  if (bilgi && bilgi.olcek !== false && olcekSatir && olcekSatir.length) st.push("ÖLÇEK VE FORM SONUÇLARI (yalnız sayısal/düzey özetleri):\n" + olcekSatir.join("\n"));
+  return st.length ? "\n" + st.join("\n") : "";
+}
+function LgsKocBilgiPaneli({ bilgi, setBilgi, olcekSatir }) {
+  const [acik, setAcik] = useState(false);
+  const deg = (y) => setBilgi({ ...bilgi, ...y });
+  const say = (bilgi.etiket || []).length + (bilgi.ennea ? 1 : 0);
+  return (
+    <div data-testid="lgs-koc-bilgi" style={{ background: "#fff", border: `1px solid ${BORDER}`, borderRadius: 10, padding: "7px 9px", marginBottom: 8 }}>
+      <button onClick={() => setAcik(!acik)} style={{ width: "100%", textAlign: "left", background: "none", border: "none", fontSize: 11.5, fontWeight: 800, color: "#5B3F9A", cursor: "pointer", padding: 0 }}>🧭 Koça danışman bilgisi {say ? `(${say} işaretli)` : ""}{bilgi.olcek !== false && olcekSatir.length ? ` · ${olcekSatir.length} ölçek/form` : ""} {acik ? "▲" : "▼"}</button>
+      {acik && (
+        <div style={{ marginTop: 6, fontSize: 11, color: TEXT, lineHeight: 1.45 }}>
+          <div style={{ color: MUTED, marginBottom: 5 }}>İşaretlediğin durumlar koçun önerilerini ve programın yükünü ayarlar. Yapay zekâya yalnız bu etiketler gider; ad, not ve serbest yazılar gitmez. Teşhis değil, senin gözlemin olarak iletilir.</div>
+          {LGS_KOC_ETIKETLER.map(([id, ad]) => (
+            <label key={id} style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 2 }}>
+              <input type="checkbox" checked={(bilgi.etiket || []).includes(id)} onChange={(e) => deg({ etiket: e.target.checked ? [...(bilgi.etiket || []), id] : (bilgi.etiket || []).filter(x => x !== id) })} /> {ad}
+            </label>
+          ))}
+          <div style={{ marginTop: 6 }}>Enneagram tipi (öğrenci envanteri doldurduysa):{" "}
+            <select value={bilgi.ennea || ""} onChange={(e) => deg({ ennea: e.target.value })} style={{ fontSize: 11, padding: "2px 4px", borderRadius: 6 }}>
+              {LGS_ENNEAGRAM.map((t, i) => <option key={i} value={i ? String(i) : ""}>{i ? t : "— yok —"}</option>)}
+            </select>
+          </div>
+          <div style={{ fontSize: 10.5, color: MUTED, marginTop: 2 }}>Enneagram'ın bilimsel dayanağı sınırlıdır; koç bunu yalnız iletişim dili ve motivasyon tonu için kullanır, programı ve hedefi buna göre değiştirmez.</div>
+          <label style={{ display: "flex", gap: 6, alignItems: "flex-start", marginTop: 8 }}>
+            <input type="checkbox" checked={bilgi.olcek !== false} onChange={(e) => deg({ olcek: e.target.checked })} /> <span>Ölçek ve form sonuçlarını da kullan <span style={{ color: MUTED }}>(dikkat testleri, Spence Kaygı Ölçeği, LGS ön görüşme formunun yapılandırılmış cevapları; depresyon, benlik, projektif ve zekâ testleri gitmez)</span></span>
+          </label>
+          {bilgi.olcek !== false && (olcekSatir.length ? <div style={{ background: "#F7F7FB", borderRadius: 8, padding: "5px 7px", marginTop: 4, fontSize: 10.5, color: MUTED }}><b>Koça gidecek:</b>{olcekSatir.map((x, i) => <div key={i}>{x.replace(/^- /, "• ")}</div>)}</div> : <div style={{ fontSize: 10.5, color: MUTED, marginTop: 3 }}>Bu öğrenci için kayıtlı uygun ölçek/form yok.</div>)}
+        </div>
+      )}
+    </div>
+  );
+}
 // ── AI koç değerlendirmesi ──
 // Yapay zekâya yalnız sayılar gider (ad, sınıf, okul adı gitmez). Öneri danışman onaylamadan programı değiştirmez.
 const LGS_KOC_SISTEM = `Sen LGS'ye hazırlanan 8. sınıf öğrencilerine çalışan, deneyimli ve eğitimli bir akademik öğrenci koçusun. Okul psikolojik danışmanıyla (rehber öğretmen) birlikte çalışırsın. Önündeki veri bir öğrencinin deneme sonuçları ve programın kurallarla hazırladığı haftalık çalışma programıdır. Görevin bu veriyi derinlemesine okuyup öğrenciye özel, uygulanabilir bir koçluk değerlendirmesi yazmak.
@@ -55485,6 +55567,8 @@ Hedef belirleme: hedef somut, ölçülebilir, ulaşılabilir ve süreli olur (ö
 Zaman yönetimi: çalışma bloğu sabit saatte başlar; zor iş günün ilk bloğuna konur; mola ekransız geçer; haftada bir dinlenme günü korunur.
 Dikkat ve teknoloji: telefon ve bildirimler dikkati böler; çalışırken telefon başka odada ya da kapalı, ekran uykudan en az 1 saat önce bırakılır. Kısa bloklar (15–25 dk) dikkat süresi kısa öğrencide daha verimlidir. Verideki okuma/dikkat hataları (olumsuz soru kökü, kolay soruda yanlış) dikkat stratejisine işaret eder; bu bir teşhis değildir.
 Sınav kaygısı: veride kaygı bilgisi yoktur, varsayma. Ancak öğrenciye genel, zararsız yöntemler önerilebilir: deneme provası, sınav sabahı rutini, nefes egzersizi, "yapamadığım soruyu geçerim" planı.
+Rehber öğretmen gözlemi ve ölçekler verildiyse: bunlar teşhis değildir, öyle yazma; yalnız programın yükünü, blok uzunluğunu ve önerilerin dilini ayarlamak için kullan. Kaygı belirgin / ölçekte yüksek kaygı: yükü artırma, deneme sayısını sınırla, deneme sonrası analizi kısa ve suçlamasız tut, sınav provası ve nefes gibi düzenleme yöntemleri ekle, sonucu değil süreci hedefle. Dikkat güçlüğü / dikkat testinde düşük performans: 15–20 dk kısa bloklar, sık mola, tek seferde tek iş, soru kökünü işaretleme, dikkat dağıtıcıyı kaldırma. Motivasyon düşük / erteleme: çok küçük ilk adım (ör. 10 dk), hemen görülen ilerleme, seçim hakkı. Mükemmeliyetçi: hata defterini 'öğrenme kaydı' olarak sun, süre sınırı koy, yeterince iyi hedefi. Uyku/ekran: uyku saatini korumayı programın parçası yap. Zaman kısıtlı (kurs/etüt): kurs günlerinde kısa tekrar bloğu, yükü hafta sonuna dengeli dağıt. Beklenti baskısı: hedefi davranışa bağla, kıyaslama dilinden kaçın. Destek ihtiyacı (BEP): kolay-orta soru, çözümlü örnek, kısa oturum, adım adım. Öğrencinin kendi beyanı (form) ile deneme verisi çelişiyorsa bunu danismanaNot'ta belirt.
+Enneagram: bilimsel geçerliği sınırlı bir kişilik çerçevesidir. Verildiyse yalnız mesajın tonu ve motivasyon dili için kullan (ör. 1 düzen ve doğruluk, 2 ilişki ve yardım, 3 başarı ve görünür ilerleme, 4 anlam ve özgünlük, 5 anlama ve bağımsızlık, 6 güven ve plan, 7 çeşitlilik ve eğlence, 8 kontrol ve meydan okuma, 9 huzur ve küçük adımlar). Hedefi, yükü ve konu seçimini Enneagram'a göre değiştirme; öğrenciye tipini yazma, etiketleme.
 Veli iletişimi: veliye kıyaslama ve sürekli net sorma yerine sürece (çalışma düzeni, uyku, ekran) ilgi göstermesi, çabayı fark etmesi ve haftada bir kısa, suçlamasız bir değerlendirme sohbeti önerilir.
 
 KURALLARIN
@@ -55524,6 +55608,7 @@ function lgsPlanAiVeri(p, ek) {
   }
   if (p.konular && p.konular.length) st.push("\nPROGRAMIN ÖNCELİKLİ KONULARI: " + p.konular.slice(0, 8).map(k => `${k.ders} – ${k.konu}`).join("; "));
   st.push(`\nHAFTALIK PROGRAM: hafta içi ${p.duzey.ici}, hafta sonu ${p.duzey.sonu} blok (1 blok = 40 dk + 10 dk mola); Cumartesi deneme + analiz.`);
+  if (ek.kocBilgi) st.push(ek.kocBilgi);
   return st.join("\n");
 }
 async function lgsPlanAiDegerlendir(veri) {
@@ -55746,7 +55831,7 @@ function LgsPlanAiHafta({ p, imza, veriEk, ai, hafta, uygulandi, setHafta, ogrAd
     </div>
   );
 }
-function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif, ogrNo, hedefOkullar }) {
+function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif, ogrNo, hedefOkullar, testKayitlari }) {
   const otomatik = lgsPlanNetleri(ogrenciDenemeler);
   const [cozdur, setCozdur] = useState(null);
   useEffect(() => { let c = true; lgsDenemeOku().then(v => { if (c) setCozdur(lgsCozdurKonuOncelik(pdrSozlukOku(v || {}, ogrAd, ogrSinif, ogrNo) || [], 8)); }); return () => { c = false; }; }, [ogrAd, ogrSinif, ogrNo]);
@@ -55756,6 +55841,11 @@ function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif
   const [duzeyKey, setDuzeyKey] = useState("");
   const [ai, setAi] = useState(() => lgsPlanAiOku(ogrAd, ogrSinif, ogrNo));
   const [hafta, setHafta] = useState(() => lgsPlanAiHaftaOku(ogrAd, ogrSinif, ogrNo));
+  const [kocBilgi, setKocBilgiH] = useState(() => lgsKocBilgiOku(ogrAd, ogrSinif, ogrNo));
+  const setKocBilgi = (v) => { setKocBilgiH(v); lgsKocBilgiYaz(ogrAd, ogrSinif, ogrNo, v); };
+  useEffect(() => { setKocBilgiH(lgsKocBilgiOku(ogrAd, ogrSinif, ogrNo)); }, [ogrAd, ogrSinif, ogrNo]);
+  const olcekSatir = useMemo(() => { try { return lgsKocOlcekSatirlari(testKayitlari, ogrAd, ogrSinif, ogrNo); } catch (e) { return []; } }, [testKayitlari, ogrAd, ogrSinif, ogrNo]);
+  const kocBilgiMetni = lgsKocBilgiMetni(kocBilgi, olcekSatir);
   useEffect(() => { setAi(lgsPlanAiOku(ogrAd, ogrSinif, ogrNo)); setHafta(lgsPlanAiHaftaOku(ogrAd, ogrSinif, ogrNo)); }, [ogrAd, ogrSinif, ogrNo]);
   const kaynakElle = elleMod || !otomatik;
   const netler = kaynakElle ? elle : otomatik.netler;
@@ -55817,8 +55907,9 @@ function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif
                   {LGS_PLAN_DUZEYLER.map(d => <option key={d.key} value={d.key}>{d.ad} ({d.alt}–{Math.min(90, d.ust)} net)</option>)}
                 </select>
               </label>
-              <LgsPlanAiHafta p={pIskelet} imza={lgsPlanImza(p, cozdur)} veriEk={{ kaynak: kaynakMetni, netSeri: !kaynakElle && otomatik ? otomatik.netSeri : null, dybSeri: !kaynakElle && otomatik ? otomatik.dybSeri : null, cozdur }} ai={ai} hafta={hafta} uygulandi={!!p.aiHafta} setHafta={setHafta} ogrAd={ogrAd} ogrSinif={ogrSinif} ogrNo={ogrNo} />
-              <LgsPlanAiKoc p={p} veriEk={{ kaynak: kaynakMetni, netSeri: !kaynakElle && otomatik ? otomatik.netSeri : null, dybSeri: !kaynakElle && otomatik ? otomatik.dybSeri : null, cozdur }} ai={ai} setAi={setAi} ogrAd={ogrAd} ogrSinif={ogrSinif} ogrNo={ogrNo} />
+              <LgsKocBilgiPaneli bilgi={kocBilgi} setBilgi={setKocBilgi} olcekSatir={olcekSatir} />
+              <LgsPlanAiHafta p={pIskelet} imza={lgsPlanImza(p, cozdur)} veriEk={{ kaynak: kaynakMetni, netSeri: !kaynakElle && otomatik ? otomatik.netSeri : null, dybSeri: !kaynakElle && otomatik ? otomatik.dybSeri : null, cozdur, kocBilgi: kocBilgiMetni }} ai={ai} hafta={hafta} uygulandi={!!p.aiHafta} setHafta={setHafta} ogrAd={ogrAd} ogrSinif={ogrSinif} ogrNo={ogrNo} />
+              <LgsPlanAiKoc p={p} veriEk={{ kaynak: kaynakMetni, netSeri: !kaynakElle && otomatik ? otomatik.netSeri : null, dybSeri: !kaynakElle && otomatik ? otomatik.dybSeri : null, cozdur, kocBilgi: kocBilgiMetni }} ai={ai} setAi={setAi} ogrAd={ogrAd} ogrSinif={ogrSinif} ogrNo={ogrNo} />
               <button data-testid="lgs-plan-ac" onClick={() => ootBelgeAc(lgsPlanHtml(p, { ad: ogrAd, sinif: ogrSinif, kaynak: kaynakMetni }), "LGS Calisma Programi - " + ogrAd)}
                 style={{ width: "100%", padding: 11, background: ACCENT, color: "#fff", border: "none", borderRadius: 12, fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}>
                 📄 Programı Aç (Yazdır / PDF)
@@ -58121,7 +58212,7 @@ function DenemeTabip({ denemeler, setDenemeler, kayitliListesi, aktifOgrenci, se
 
               {/* LGS çalışma programı (yalnız LGS; deneme yoksa netler elle girilir) */}
               {(!sinavTuru || sinavTuru === "lgs") && (
-                <LgsCalismaProgramiKarti ogrenciDenemeler={ogrenciDenemeler} ogrAd={seciliOgrenci} ogrSinif={seciliOgrenciSinif} ogrNo={seciliOgrenciNumara} hedefOkullar={((ogrenciler || []).find(o => pdrAyniOgrenci(o.studentName, o.className, seciliOgrenci, seciliOgrenciSinif, o.numara, seciliOgrenciNumara)) || {}).hedefOkullar || []}
+                <LgsCalismaProgramiKarti testKayitlari={testKayitlari} ogrenciDenemeler={ogrenciDenemeler} ogrAd={seciliOgrenci} ogrSinif={seciliOgrenciSinif} ogrNo={seciliOgrenciNumara} hedefOkullar={((ogrenciler || []).find(o => pdrAyniOgrenci(o.studentName, o.className, seciliOgrenci, seciliOgrenciSinif, o.numara, seciliOgrenciNumara)) || {}).hedefOkullar || []}
                   konuVerisi={pdrSozlukOku(konuHaritasiVerisi || {}, seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara) || {}} />
               )}
               {/* Net yükseltme kontrol listesi (LGS) */}

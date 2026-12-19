@@ -44594,12 +44594,13 @@ function lgsOturumSayisi(kayitlar) { return new Set((kayitlar || []).filter(k =>
 const LGS_TIP_TANIM = [["kolay", "Kolay sorular", q => q.zorluk === 1], ["orta", "Orta sorular", q => q.zorluk === 2], ["zor", "Zor sorular", q => q.zorluk === 3], ["cokzor", "Çok zor sorular", q => q.zorluk === 4],
   ["olumsuz", "Olumsuz köklü (değildir, yanlıştır…)", q => q.olumsuz], ["gorsel", "Görselli / tablolu / grafikli", q => q.gorsel], ["uzun", "Uzun metinli", q => q.uzun], ["oncul", "Öncüllü (I-II-III)", q => (q.onculSay || 0) > 0 || /oncul/i.test(q.yapi || "")], ["celdirici", "Çeldiricisi güçlü", q => q.celDuzey === 3]];
 function lgsOturumDetay(l) {
-  const tipler = Object.fromEntries(LGS_TIP_TANIM.map(([k]) => [k, { sayi: 0, y: 0, b: 0 }])), dersYB = {}, yorgunluk = [], dersBec = {};
+  const tipler = Object.fromEntries(LGS_TIP_TANIM.map(([k]) => [k, { sayi: 0, y: 0, b: 0 }])), dersYB = {}, yorgunluk = [], dersBec = {}, sorular = [];
   (l || []).forEach(k => {
     const qs = lgsSorular().filter(q => q.kitapcik === k.kitapcik), dersQ = {};
     qs.forEach(q => { const i = ((k.isaret || {})[q.ders] || {})[q.no];
       LGS_TIP_TANIM.forEach(([key, , f]) => { if (f(q)) { const t = tipler[key]; t.sayi++; if (i === "y") t.y++; else if (i) t.b++; } });
       const d = dersYB[q.ders] = dersYB[q.ders] || { y: 0, b: 0, sayi: 0 }; d.sayi++; if (i === "y") d.y++; else if (i) d.b++;
+      sorular.push({ ders: q.ders, no: q.no, zorluk: q.zorluk || 0, i: i || "" });
       (dersQ[q.ders] = dersQ[q.ders] || []).push({ no: q.no, i });
       const db = dersBec[q.ders] = dersBec[q.ders] || {}; q.bec.forEach(b => { const x = db[b] = db[b] || [0, 0]; x[1]++; if (i) x[0]++; }); });
     Object.entries(dersQ).forEach(([ders, a]) => { a.sort((x, y) => x.no - y.no); if (a.length < 8) return;
@@ -44614,7 +44615,7 @@ function lgsOturumDetay(l) {
     const zayif = l2.filter(x => x.oran >= 50), iyi = l2.filter(x => x.oran <= 30);
     if (zayif.length >= 3 && zayif.length >= l2.length * 0.6) tutarlilik.push({ ders, tur: "genel", zayif });
     else if (zayif.length >= 1 && zayif.length <= 2 && iyi.length >= 2) tutarlilik.push({ ders, tur: "ozel", zayif }); });
-  return { tipler, dersYB, yorgunluk, tutarlilik };
+  return { tipler, dersYB, yorgunluk, tutarlilik, sorular };
 }
 function lgsDetayMetin(G, sonuc) {
   const det = G.map(g => ({ ad: g.ad, d: lgsOturumDetay(g.l) })), out = [], cok = det.length > 1, ilk = det[0], son = det[det.length - 1];
@@ -44661,6 +44662,12 @@ function lgsOgrenciGelisimHtml(sonuc, ad) {
   const tipTablo = dS ? (() => { const sat = LGS_TIP_TANIM.filter(([k]) => dS.d.tipler[k].sayi); if (!sat.length) return "";
     return `<table><tr><th>Soru türü</th>${det.length > 1 ? `<th>${E(dI.ad)}</th>` : ""}<th>${E(dS.ad)}</th></tr>${sat.map(([k, ad]) => { const h = d => { const t = d.d.tipler[k]; return t.sayi ? `<b>${t.y + t.b}</b> / ${t.sayi}${t.y + t.b ? ` <span class="kucuk">(${t.y} yanlış, ${t.b} boş)</span>` : ""}` : "—"; };
       return `<tr><td>${E(ad)}</td>${det.length > 1 ? `<td>${h(dI)}</td>` : ""}<td>${h(dS)}</td></tr>`; }).join("")}</table><div class="kucuk">Sayılar: kaçırdığım soru / o türden soru sayısı.</div>`; })() : "";
+  // Soru soru zorluk: her denemede, ders ders hangi soru kolay/orta/zor/çok zor; kaçırdıkları işaretli
+  const DERS_SIRA = ["Türkçe", "İnkılap Tarihi", "Din Kültürü", "İngilizce", "Matematik", "Fen Bilimleri"];
+  const zorlukListe = det.some(x => (x.d.sorular || []).length) ? `<h2>📋 Soruların zorluğu</h2><div class="kucuk">Her kutuda o zorluktaki soru numaraları var. <span class="sn y">5✗</span> yanlış yaptığın, <span class="sn b">5○</span> boş bıraktığın, <span class="sn">5</span> doğru yaptığın soru. Önce <b>kolay ve orta</b> sorulardaki işaretlilere dön: bunlar en kolay kazanacağın netler.</div>` + det.map(x => { const S = x.d.sorular || []; if (!S.length) return "";
+      const dersler = [...new Set(S.map(q => q.ders))].sort((a, b) => (DERS_SIRA.indexOf(a) + 99) % 99 - (DERS_SIRA.indexOf(b) + 99) % 99);
+      const hucre = (ders, z) => S.filter(q => q.ders === ders && q.zorluk === z).sort((a, b) => a.no - b.no).map(q => `<span class="sn ${q.i}">${q.no}${q.i === "y" ? "✗" : q.i === "b" ? "○" : ""}</span>`).join(" ") || "—";
+      return `<div class="kucuk" style="margin-top:8px;font-weight:700;color:#0F766E">${E(x.ad)}</div><table class="zt"><tr><th>Ders</th><th>Kolay</th><th>Orta</th><th>Zor</th><th>Çok zor</th></tr>${dersler.map(ders => `<tr><td>${E(ders)}</td>${[1, 2, 3, 4].map(z => `<td>${hucre(ders, z)}</td>`).join("")}</tr>`).join("")}</table>`; }).join("") : "";
   const notlar = [];
   if (dI && dS && det.length > 1) Object.keys(dS.d.dersYB).forEach(ders => { const a = dI.d.dersYB[ders], b = dS.d.dersYB[ders]; if (!a) return;
     if (b.y - a.y <= -2 && b.b - a.b >= 2) notlar.push(`👍 <b>${E(ders)}</b>: yanlışların ${a.y}’den ${b.y}’ye indi, eleyemediğin soruları boş bıraktın. Doğru strateji, böyle devam!`);
@@ -44675,7 +44682,9 @@ function lgsOgrenciGelisimHtml(sonuc, ad) {
   .giris{background:#F0FDFA;border:1px solid #99F6E4;border-radius:10px;padding:8px 11px}table{width:100%;border-collapse:collapse;margin-top:4px}th,td{border:1px solid #CBD5E1;padding:4px 6px;text-align:center}th{background:#F1F5F9}td:first-child{text-align:left;font-weight:600}
   .art{color:#15803D;font-weight:700}.eks{color:#B91C1C;font-weight:700}.kutu{border:1px solid #E2E8F0;border-left:5px solid #F59E0B;border-radius:8px;padding:7px 10px;margin:6px 0;break-inside:avoid}
   .yesil{border-left-color:#16A34A}.bas{font-weight:800;font-size:13.5px}.kucuk{color:#475569;font-size:11.5px;margin-bottom:3px}ul{margin:3px 0 0 18px;padding:0}li{margin:2px 0}
-  .hedef div{border-bottom:1px dashed #94A3B8;height:26px}.alt{color:#64748B;font-size:10.5px;margin-top:14px}</style></head><body>
+  .hedef div{border-bottom:1px dashed #94A3B8;height:26px}.zt{table-layout:fixed}.zt th:first-child{width:20%}.zt td{text-align:left;font-weight:400;vertical-align:top;line-height:1.9}.zt td:first-child{font-weight:600;white-space:nowrap}
+  .sn{display:inline-block;min-width:16px;padding:0 3px;border:1px solid #CBD5E1;border-radius:4px;font-size:10.5px;text-align:center;background:#fff;line-height:1.5}.sn.y{background:#FDECEA;border-color:#F87171;color:#B91C1C;font-weight:700}.sn.b{background:#F1F5F9;border-color:#94A3B8;color:#475569;font-weight:700}
+  table{break-inside:auto}tr{break-inside:avoid}.alt{color:#64748B;font-size:10.5px;margin-top:14px}</style></head><body>
   <h1>📈 Deneme Gelişim Kartım</h1><div class="kucuk">${E(ad)} · ${E(today())}</div>
   <div class="giris">${ilkAd ? `Sevgili ${E(ilkAd)}, ` : ""}bu kart çözdüğün ${cok ? `${D.length} denemedeki` : "denemedeki"} yanlış ve boşlarından hazırlandı. Amacı seni değerlendirmek değil, <b>nereye odaklanırsan en hızlı ilerleyeceğini</b> göstermek.</div>
   ${tablo ? `<h2>📊 Netlerim</h2>${tablo}` : ""}
@@ -44683,6 +44692,7 @@ function lgsOgrenciGelisimHtml(sonuc, ad) {
   ${calis.length ? `<h2>🎯 Üzerinde çalışacağım beceriler</h2>${calis.map(kart).join("")}` : ""}
   ${konu.length ? `<h2>📚 Tekrar edeceğim konular</h2><ul>${konu.map(k => `<li><b>${E(k.konu)}</b> (${E(k.ders)}): ${k.sayi} sorudan ${k.hata} tanesinde yanlış ya da boş${cok && k.denemeSay > 1 ? " — <b>iki denemede de</b>, önce bunu çalış" : ""}</li>`).join("")}</ul>` : ""}
   ${tipTablo ? `<h2>🔎 Hangi sorularda kaçırdım?</h2>${tipTablo}` : ""}
+  ${zorlukListe}
   ${notlar.length ? `<ul>${notlar.map(x => `<li>${x}</li>`).join("")}</ul>` : ""}
   <h2>✍️ Soru çözerken</h2><ul>${aliskanlik.map(a => `<li>${a}</li>`).join("")}</ul>
   <h2>🗓 Bu haftaki hedeflerim</h2><div class="hedef"><div></div><div></div><div></div></div>

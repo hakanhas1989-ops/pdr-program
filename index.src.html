@@ -54487,7 +54487,8 @@ function PdrDenemeYuzdelikSatiri({ nets, toplam, dersler, hedef, egri }) {
   // Sıra yoksa: önce aynı denemenin puanından (okulun MEBİ sıralamalı denemelerine göre), puan da yoksa netten LGS karşılığı
   const pTah = gercek == null && puan != null ? pdrPuandanYuzdelik(egri, puan) : null;
   const tah = lgsMi && toplam > 0 && gercek == null && pTah == null ? ksNetPuanTahmin(toplam) : null;
-  if (gercek == null && puan == null && !tah) return null;
+  const okul = pdrMebiOkulSiraCoz(n._okulSira);
+  if (gercek == null && puan == null && !tah && !okul) return null;
   const y = gercek != null ? gercek : pTah != null ? +pTah.toFixed(1) : tah ? tah.yuzdelik : null, f = v => String(Math.round(v * 100) / 100).replace(".", ",");
   const hd = hedef && hedef.yuzdelik != null && y != null ? { ...hedef, icinde: y <= hedef.yuzdelik } : null;
   return (
@@ -54496,6 +54497,7 @@ function PdrDenemeYuzdelikSatiri({ nets, toplam, dersler, hedef, egri }) {
       {gercek != null ? <span title={`Türkiye sırası ${n._sira}`}>Türkiye yüzdeliği <b>%{f(gercek)}</b> <span style={{ color: MUTED }}>({String(n._sira || "").replace("/", " / ")})</span></span>
         : pTah != null ? <span data-yuzdelik-tur="puan">Türkiye yüzdeliği ≈ <b>%{f(+pTah.toFixed(1))}</b> <span style={{ color: MUTED }}>(puana göre tahmin; MEBİ sıralaması yayınlanınca kesinleşir)</span></span>
         : tah ? <span data-yuzdelik-tur="lgs">LGS karşılığı ≈ <b>%{f(tah.yuzdelik)}</b> <span style={{ color: MUTED }}>({puan == null ? `≈${tah.puan} puan; ` : ""}bu net, okulun 2026 LGS sonuçlarına göre — tahmin)</span></span> : null}
+      {okul && <div data-testid="deneme-okul-sira">🏫 Okul sırası <b>{okul.s}.</b> <span style={{ color: MUTED }}>/ {okul.n} öğrenci</span></div>}
       {hd && <div data-testid="deneme-hedef" style={{ color: hd.icinde ? "#1A8C5B" : "#B45309" }}>🎯 {hd.okul}: taban %{f(hd.yuzdelik)} — {hd.icinde ? "bu sonuçla tabanın içinde" : `tabanın ${f(y - hd.yuzdelik)} yüzdelik dilim gerisinde`}</div>}
     </div>
   );
@@ -54857,8 +54859,11 @@ async function pdrMebiPdfOku(file) {
       if (Math.abs(D + Y + B - d.maks) > 0.01 || Math.abs((D - Y / 3) - Net) > 0.05) supheli = true;
     });
     // Türkiye sırası: soldan ilk "sıra/katılımcı" (Gen. Sıra; il/ilçe/okul sıraları sonra gelir ve daha küçüktür)
-    const sira = pdrMebiSiraCoz(r.slice().sort((a, b) => a.x - b.x).map(o => o.s).join(" ").replace(/\s*\/\s*/g, "/"));
-    sonuc.push({ ad, sinif, no, puan, sira, nets, dyb, supheli, toplam: +Object.values(nets).reduce((t, v) => t + (parseFloat(v) || 0), 0).toFixed(2) });
+    const siraMetin = r.slice().sort((a, b) => a.x - b.x).map(o => o.s).join(" ").replace(/\s*\/\s*/g, "/");
+    const sira = pdrMebiSiraCoz(siraMetin);
+    // Okul sırası: satırdaki en son "sıra/katılımcı" (Gen., Ham, İl, İlçe sıralarından sonra gelir)
+    const kesirler = siraMetin.match(/\d{1,7}\/\d{1,7}/g) || [], okulSira = sira && kesirler.length >= 2 ? pdrMebiOkulSiraCoz(kesirler[kesirler.length - 1]) : null;
+    sonuc.push({ ad, sinif, no, puan, sira, okulSira, nets, dyb, supheli, toplam: +Object.values(nets).reduce((t, v) => t + (parseFloat(v) || 0), 0).toFixed(2) });
   });
   return { satirlar: sonuc, atlanan, sayfa: pdf.numPages, dersSiraBaslikta: !!dersSira, dersler: sira.map(d => d.key) };
 }
@@ -54866,6 +54871,8 @@ async function pdrMebiPdfOku(file) {
 // her ders için D / Y / B / Net sütunlarını okur. Ders sütunu yoksa null döner (yalnız toplam net biçimi).
 const PDR_MEBI_EXCEL_DERS = [["sosyal", /INKILA/], ["din", /DIN KULT|^DIN\b/], ["ingilizce", /YABANCI|INGILIZ/], ["mat", /MATEMAT/], ["fen", /FEN BIL|^FEN\b/], ["turkce", /TURKCE/]];
 // MEBİ "Gen. Sıra" hücresi: "110741/275732" → Türkiye sırası / katılımcı. Yalnız Türkiye ölçeği (≥10.000 katılımcı) kabul edilir
+// MEBİ "Okul Sırası" hücresi: "126/313" → okul içindeki sıra / okuldaki katılımcı (okul ölçeği: < 10.000)
+function pdrMebiOkulSiraCoz(v) { const m = /(\d{1,5})\s*\/\s*(\d{1,4})(?!\d)/.exec(String(v ?? "")); if (!m) return null; const a = +m[1], n = +m[2]; return n >= 2 && n < 10000 && a >= 1 && a <= n ? { s: a, n } : null; }
 function pdrMebiSiraCoz(v) { const m = /(\d{1,7})\s*\/\s*(\d{4,7})/.exec(String(v ?? "")); if (!m) return null; const a = +m[1], n = +m[2]; return n >= 10000 && a >= 1 && a <= n ? { s: a, n } : null; }
 function pdrMebiExcelOku(rows) {
   const adRe = /AD SOYAD|ADI SOYADI|AD-SOYAD|ADI-SOYADI|OGRENCI ADI|^ADI$|^AD$|^ISIM/;
@@ -54886,7 +54893,7 @@ function pdrMebiExcelOku(rows) {
   if (!dersler.length) return null;
   const bul = (re) => bas.findIndex(t => re.test(t));
   // Ad ve soyad ayrı sütunlardaysa ("Adı" + "Soyadı") birleştirilir
-  const cAd = bul(/AD SOYAD|ADI SOYADI|AD-SOYAD|ADI-SOYADI|OGRENCI ADI|^ISIM/) >= 0 ? bul(/AD SOYAD|ADI SOYADI|AD-SOYAD|ADI-SOYADI|OGRENCI ADI|^ISIM/) : bul(/^ADI?$/), cSoyad = bul(/^SOYADI?$/), cSinif = bul(/^SINIF/), cSube = bul(/^SUBE/), cNo = bul(/OKUL NO|NUMARA|^NO$/), cPuan = bul(/HAM PUAN|^PUAN$/), cSira = bul(/^GEN\.? ?SIRA|^GENEL SIRA/);
+  const cAd = bul(/AD SOYAD|ADI SOYADI|AD-SOYAD|ADI-SOYADI|OGRENCI ADI|^ISIM/) >= 0 ? bul(/AD SOYAD|ADI SOYADI|AD-SOYAD|ADI-SOYADI|OGRENCI ADI|^ISIM/) : bul(/^ADI?$/), cSoyad = bul(/^SOYADI?$/), cSinif = bul(/^SINIF/), cSube = bul(/^SUBE/), cNo = bul(/OKUL NO|NUMARA|^NO$/), cPuan = bul(/HAM PUAN|^PUAN$/), cSira = bul(/^GEN\.? ?SIRA|^GENEL SIRA/), cOkulSira = bul(/^OKUL SIRA/);
   const sayi = (v) => { if (typeof v === "number") return v; const s = String(v ?? "").trim(); return s === "" ? null : pdrMebiSayi(s); };
   const satirlar = [], atlanan = [];
   rows.slice(h + 1).forEach(r => {
@@ -54905,7 +54912,7 @@ function pdrMebiExcelOku(rows) {
     });
     if (bos) { atlanan.push(ad); return; }
     const p = cPuan >= 0 ? sayi(r[cPuan]) : null;
-    satirlar.push({ ad, sinif, no: cNo >= 0 ? String(r[cNo] ?? "").trim() : "", puan: p != null && p > 0 ? p : null, sira: cSira >= 0 ? pdrMebiSiraCoz(r[cSira]) : null, nets, dyb, supheli, toplam: +Object.values(nets).reduce((t, v) => t + (parseFloat(v) || 0), 0).toFixed(2) });
+    satirlar.push({ ad, sinif, no: cNo >= 0 ? String(r[cNo] ?? "").trim() : "", puan: p != null && p > 0 ? p : null, sira: cSira >= 0 ? pdrMebiSiraCoz(r[cSira]) : null, okulSira: cOkulSira >= 0 ? pdrMebiOkulSiraCoz(r[cOkulSira]) : null, nets, dyb, supheli, toplam: +Object.values(nets).reduce((t, v) => t + (parseFloat(v) || 0), 0).toFixed(2) });
   });
   return { satirlar, atlanan, sayfa: null, dersSiraBaslikta: true, dersler: dersler.map(d => d.key) };
 }
@@ -54968,7 +54975,8 @@ function DenemeGuncelYilTopluYukle({ ogrenciler, denemeler, setDenemeler, onKapa
       const puan = x.puan != null ? x.puan : eski._puan;
       // Türkiye sırası → gerçek Türkiye yüzdeliği (sıra / katılımcı × 100); yeni dosyada yoksa eskisi korunur
       const sira = x.sira ? { _sira: `${x.sira.s}/${x.sira.n}`, _yuzdelik: +(100 * x.sira.s / x.sira.n).toFixed(2) } : (eski._sira ? { _sira: eski._sira, _yuzdelik: eski._yuzdelik } : {});
-      yeni[key] = { ...mevcut, [denemeNo]: { ...eski, ...x.nets, girisTarihi: today(), _kaynak: pdfOnizleme.tur || "MEBİ PDF", ...(puan != null ? { _puan: puan } : {}), ...sira, _dyb: { ...(eski._dyb || {}), ...x.dyb } } };
+      const okulSira = x.okulSira ? { _okulSira: `${x.okulSira.s}/${x.okulSira.n}` } : (eski._okulSira ? { _okulSira: eski._okulSira } : {});
+      yeni[key] = { ...mevcut, [denemeNo]: { ...eski, ...x.nets, girisTarihi: today(), _kaynak: pdfOnizleme.tur || "MEBİ PDF", ...(puan != null ? { _puan: puan } : {}), ...sira, ...okulSira, _dyb: { ...(eski._dyb || {}), ...x.dyb } } };
       islenen++;
     });
     setDenemeler(yeni); await saveDenemeler(yeni);

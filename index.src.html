@@ -54013,7 +54013,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                 </div>
               )}
               <PdrBuYilDenemeKarti liste={denemeGirilen} dersler={dersler} sinif={seciliOgrenciSinif} />
-              <PdrAlanKesifPaneli ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} liste={denemeGirilen} dersler={dersler} okulD={okulDenemeD} testKayitlari={testKayitlari} />
+              <PdrAlanKesifPaneli ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} liste={denemeGirilen} dersler={dersler} okulD={okulDenemeD} testKayitlari={testKayitlari} profil={ogrP2} />
               {denemeGirilen.length === 0 ? (
                 <div style={{ textAlign:"center", color:MUTED, marginTop:30, fontSize: 12.5 }}>Deneme verisi yok. 📊 Deneme sekmesinden girin.</div>
               ) : (
@@ -54594,7 +54594,18 @@ const LGS_ALAN_TANIM = [
     meslek: ["Mütercim-Tercümanlık", "İngiliz Dili ve Edebiyatı", "İngilizce Öğretmenliği", "Dilbilim", "Turist Rehberliği"],
     neden: "Kelime bilgisi, dil bilgisi kuralını uygulama ve okuduğunu anlama bu alanın temelidir." },
 ];
-function lgsAlanKesif({ ogrId, liste, dersler, okulD, kayitlar, ilgi }) {
+// Hedef meslek metni → alan (ksSade ile); "ozel" = sanat/spor gibi özel yetenek (LGS ölçmez)
+const LGS_ALAN_MESLEK_RE = [
+  ["sag", /doktor|hekim|cerrah|dis hekim|eczaci|hemsire|ebe(?![a-z])|fizyoterap|veteriner|saglik|biyolog|genetik|diyetisyen|kimyaci|laborant|tip(?![a-z])/],
+  ["muh", /muhendis|yazilim|bilgisayar|programci|kodlama|oyun gelistir|mimar|pilot|fizikci|matematikci|astronom|robot|teknisyen|elektronik|bilisim|siber/],
+  ["ea", /avukat|hakim|savci|hukuk|psikolog|psikolojik danisman|rehber ogretmen|isletme|girisimci|ekonomist|muhasebe|banka|finans|yonetici|diplomat|siyaset|sinif ogretmen|kaymakam|mali musavir|ik uzman/],
+  ["soz", /gazeteci|yazar|editor|tarihci|edebiyat|arkeolog|ilahiyat|imam|cografya|turkce ogretmen|tarih ogretmen|muhabir|sunucu|felsefe|kutuphane/],
+  ["dil", /tercuman|ceviri|ingilizce ogretmen|dil ogretmen|kabin memuru|hostes|turizm|otel|rehber(?! ogretmen)/],
+  ["ozel", /ressam|sanatci|tasarim|grafik|muzisyen|sarkici|oyuncu|yonetmen|sporcu|futbolcu|basketbol|voleybol|antrenor|beden egitimi|dans|asci|sef(?![a-z])|fotograf/],
+];
+const LGS_RIASEC_ALAN = { R: { muh: .6, sag: .4 }, I: { muh: .5, sag: .5 }, A: { soz: .5, dil: .3, ozel: 1 }, S: { ea: .5, soz: .3, dil: .2 }, E: { ea: 1 }, C: { ea: .7, muh: .3 } };
+function lgsMeslekAlani(t) { const x = ksSade(String(t || "")); if (!x.trim()) return null; const m = LGS_ALAN_MESLEK_RE.find(([, re]) => re.test(x)); return m ? m[0] : null; }
+function lgsAlanKesif({ ogrId, liste, dersler, okulD, kayitlar, ilgi, profil, onForm }) {
   const L = (liste || []).filter(d => d && d.nets), dk = (dersler || []).map(d => d.key);
   if (!L.length) return null;
   const ort = (a) => a.length ? a.reduce((t, v) => t + v, 0) / a.length : null;
@@ -54624,8 +54635,37 @@ function lgsAlanKesif({ ogrId, liste, dersler, okulD, kayitlar, ilgi }) {
     const ig = a.ilgi.map(h => ilgiPuan[h]).filter(v => v != null), ilgiSkor = ig.length ? Math.max(...ig) : null;
     return { ...a, skor, bil, ilgiSkor, guclu: a.bec.filter(b => becPuan[b] != null && becPuan[b] >= 60) };
   }).filter(a => a.skor != null).sort((x, y) => y.skor - x.skor);
+  // İlgi sinyalleri: mesleki eğilim testi (A–İ), öğrencinin hedef meslek(ler)i, profildeki / ön formdaki ilgi alanları
+  const hedefler = [profil && profil.kariyer_hedef, onForm && onForm.meslek1, onForm && onForm.meslek2].map(x => String(x || "").trim()).filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).map(t => ({ ad: t, alan: lgsMeslekAlani(t) }));
+  const ilgiAd = [...new Set([...((profil && profil.ilgiler) || []), ...Object.keys(KS_ILGI_RIASEC).filter(k => onForm && onForm.ilgi && ksSade(onForm.ilgi).includes(ksSade(k.split(" / ")[0])))])];
+  const riasec = {}; ilgiAd.forEach(i => { const c = KS_ILGI_RIASEC[i]; if (c) riasec[c] = (riasec[c] || 0) + 1; });
+  const rTop = Object.values(riasec).reduce((t, v) => t + v, 0);
+  const ilgiSinyal = {}; LGS_ALAN_TANIM.forEach(a => { let t = 0, w = 0;
+    if (ilgi && ilgi.sirali) { const ig = a.ilgi.map(h => ilgiPuan[h]).filter(v => v != null); if (ig.length) { t += .5 * Math.min(100, Math.max(...ig) / 1.6); w += .5; } }
+    if (hedefler.some(h => h.alan)) { t += .3 * (hedefler.some(h => h.alan === a.key) ? 100 : 0); w += .3; }
+    if (rTop) { let v = 0; Object.entries(riasec).forEach(([c, n]) => { v += n * ((LGS_RIASEC_ALAN[c] || {})[a.key] || 0); }); t += .2 * Math.min(100, 100 * v / rTop * 1.5); w += .2; }
+    ilgiSinyal[a.key] = w ? Math.round(t / w) : null; });
+  alanlar.forEach(a => { a.ilgiSinyal = ilgiSinyal[a.key]; });
+  const hedefUyum = hedefler.map(h => { if (!h.alan) return { ...h, tur: "bilinmiyor" }; if (h.alan === "ozel") return { ...h, tur: "ozel" };
+    const a = alanlar.find(x => x.key === h.alan); if (!a) return { ...h, tur: "bilinmiyor" }; const sira = alanlar.indexOf(a);
+    const zayifBec = a.bec.filter(b => becPuan[b] != null).sort((x, y) => becPuan[x] - becPuan[y]).slice(0, 2);
+    return { ...h, tur: sira <= 1 ? "uyumlu" : "gelistir", alanAd: a.ad, skor: a.skor, ust: alanlar[0], zayifBec }; });
   const guven = L.length >= 3 && Object.keys(becPuan).length >= 5 ? "yüksek" : L.length >= 2 || Object.keys(becPuan).length >= 5 ? "orta" : "düşük";
-  return { alanlar, dersPuan, dersKaynak, becPuan, fenPuan, ilgiVar: !!(ilgi && ilgi.sirali), denemeSay: L.length, cozdurVar: Object.keys(becPuan).length > 0, guven };
+  return { alanlar, dersPuan, dersKaynak, becPuan, fenPuan, ilgiVar: !!(ilgi && ilgi.sirali), denemeSay: L.length, cozdurVar: Object.keys(becPuan).length > 0, guven, hedefler, hedefUyum, ilgiAd, ilgiSinyalVar: Object.values(ilgiSinyal).some(v => v != null) };
+}
+function lgsAlanRadarSvg(K, boyut) {
+  const W = boyut || 320, H = W * 0.9, cx = W / 2, cy = H / 2 + 8, R = W * 0.3, sira = LGS_ALAN_TANIM.map(a => K.alanlar.find(x => x.key === a.key) || { ...a, skor: 0 }), n = sira.length;
+  const nok = (i, v) => { const t = -Math.PI / 2 + 2 * Math.PI * i / n; return [cx + R * v / 100 * Math.cos(t), cy + R * v / 100 * Math.sin(t)]; };
+  const px = W * 0.2; // yan etiketler kesilmesin
+  let o = `<svg viewBox="${-px} 0 ${W + 2 * px} ${H}" style="width:100%;max-width:${W + 2 * px}px;height:auto;display:block;margin:0 auto" font-family="Inter,Segoe UI,Arial,sans-serif">`;
+  [25, 50, 75, 100].forEach(v => { o += `<polygon points="${sira.map((_, i) => nok(i, v).join(",")).join(" ")}" fill="${v === 100 ? "#F8FAFC" : "none"}" stroke="#CBD5E1" stroke-width="${v === 100 ? 1.2 : 0.8}"/>`; });
+  sira.forEach((a, i) => { const [x, y] = nok(i, 100); o += `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="#E2E8F0"/>`; });
+  if (K.ilgiSinyalVar) o += `<polygon points="${sira.map((a, i) => nok(i, a.ilgiSinyal || 0).join(",")).join(" ")}" fill="#F59E0B22" stroke="#D97706" stroke-width="2" stroke-dasharray="5 3"/>`;
+  o += `<polygon points="${sira.map((a, i) => nok(i, a.skor).join(",")).join(" ")}" fill="#2563EB33" stroke="#1D4ED8" stroke-width="2.4"/>`;
+  sira.forEach((a, i) => { const [x, y] = nok(i, a.skor); o += `<circle cx="${x}" cy="${y}" r="3.6" fill="${a.renk}" stroke="#fff" stroke-width="1.4"/>`;
+    const [lx, ly] = nok(i, 128), anc = Math.abs(lx - cx) < 8 ? "middle" : lx > cx ? "start" : "end";
+    o += `<text x="${lx}" y="${ly}" text-anchor="${anc}" font-size="${W * 0.036}" font-weight="700" fill="${a.renk}">${a.kisa}</text><text x="${lx}" y="${ly + W * 0.042}" text-anchor="${anc}" font-size="${W * 0.034}" fill="#334155">${a.skor}${a.ilgiSinyal != null ? ` · ilgi ${a.ilgiSinyal}` : ""}</text>`; });
+  return o + `</svg>`;
 }
 function lgsAlanKesifHtml(K, ad, dersler) {
   const E = (t) => String(t == null ? "" : t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -54642,7 +54682,12 @@ function lgsAlanKesifHtml(K, ad, dersler) {
   .uyari{background:#FFF7ED;border:1px solid #FED7AA;border-radius:9px;padding:7px 10px;font-size:11.5px;margin-top:12px}</style></head><body>
   <h1>🧭 Alan ve Meslek Keşif Kartım</h1><div class="kucuk">${E(ad)} · ${E(today())} · ${K.denemeSay} deneme${K.cozdurVar ? " + soru soru analiz" : ""}${K.ilgiVar ? " + mesleki ilgi testi" : ""}</div>
   <div class="giris">${ilkAd ? `Sevgili ${E(ilkAd)}, ` : ""}bu kart denemelerdeki başarından <b>hangi alanlarda güçlü olduğunu</b> gösterir. Bir karar değil, bir <b>keşif</b> başlangıcıdır: ilgilerin, değerlerin ve lisede gelişeceğin her şey bu tabloyu değiştirebilir.</div>
-  <h2>📊 Alanlara göre güçlü yanlarım</h2>${K.alanlar.map(a => `<div class="satir"><div>${E(a.kisa)}</div>${cubuk(a.skor, a.renk)}<div><b>${a.skor}</b></div></div>`).join("")}
+  <h2>📊 Alanlara göre güçlü yanlarım</h2>${lgsAlanRadarSvg(K, 420)}
+  <div class="kucuk" style="text-align:center"><b style="color:#1D4ED8">━ mavi alan:</b> başarıma göre güçlü yanlarım${K.ilgiSinyalVar ? ` · <b style="color:#D97706">╍ turuncu kesikli:</b> ilgilerim (${[K.ilgiVar ? "mesleki eğilim testi" : "", K.hedefler.length ? "hedef mesleğim" : "", K.ilgiAd.length ? "ilgi alanlarım" : ""].filter(Boolean).join(", ")})` : ""}</div>
+  ${K.alanlar.map(a => `<div class="satir"><div>${E(a.kisa)}</div>${cubuk(a.skor, a.renk)}<div><b>${a.skor}</b></div></div>`).join("")}
+  ${K.hedefUyum.length ? `<h2>🎯 Hedef mesleğim ve güçlü yanlarım</h2>${K.hedefUyum.map(h => `<div class="kutu" style="border-left-color:${h.tur === "uyumlu" ? "#16A34A" : h.tur === "gelistir" ? "#F59E0B" : "#94A3B8"}"><b>${E(h.ad)}</b> — ${h.tur === "uyumlu" ? `<b>${E(h.alanAd)}</b> alanında; bu alan senin en güçlü alanlarından biri 👍 Hedefinle başarın uyumlu.`
+    : h.tur === "gelistir" ? `<b>${E(h.alanAd)}</b> alanında. Bu alandaki puanın <b>${h.skor}</b> (en güçlü alanın ${E(h.ust.kisa)}: ${h.ust.skor}). Hedefine ulaşmak için ${h.zayifBec.length ? `özellikle <b>${h.zayifBec.map(b => E(bAd(b))).join("</b> ve <b>")}</b> becerilerini geliştirmen gerekiyor` : "bu alanın derslerine ağırlık vermen gerekiyor"}. Lise yıllarında bu fark kapanabilir; hedefinden vazgeçmen gerekmiyor.`
+    : h.tur === "ozel" ? "özel yetenek isteyen bir alan (sanat/spor). LGS denemeleri bu yeteneği ölçmez; bu hedef için kulüp, kurs ve yetenek sınavlarını araştır." : "bu meslek için alan eşleşmesi bulunamadı; rehber öğretmeninle birlikte değerlendir."}</div>`).join("")}` : ""}
   <div class="kucuk">Puan 0–100: derslerdeki ${K.dersKaynak && Object.values(K.dersKaynak).includes("okul") ? "okul içindeki yerin" : "net yüzden"}${K.cozdurVar ? ", soru soru beceri başarın" : ""} ve Fen'de fizik/kimya/biyoloji sorularındaki başarından hesaplandı.</div>
   ${ilk.map((a, i) => `<div class="kutu" style="border-left-color:${a.renk}"><div style="font-weight:800;font-size:14px">${i === 0 ? "⭐ " : ""}${E(a.ad)}</div>
     <div style="margin-top:3px"><b>Neden?</b> ${E(a.neden)}</div>
@@ -54657,22 +54702,21 @@ function lgsAlanKesifHtml(K, ad, dersler) {
   <div class="uyari">⚠️ Bu kart ${K.denemeSay} denemeye dayanıyor (güvenilirlik: <b>${K.guven}</b>). 8. sınıf deneme başarısı yeteneğinin tamamını göstermez; çalıştıkça her alan gelişir. Meslek seçimi; ilgi, değer, kişilik ve fırsatlarla birlikte, rehber öğretmeninle ve ailenle konuşularak yapılır. Bölümlerin puan türü üniversiteye göre değişebilir.</div>
   <div class="kucuk" style="margin-top:10px">Rehberlik servisi · Bu kart deneme sonuçlarından cihazda hazırlanmıştır.</div></body></html>`;
 }
-function PdrAlanKesifPaneli({ ad, sinif, numara, liste, dersler, okulD, testKayitlari }) {
+function PdrAlanKesifPaneli({ ad, sinif, numara, liste, dersler, okulD, testKayitlari, profil }) {
   const [kayitlar, setKayitlar] = useState([]);
   useEffect(() => { let c = true; lgsDenemeOku().then(v => { if (c) setKayitlar(pdrSozlukOku(v || {}, ad, sinif, numara) || []); }); return () => { c = false; }; }, [ad, sinif, numara]);
   const lgsMi = (dersler || []).some(d => d.key === "mat") && (dersler || []).some(d => d.key === "turkce");
   const ilgi = useMemo(() => { try { return butunlesikMeslekKaydi(testKayitlari || {}, ad, sinif, numara); } catch (e) { return null; } }, [testKayitlari, ad, sinif, numara]);
-  const K = useMemo(() => lgsMi ? lgsAlanKesif({ ogrId: ad + "|" + (sinif || "") + "|" + (numara || ""), liste, dersler, okulD, kayitlar, ilgi }) : null, [lgsMi, ad, sinif, numara, liste, dersler, okulD, kayitlar, ilgi]);
+  const onForm = useMemo(() => { try { const l = (pdrSozlukOku(testKayitlari || {}, ad, sinif, numara) || []).filter(k => k.tip === "lgs_on_form").sort((a, b) => pdrTarihMs(b.tarih) - pdrTarihMs(a.tarih)); return l.length ? l[0].veri || null : null; } catch (e) { return null; } }, [testKayitlari, ad, sinif, numara]);
+  const K = useMemo(() => lgsMi ? lgsAlanKesif({ ogrId: ad + "|" + (sinif || "") + "|" + (numara || ""), liste, dersler, okulD, kayitlar, ilgi, profil, onForm }) : null, [lgsMi, ad, sinif, numara, liste, dersler, okulD, kayitlar, ilgi, profil, onForm]);
   if (!K || !K.alanlar.length) return null;
   const ilk = K.alanlar[0];
   return (
     <div data-testid="alan-kesif" style={{ background: CARD, border: `1px solid ${BORDER}`, boxShadow: "0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius: 12, padding: 12, marginBottom: 12 }}>
       <div style={{ fontSize: 11, fontWeight: 600, color: MUTED, textTransform: "uppercase", marginBottom: 6 }}>🧭 Alan ve meslek keşfi</div>
-      {K.alanlar.map(a => <div key={a.key} data-alan={a.key} style={{ display: "grid", gridTemplateColumns: "118px 1fr 30px", gap: 6, alignItems: "center", margin: "3px 0", fontSize: 11.5 }}>
-        <span style={{ fontWeight: a === ilk ? 800 : 600, color: TEXT }}>{a.kisa}</span>
-        <div style={{ background: "#EEF2F7", borderRadius: 6, height: 9 }}><div style={{ width: `${Math.max(3, a.skor)}%`, height: 9, borderRadius: 6, background: a.renk }} /></div>
-        <b style={{ textAlign: "right", color: TEXT }}>{a.skor}</b>
-      </div>)}
+      <div data-testid="alan-radar" dangerouslySetInnerHTML={{ __html: lgsAlanRadarSvg(K, 330) }} />
+      <div style={{ fontSize: 10.5, color: MUTED, textAlign: "center", marginTop: -2 }}><b style={{ color: "#1D4ED8" }}>━</b> başarı{K.ilgiSinyalVar ? <> · <b style={{ color: "#D97706" }}>╍</b> ilgi ({[K.ilgiVar ? "eğilim testi" : "", K.hedefler.length ? "hedef meslek" : "", K.ilgiAd.length ? "ilgi alanları" : ""].filter(Boolean).join(", ")})</> : " · ilgi verisi yok"}</div>
+      {K.hedefUyum.length > 0 && <div data-testid="alan-hedef" style={{ fontSize: 11.5, marginTop: 5, lineHeight: 1.45 }}>{K.hedefUyum.map((h, i) => <div key={i}>🎯 <b>{h.ad}</b>: {h.tur === "uyumlu" ? <span style={{ color: "#15803D" }}>güçlü alanıyla uyumlu ({h.alanAd})</span> : h.tur === "gelistir" ? <span style={{ color: "#B45309" }}>{h.alanAd} — puanı {h.skor}, en güçlü alanı {h.ust.kisa} ({h.ust.skor}){h.zayifBec.length ? `; geliştirilecek: ${h.zayifBec.map(b => LGS_BECERI[b] ? LGS_BECERI[b][0] : b).join(", ")}` : ""}</span> : h.tur === "ozel" ? "özel yetenek alanı (LGS ölçmez)" : "alan eşleşmesi bulunamadı"}</div>)}</div>}
       <div style={{ fontSize: 11, color: TEXT, marginTop: 5, lineHeight: 1.45 }}>En güçlü alan: <b>{ilk.ad}</b>{ilk.ilgiSkor != null ? <> · ilgi testi: <b>{ilk.ilgiSkor >= 101 ? "uyumlu" : ilk.ilgiSkor >= 81 ? "orta" : "düşük"}</b></> : <span style={{ color: MUTED }}> · mesleki eğilim testi yok (ilgi karşılaştırması için Testler'den uygulanabilir)</span>}</div>
       <div style={{ fontSize: 10.5, color: MUTED, marginTop: 2 }}>{K.denemeSay} deneme · {K.cozdurVar ? "soru soru beceri analizi var" : "Çözdür verisi yok (yalnız netler)"} · güvenilirlik {K.guven}. Keşif amaçlıdır, karar aracı değildir.</div>
       <button data-testid="alan-kesif-yazdir" onClick={() => ootBelgeAc(lgsAlanKesifHtml(K, ad, dersler), "Alan ve Meslek Keşif Kartı")} style={{ width: "100%", marginTop: 7, padding: 7, borderRadius: 8, border: "1.5px solid #2563EB", background: "#fff", color: "#1D4ED8", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>🖨 Öğrenciye ver: Alan ve Meslek Keşif Kartı</button>

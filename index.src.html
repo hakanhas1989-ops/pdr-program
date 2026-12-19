@@ -46486,6 +46486,7 @@ KURALLAR:
 - Yalnız verilen veriye dayan; veride olmayan bir şeyi (ders saati, aile, motivasyon nedeni vb.) uydurma. Sayıları verideki gibi kullan, yeniden hesaplama.
 - Tanı koyma, etiketleme yapma ("dikkat eksikliği var", "tembel" gibi). Davranışı tarif et ve olasılık diliyle konuş ("…olabilir").
 - Somut ol: soru numaralarına ve konulara atıf yap. Genel geçer tavsiye verme.
+- Kaçırılan soruların özellikleri (uzun metin, olumsuz kök, öncül sayısı, görsel, güçlü çeldirici, birbirine yakın şıklar, sözcük sayısı) ve "yanlışların ortak özelliği" verildiyse bunları kullan: hataların soru türüyle ilgili bir örüntü gösterip göstermediğini söyle ve buna özgü bir okuma/çözme stratejisi öner.
 - Türkçe, kısa ve sade yaz. Danışmana hitap et; "ogrenciyeMesaj" alanında öğrenciye sen diliyle, cesaretlendirici yaz.
 - YALNIZ şu JSON'u döndür, başka metin yazma:
 {"ozet":"2-3 cümle bütünsel değerlendirme","guclu":["en fazla 2 güçlü yan"],"dersler":[{"ders":"ders adı","yorum":"1-2 cümle, o derse özgü"}],"oncelik":["öncelik sırasıyla en fazla 3 somut adım"],"gorusmeSorulari":["görüşmede öğrenciye sorulacak 3-4 açık uçlu soru"],"ogrenciyeMesaj":"öğrenciye 2 cümlelik cesaretlendirici mesaj"}`;
@@ -46501,6 +46502,9 @@ function lgsTempoAiVeri(T, k, otopsi) {
     st.push(`Soru soru (no:zorluk:sonuç; D doğru, Y yanlış, B boş): ${d.l.map(x => `${x.no}:${ZA[x.z] || "?"}:${x.i === "y" ? "Y" : x.i === "b" ? "B" : "D"}`).join(" ")}`);
     const kac = d.l.filter(x => x.i).map(x => { const q = lgsSoruBul(k.kitapcik + ":" + x.no, d.ders)[0]; return `${x.no} (${x.i === "y" ? "Y" : "B"}, ${ZA[x.z] || "?"}${q && q.konu ? ", " + q.konu : ""}${q && q.bec && q.bec.length ? ", beceri: " + q.bec.map(b => LGS_BECERI[b] ? LGS_BECERI[b][0] : b).join("/") : ""}${q && q.olumsuz ? ", olumsuz kök" : ""}${q && q.gorsel ? ", görselli" : ""})`; });
     if (kac.length) st.push(`Kaçırdığı sorular: ${kac.join("; ")}`);
+    const ozK = d.l.filter(x => x.i).map(x => { const q = lgsSoruBul(k.kitapcik + ":" + x.no, d.ders)[0], o = lgsSoruOzellikleri(q).map(z => z.ad); return o.length || (q && q.kokSoz) ? `${x.no}: ${[...o, q && q.kokSoz ? `${q.kokSoz + (q.secSoz || 0)} sözcük` : "", q && q.onculSay ? `${q.onculSay} öncül` : ""].filter(Boolean).join(", ")}` : ""; }).filter(Boolean);
+    if (ozK.length) st.push(`Kaçırılan soruların özellikleri (soru metni değil, ölçümler): ${ozK.join("; ")}`);
+    const ort = lgsYanlisOrtak(k.kitapcik, d.ders, k.isaret); if (ort.length) st.push(`Yanlışların ortak özelliği (programın karşılaştırması): ${ort.map(o => o.metin).join(" ")}`);
     st.push(`Program bulgusu: ${[dg.durum, dg.yer, dg.yb].filter(Boolean).join(" ")}`);
   });
   if (T.yorum.length) st.push(`\nPROGRAMIN KURAL TABANLI BULGULARI:\n${T.yorum.map(x => "- " + x.metin).join("\n")}`);
@@ -46557,6 +46561,80 @@ function LgsTempoAiYorum({ T, kayit, ogrAnahtar }) {
       </div>}
     </div>);
 }
+// ===== SORU ÜZERİNDEN DERİN YORUM (yanlış/boş) =====
+// Soru metni programda yok; her soru için önceden çıkarılmış ölçümler (uzunluk, öncül, olumsuz kök, görsel, seçenek yakınlığı,
+// çeldiricilik, aşama, yeni nesil) kullanılır. Hepsi cihazda hesaplanır.
+const LGS_SORU_OZ = [
+  ["uzun", "uzun metin", q => !!q.uzun || (q.kokSoz > 0 && lgsKokOrtalama(q.ders) > 0 && q.kokSoz / lgsKokOrtalama(q.ders) >= 1.4)],
+  ["olumsuz", "olumsuz kök", q => !!q.olumsuz],
+  ["oncul", "öncüllü", q => (q.onculSay || 0) > 0 || String(q.yapi || "").includes("n")],
+  ["gorsel", "görsel/tablo", q => !!q.gorsel],
+  ["celdirici", "güçlü çeldirici", q => q.celDuzey === 3],
+  ["yakin", "birbirine yakın şıklar", q => q.secYakin === 3],
+  ["asama", "çok aşamalı", q => String(q.yapi || "").includes("a")],
+  ["yeninesil", "yeni nesil", q => q.tur === "Y"],
+  ["uzunsecenek", "uzun seçenekler", q => (q.secSoz || 0) >= 40],
+];
+const LGS_SORU_OZ_SIFAT = { uzun: "uzun metinli", olumsuz: "olumsuz köklü", oncul: "öncüllü", gorsel: "görselli/tablolu", celdirici: "güçlü çeldiricili", yakin: "şıkları birbirine yakın", asama: "çok aşamalı", yeninesil: "yeni nesil", uzunsecenek: "uzun seçenekli" };
+function lgsSoruOzellikleri(q) { return q ? LGS_SORU_OZ.filter(([, , f]) => { try { return f(q); } catch (e) { return false; } }).map(([k, ad]) => ({ k, ad })) : []; }
+// Kaçırılan tek soru için olası nedenler ve öneri (sonuç: "y" yanlış, "b" boş)
+function lgsSoruOlasiNeden(q, sonuc) {
+  if (!q) return { nedenler: [], oneri: "" };
+  const oz = new Set(lgsSoruOzellikleri(q).map(x => x.k)), y = sonuc === "y", N = [], O = [];
+  if (oz.has("olumsuz")) { N.push(y ? "Kökteki olumsuz ifadeyi (değildir, söylenemez…) kaçırmış olabilir; konuyu bilse de ters şıkkı işaretlemek sık görülür." : "Olumsuz kök soruyu karıştırmış olabilir."); O.push("Soru kökündeki olumsuz sözcüğü daire içine alsın; şıkları işaretlerken \"bu doğru mu\" değil \"bu yanlış mı\" diye sorsun."); }
+  if (oz.has("uzun")) { N.push(y ? `Uzun metinde (${q.kokSoz || "çok"} sözcük) dikkat dağılmış ya da önemli bir ayrıntı gözden kaçmış olabilir.` : `Uzun metin (${q.kokSoz || "çok"} sözcük) süre harcatacağı için atlanmış olabilir.`); O.push("Önce soru kökünü okuyup ne arandığını bilsin, sonra metni o amaçla tarasın; uzun paragraf sorularıyla günlük süreli okuma çalışması yapsın."); }
+  if (oz.has("oncul")) { N.push(`Öncülleri${q.onculSay ? ` (${q.onculSay} tane)` : ""} tek tek değerlendirirken birinde yanılmış olabilir.`); O.push("Her öncülün yanına D / Y yazsın; şıklara ancak hepsi bitince baksın, yanlış öncülü içeren şıkları elesin."); }
+  if (oz.has("gorsel")) { N.push("Görsel, tablo ya da grafikten bilgiyi doğru aktaramamış olabilir."); O.push("Görselde önce başlık, birim ve eksenleri okusun; metindeki bilgiyle görseli eşleştirsin."); }
+  if (oz.has("celdirici") && y) { N.push("Güçlü bir çeldiriciye düşmüş: yanlış şık, metindeki bir ifadeye ya da ara sonuca çok benziyor."); O.push("İşaretlediği şıkkın dayanağını metinde göstermesini isteyin; dayanak gösteremiyorsa şıkkı elesin."); }
+  if (oz.has("yakin") && y) { N.push("Şıklar birbirine çok yakın; iki şık arasında kalıp yanlışını seçmiş olabilir."); O.push("İki şık arasında kalınca aradaki tek farkı bulsun ve o farkı soruya geri götürüp kontrol etsin."); }
+  if (oz.has("asama")) { N.push("Çok aşamalı soru: ara adımlardan birindeki hata sonuca taşınmış olabilir."); O.push("Her adımı kâğıda yazarak çözsün; sonucu soruda istenenle bir kez daha karşılaştırsın."); }
+  if (oz.has("yeninesil") && !N.length) { N.push("Yeni nesil soru: bilgiyi yeni bir bağlama uygulamak gerekiyordu."); O.push("Bağlamdaki gereksiz bilgileri ayıklayıp konunun hangi kuralının sorulduğunu bulmayı çalışsın."); }
+  if (!N.length) {
+    if ((q.zorluk || 0) <= 2) { N.push(y ? "Bu soruda belirgin bir zorlaştırıcı yok; büyük olasılıkla konu eksiği ya da dikkat hatası." : "Bu soruda belirgin bir zorlaştırıcı yok; konuyu bilmiyor ya da süre yetmemiş olabilir."); O.push(`Soru otopsisinde sorun: konuyu (${q.konu || "bu konu"}) biliyor muydu? Bilmiyorsa konu tekrarı, biliyorsa dikkat çalışması.`); }
+    else { N.push("Zor soru; seçenek ve kurguda belirgin bir tuzak yok, konu bilgisi derin isteniyor."); O.push(`${q.konu || "Bu konu"} için zor düzeyde çözümlü örnekle çalışsın.`); }
+  }
+  if (!y && (q.zorluk || 0) >= 4) N.push("Çok zor bir soruyu boş bırakmak süre açısından doğru bir tercih de olabilir.");
+  return { nedenler: N.slice(0, 3), oneri: O.slice(0, 2).join(" ") };
+}
+// Bir dersin yanlış/boşları ile doğrularını soru özellikleri üzerinden karşılaştırır; yalnız belirgin farklar yazılır
+function lgsYanlisOrtak(kitapcik, ders, isaret) {
+  const qs = lgsSorular().filter(q => q.kitapcik === kitapcik && q.ders === ders), sonuc = q => ((isaret || {})[ders] || {})[q.no] || "";
+  const H = qs.filter(sonuc), D = qs.filter(q => !sonuc(q)); if (H.length < 2 || !D.length) return [];
+  const yuz = (a, b) => Math.round(100 * a / Math.max(1, b)), out = [];
+  LGS_SORU_OZ.forEach(([k, ad, f]) => { const h = H.filter(q => { try { return f(q); } catch (e) { return false; } }).length, d = D.filter(q => { try { return f(q); } catch (e) { return false; } }).length;
+    if (h < 2 || h + d < 3) return; const ph = yuz(h, H.length), pd = yuz(d, D.length), hOran = yuz(h, h + d), digerOran = yuz(H.length - h, Math.max(1, qs.length - h - d));
+    if (ph - pd >= 25 && hOran - digerOran >= 20) out.push({ k, ad, h, H: H.length, ph, pd, hOran, toplam: h + d, metin: `Kaçırdığı ${H.length} sorunun ${h} tanesi ${LGS_SORU_OZ_SIFAT[k] || ad} (doğru yaptıklarında bu oran %${pd}); ${LGS_SORU_OZ_SIFAT[k] || ad} ${h + d} sorudan ${h} tanesini kaçırdı.` }); });
+  const ks = a => { const l = a.filter(q => q.kokSoz > 0); return l.length >= 2 ? Math.round(l.reduce((t, q) => t + q.kokSoz + (q.secSoz || 0), 0) / l.length) : null; }, kh = ks(H), kd = ks(D);
+  if (kh && kd && kh >= kd * 1.3 && kh - kd >= 8) out.push({ k: "sozcuk", ad: "metin uzunluğu", kh, kd, metin: `Kaçırdığı soruların metni ortalama ${kh} sözcük, doğru yaptıklarınınki ${kd} sözcük: uzun sorularda zorlanıyor olabilir.` });
+  return out.sort((a, b) => (b.ph || 100) - (a.ph || 100)).slice(0, 3);
+}
+// Tempo haritasının altında: kaçırılan sorular (dokununca ayrıntı) ve "yanlışların ortak özelliği"
+function LgsKacirilanSorular({ kitapcik, ders, l, isaret, notStil }) {
+  const [sec, setSec] = useState(null);
+  const ortak = useMemo(() => lgsYanlisOrtak(kitapcik, ders, isaret), [kitapcik, ders, isaret]);
+  const kac = (l || []).filter(x => x.i); if (!kac.length) return null;
+  const q = sec != null ? lgsSoruBul(kitapcik + ":" + sec, ders)[0] : null, x = sec != null ? kac.find(k => k.no === sec) : null;
+  const on = q ? lgsSoruOlasiNeden(q, x && x.i) : null, oz = q ? lgsSoruOzellikleri(q) : [];
+  const B = (t) => <span style={notStil ? PDR_BASLIK_STIL : { fontWeight: 800 }}>{t}</span>;
+  return (
+    <div data-testid="lgs-kacirilan" data-ders={ders} style={{ marginTop: 4, textAlign: "left" }}>
+      {ortak.length > 0 && <div data-testid="lgs-yanlis-ortak" style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: 8, padding: "4px 7px", marginBottom: 4, fontSize: 11.5, lineHeight: 1.5 }}>
+        <b style={{ color: "#991B1B" }}>🔎 Yanlışların ortak özelliği:</b>{ortak.map((o, i) => <div key={i} data-ortak={o.k}>• {o.metin}</div>)}</div>}
+      <div style={{ fontSize: 11, color: MUTED, marginBottom: 2 }}>Kaçırdığı sorular <span style={{ fontSize: 10.5 }}>(ayrıntı için dokun)</span>:</div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>{kac.map(k => { const r = LGS_ZORLUK_RENK[k.z] || "#94A3B8", a = sec === k.no;
+        return <button key={k.no} data-kacirilan-soru={k.no} onClick={() => setSec(v => v === k.no ? null : k.no)} style={{ padding: "2px 8px", borderRadius: 10, fontSize: 11.5, fontWeight: 800, cursor: "pointer", border: `1.8px solid ${r}`, background: a ? r : "#fff", color: a ? "#fff" : TEXT }}>{k.no} {k.i === "y" ? "✕" : "○"}</button>; })}</div>
+      {q && <div data-testid="lgs-soru-ayrinti" style={{ marginTop: 5, background: "#fff", border: `1.5px solid ${LGS_ZORLUK_RENK[q.zorluk] || "#CBD5E1"}`, borderRadius: 9, padding: "6px 8px", fontSize: 11.5, lineHeight: 1.55, textAlign: "left" }}>
+        <div style={{ fontWeight: 800, color: "#0F172A" }}>{ders} {q.no}. soru · {x && x.i === "y" ? "yanlış" : "boş"} · <span style={{ color: LGS_ZORLUK_RENK[q.zorluk] }}>{LGS_ZORLUK_AD[q.zorluk] || "?"}</span></div>
+        <div style={{ color: MUTED }}>{q.konu || "konu ?"}{q.tip && LGS_SORU_TIP_AD[q.tip] ? ` · ${LGS_SORU_TIP_AD[q.tip]}` : ""}{q.kokSoz ? ` · ${q.kokSoz + (q.secSoz || 0)} sözcük` : ""}{q.onculSay ? ` · ${q.onculSay} öncül` : ""}</div>
+        {oz.length > 0 && <div style={{ display: "flex", flexWrap: "wrap", gap: 3, margin: "3px 0" }}>{oz.map(o => <span key={o.k} style={{ background: "#F1F5F9", borderRadius: 8, padding: "0 6px", fontSize: 10.5, fontWeight: 700 }}>{o.ad}</span>)}</div>}
+        {(q.bec || []).length > 0 && <div><span style={{ color: MUTED }}>Beceriler:</span> {q.bec.map(b => LGS_BECERI[b] ? LGS_BECERI[b][0] : b).join(", ")}</div>}
+        <div style={{ marginTop: 3 }}>{B("Olası neden:")}{on.nedenler.map((n, i) => <div key={i} style={{ color: "#991B1B" }}>• {n}</div>)}</div>
+        {on.oneri && <div style={{ marginTop: 3 }}>{B("Öneri:")} <span style={{ color: "#166534" }}>{on.oneri}</span></div>}
+        <details style={{ marginTop: 3 }}><summary style={{ cursor: "pointer", color: "#4338CA", fontSize: 11 }}>Sorunun zorluk ayrıntısı</summary><LgsNedenGruplari n={lgsZorlukNedenleri(q)} /></details>
+        <div style={{ fontSize: 10.5, color: MUTED, marginTop: 2 }}>Olası nedenler sorunun özelliklerinden çıkarılır; gerçek nedeni öğrenciyle soru otopsisinde doğrulayın.</div>
+      </div>}
+    </div>);
+}
 function LgsTempoHaritasi({ kayit, onGuncelle, ogrAnahtar }) {
   const T = useMemo(() => { try { return lgsTempoAnaliz(kayit); } catch (e) { return null; } }, [kayit]);
   const [sira, setSira] = useState(null);
@@ -46600,6 +46678,7 @@ function LgsTempoHaritasi({ kayit, onGuncelle, ogrAnahtar }) {
             {ozelY.map((x, i) => <div key={i} data-tempo-yorum={x.tur}>• {x.metin}</div>)}
             <div style={{ color: "#5B21B6" }}>➜ <b>Öneri:</b> {dg.oneri}</div>
           </div>
+          <LgsKacirilanSorular kitapcik={kayit.kitapcik} ders={d.ders} l={d.l} isaret={kayit.isaret} />
         </div>; })}
       <div data-testid="lgs-tempo-yorum" style={{ marginTop: 6, fontSize: 11.5, lineHeight: 1.5, background: "#F5F3FF", borderRadius: 8, padding: "6px 8px" }}>
         <b>Bölümün geneli</b>
@@ -55052,6 +55131,7 @@ function PdrLgsAnalizKutusu({ ad, sinif, numara, liste, dersler, okulD, testKayi
               const d2 = { ...d, l: p, diziler: (d.diziler || []).map(a => a.filter(x => no.has(x.no))).filter(a => a.length) };
               return <div key={r} data-testid="lgs-analiz-tempo-harita" style={{ maxWidth: 380 }} dangerouslySetInnerHTML={{ __html: lgsTempoSvgMetni(d2, Math.max(120, p.length * 36)) }} />; })}
             {d.degerlendirme && d.degerlendirme.ozet ? <div>{V(d.degerlendirme.ozet, "oz" + d.ders)}{d.degerlendirme.oneri ? <> {B("Öneri:")} {A(d.degerlendirme.oneri)}</> : null}</div> : null}
+            <LgsKacirilanSorular kitapcik={k.kitapcik} ders={d.ders} l={d.l} isaret={k.isaret} notStil />
           </div>)}
           {T.yorum.filter(x => x.metin && !["kolaykayip", "temelsaglam", "bosyok"].includes(x.tur)).slice(0, 4).map((x, j) => <div key={j} style={{ marginTop: 2 }}>⚑ {K(x.metin)}</div>)}
           {ai && <div style={{ marginTop: 6, paddingTop: 5, borderTop: "1px dashed #CFE0D8" }}>{B("AI yorumu:")} {V(ai.ozet, "ai")}{(ai.oncelik || []).length ? <div style={{ marginTop: 2 }}>{B("Öncelikler:")} {ai.oncelik.map((x, j) => <React.Fragment key={j}>{j ? " · " : ""}{A(x)}</React.Fragment>)}</div> : null}<div style={{ fontSize: 10.5, color: MUTED }}>{ai.model} · {ai.tarih}{ai.imza !== lgsTempoAiImza(k) ? " · kayıt değişti, yenilenmeli" : ""}</div></div>}

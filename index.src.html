@@ -53642,6 +53642,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                           <span style={{ fontSize:20, fontWeight: 800, color:c }}>{d.toplam.toFixed(1)}</span>
                         </div>
                         <PdrDenemeYuzdelikSatiri nets={d.nets} toplam={d.toplam} dersler={dersler} hedef={denemeHedef} egri={puanYuzdelikEgri} />
+                        <PdrDenemeZorlukSatiri onceki={denemeGirilen[denemeGirilen.findIndex(x => x.no === d.no) - 1]} d={d} dersler={dersler} okulD={okulDenemeD} />
                         <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:4 }}>
                           {dersler.map(ld => {
                             const val = parseFloat(d.nets?.[ld.key])||0;
@@ -54569,6 +54570,38 @@ function pdrOgrenciZorlukOlcum(g, ky, dersler) {
   else if (eksi && arti) { tur = "karisik"; metin = "Ölçütler farklı yönde; bir sonraki denemeyle netleşir."; }
   else { tur = "sabit"; metin = Math.abs(ham) < 1 ? "Zorluk hesaba katıldığında da öğrenci yerini korudu." : ham < 0 ? `Net düştü ama öğrenci okula ve Türkiye'ye göre yerini korudu${sinavZor ? ": düşüş sınavın zorluğundan" : ""}.` : `Net arttı ama öğrenci okula ve Türkiye'ye göre yerini korudu${sinavKolay ? ": artış sınavın kolaylığından" : ""}.`; }
   return { satir, karar: { tur, metin }, dersZ };
+}
+// İki ardışık deneme için zorluğa göre ölçüm (okul verisiyle)
+function pdrZorlukOlcumIkili(onceki, d, dersler, okulD) {
+  if (!onceki || !d) return null;
+  const g = pdrDenemeGidisat([onceki, d], dersler), ky = okulD ? pdrDegisimKaynagi(okulD, onceki.no, d.no, dersler) : null;
+  return pdrOgrenciZorlukOlcum(g, ky, dersler);
+}
+// AI koç için: her ardışık deneme çiftinin zorluğa göre ölçümü (yalnız sayı ve karar; ad gitmez)
+function pdrZorlukOlcumAiMetni(liste, dersler, okulD) {
+  const l = (liste || []).filter(d => d && typeof d.toplam === "number").sort((a, b) => a.no - b.no);
+  if (l.length < 2) return "";
+  const st = ["\nZORLUĞA GÖRE ÖLÇÜM (net değişiminin sınavdan mı öğrenciden mi olduğu; karar okula göre değişim ve Türkiye yüzdeliğine dayanır):"];
+  l.slice(1).forEach((d, i) => { const o = l[i], m = pdrZorlukOlcumIkili(o, d, dersler, okulD); if (!m || !m.satir.length) return;
+    const fk = d.toplam - o.toplam;
+    st.push(`- Deneme ${o.no} → ${d.no}: ham net ${fk >= 0 ? "+" : "−"}${String(Math.abs(Math.round(fk * 10) / 10)).replace(".", ",")}; ` + m.satir.map(x => `${x.ad.toLocaleLowerCase("tr")}: ${x.deger}${x.yon == null ? "" : ` (${x.aciklama})`}`).join("; ") + (m.karar ? `. SONUÇ: ${m.karar.metin}` : "."));
+    const dz = Object.entries(m.dersZ || {}).filter(([, v]) => Math.abs(v) >= 0.15).map(([k, v]) => `${PDR_DERS_TAM_AD[k] || k} ${v > 0 ? "zorlaştı" : "kolaylaştı"}`);
+    if (dz.length) st.push(`  Soru analizine göre derslerde: ${dz.join(", ")}.`);
+  });
+  st.push("Bu ölçümü kullan: sınavın zorluğundan kaynaklanan düşüşü öğrencinin başarısızlığı gibi yorumlama; okula ve Türkiye'ye göre gerçek düşüş varsa çalışma davranışına odaklan.");
+  return st.length > 2 ? st.join("\n") : "";
+}
+function PdrDenemeZorlukSatiri({ onceki, d, dersler, okulD }) {
+  const m = useMemo(() => pdrZorlukOlcumIkili(onceki, d, dersler, okulD), [onceki, d, dersler, okulD]);
+  if (!m || !m.satir.length) return null;
+  const K = m.karar, kr = K ? (K.tur === "dusus" ? "#C0392B" : K.tur === "artis" ? "#1A8C5B" : "#475569") : MUTED;
+  const kisa = { okul: x => `okula göre ${x.deger}`, turkiye: x => x.aciklama, soru: x => x.deger, puan: x => x.deger };
+  return (
+    <div data-testid="deneme-zorluk-satiri" style={{ fontSize: 11.5, color: TEXT, background: "#FBF8F1", border: "1px solid #EADFC8", borderRadius: 8, padding: "5px 8px", marginBottom: 6, lineHeight: 1.45 }}>
+      ⚖️ <b>Deneme {pdrYonEk(onceki.no)} göre:</b> {m.satir.map(x => kisa[x.k](x)).join(" · ")}
+      {K && <div data-karar={K.tur} style={{ color: kr, fontWeight: 700 }}>{K.tur === "dusus" ? "↘" : K.tur === "artis" ? "↗" : "→"} {K.metin}</div>}
+    </div>
+  );
 }
 function PdrDenemeGidisatPaneli({ denemeler, dersler, okulD }) {
   const g = useMemo(() => pdrDenemeGidisat(denemeler, dersler), [denemeler, dersler]);
@@ -55709,6 +55742,7 @@ function lgsPlanAiVeri(p, ek) {
   }
   if (p.konular && p.konular.length) st.push("\nPROGRAMIN ÖNCELİKLİ KONULARI: " + p.konular.slice(0, 8).map(k => `${k.ders} – ${k.konu}`).join("; "));
   st.push(`\nHAFTALIK PROGRAM: hafta içi ${p.duzey.ici}, hafta sonu ${p.duzey.sonu} blok (1 blok = 40 dk + 10 dk mola); Cumartesi deneme + analiz.`);
+  if (ek.zorlukOlcum) st.push(ek.zorlukOlcum);
   if (ek.kocBilgi) st.push(ek.kocBilgi);
   return st.join("\n");
 }
@@ -55932,7 +55966,8 @@ function LgsPlanAiHafta({ p, imza, veriEk, ai, hafta, uygulandi, setHafta, ogrAd
     </div>
   );
 }
-function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif, ogrNo, hedefOkullar, testKayitlari }) {
+function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif, ogrNo, hedefOkullar, testKayitlari, okulD }) {
+  const zorlukAiMetni = useMemo(() => { try { const l = Object.entries(ogrenciDenemeler || {}).filter(([k, n]) => k !== "7sinif" && n && !isNaN(+k)).map(([k, n]) => ({ no: +k, nets: n, toplam: LGS_DERSLER.reduce((t, d) => t + (parseFloat(n[d.key]) || 0), 0) })).filter(d => d.toplam > 0); return pdrZorlukOlcumAiMetni(l, LGS_DERSLER, okulD); } catch (e) { return ""; } }, [ogrenciDenemeler, okulD]);
   const otomatik = lgsPlanNetleri(ogrenciDenemeler);
   const [cozdur, setCozdur] = useState(null);
   useEffect(() => { let c = true; lgsDenemeOku().then(v => { if (c) setCozdur(lgsCozdurKonuOncelik(pdrSozlukOku(v || {}, ogrAd, ogrSinif, ogrNo) || [], 8)); }); return () => { c = false; }; }, [ogrAd, ogrSinif, ogrNo]);
@@ -56009,8 +56044,8 @@ function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif
                 </select>
               </label>
               <LgsKocBilgiPaneli bilgi={kocBilgi} setBilgi={setKocBilgi} olcekSatir={olcekSatir} />
-              <LgsPlanAiHafta p={pIskelet} imza={lgsPlanImza(p, cozdur)} veriEk={{ kaynak: kaynakMetni, netSeri: !kaynakElle && otomatik ? otomatik.netSeri : null, dybSeri: !kaynakElle && otomatik ? otomatik.dybSeri : null, cozdur, kocBilgi: kocBilgiMetni }} ai={ai} hafta={hafta} uygulandi={!!p.aiHafta} setHafta={setHafta} ogrAd={ogrAd} ogrSinif={ogrSinif} ogrNo={ogrNo} />
-              <LgsPlanAiKoc p={p} veriEk={{ kaynak: kaynakMetni, netSeri: !kaynakElle && otomatik ? otomatik.netSeri : null, dybSeri: !kaynakElle && otomatik ? otomatik.dybSeri : null, cozdur, kocBilgi: kocBilgiMetni }} ai={ai} setAi={setAi} ogrAd={ogrAd} ogrSinif={ogrSinif} ogrNo={ogrNo} />
+              <LgsPlanAiHafta p={pIskelet} imza={lgsPlanImza(p, cozdur)} veriEk={{ kaynak: kaynakMetni, netSeri: !kaynakElle && otomatik ? otomatik.netSeri : null, dybSeri: !kaynakElle && otomatik ? otomatik.dybSeri : null, cozdur, kocBilgi: kocBilgiMetni, zorlukOlcum: zorlukAiMetni }} ai={ai} hafta={hafta} uygulandi={!!p.aiHafta} setHafta={setHafta} ogrAd={ogrAd} ogrSinif={ogrSinif} ogrNo={ogrNo} />
+              <LgsPlanAiKoc p={p} veriEk={{ kaynak: kaynakMetni, netSeri: !kaynakElle && otomatik ? otomatik.netSeri : null, dybSeri: !kaynakElle && otomatik ? otomatik.dybSeri : null, cozdur, kocBilgi: kocBilgiMetni, zorlukOlcum: zorlukAiMetni }} ai={ai} setAi={setAi} ogrAd={ogrAd} ogrSinif={ogrSinif} ogrNo={ogrNo} />
               <button data-testid="lgs-plan-ac" onClick={() => ootBelgeAc(lgsPlanHtml(p, { ad: ogrAd, sinif: ogrSinif, kaynak: kaynakMetni }), "LGS Calisma Programi - " + ogrAd)}
                 style={{ width: "100%", padding: 11, background: ACCENT, color: "#fff", border: "none", borderRadius: 12, fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}>
                 📄 Programı Aç (Yazdır / PDF)
@@ -57720,6 +57755,7 @@ function DenemeTabip({ denemeler, setDenemeler, kayitliListesi, aktifOgrenci, se
   });
 
   const girilenDenemeler = grafikData.filter(d => d.nets);
+  const okulDenemeD = useMemo(() => denemeKarsilastirmaVerisi(denemeler, kayitliListesi, dersler), [denemeler, kayitliListesi, dersler]);
   const maxNet = 90;
   const chartW = 280, chartH = 140, padL = 30, padB = 20, padT = 10, padR = 10;
   const innerW = chartW - padL - padR;
@@ -58221,6 +58257,7 @@ function DenemeTabip({ denemeler, setDenemeler, kayitliListesi, aktifOgrenci, se
               {girilenDenemeler.length > 0 && (
                 <div style={{ background: CARD, border: `1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius: 12, padding: 14, marginTop: 14 }}>
                   <div style={{ fontSize: 12.5, fontWeight: 600, color: TEXT, marginBottom: 10 }}>Deneme Özeti</div>
+                  <PdrDenemeGidisatPaneli denemeler={girilenDenemeler} dersler={dersler} okulD={okulDenemeD} />
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 8, marginBottom: 12 }}>
                     {[
                       { label: "Girilen", val: girilenDenemeler.length, color: ACCENT },
@@ -58309,7 +58346,7 @@ function DenemeTabip({ denemeler, setDenemeler, kayitliListesi, aktifOgrenci, se
 
               {/* LGS çalışma programı (yalnız LGS; deneme yoksa netler elle girilir) */}
               {(!sinavTuru || sinavTuru === "lgs") && (
-                <LgsCalismaProgramiKarti testKayitlari={testKayitlari} ogrenciDenemeler={ogrenciDenemeler} ogrAd={seciliOgrenci} ogrSinif={seciliOgrenciSinif} ogrNo={seciliOgrenciNumara} hedefOkullar={((ogrenciler || []).find(o => pdrAyniOgrenci(o.studentName, o.className, seciliOgrenci, seciliOgrenciSinif, o.numara, seciliOgrenciNumara)) || {}).hedefOkullar || []}
+                <LgsCalismaProgramiKarti testKayitlari={testKayitlari} okulD={okulDenemeD} ogrenciDenemeler={ogrenciDenemeler} ogrAd={seciliOgrenci} ogrSinif={seciliOgrenciSinif} ogrNo={seciliOgrenciNumara} hedefOkullar={((ogrenciler || []).find(o => pdrAyniOgrenci(o.studentName, o.className, seciliOgrenci, seciliOgrenciSinif, o.numara, seciliOgrenciNumara)) || {}).hedefOkullar || []}
                   konuVerisi={pdrSozlukOku(konuHaritasiVerisi || {}, seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara) || {}} />
               )}
               {/* Net yükseltme kontrol listesi (LGS) */}

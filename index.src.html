@@ -7917,21 +7917,38 @@ function pdrNotAiModelAd(id) {
 async function pdrNotAiUcretsiz(alan, sistem, metin) {
   const sec = PDR_NOT_AI_MODELLER.find(m => m.id === pdrNotAiOku()[alan]) || PDR_NOT_AI_MODELLER[1];
   const a = pdrAsistanAyarOku();
-  const cagir = (model) => ksAsistanModelCagir({ ...a, saglayici: "ucretsiz", ucretsizModel: model, ucretsizUrl: a.ucretsizUrl || PDR_ASISTAN_VARSAYILAN_AYAR.ucretsizUrl, onbellek: false }, sistem, [{ role: "user", content: metin }], null);
-  // Seçilen model boş yanıt verir ya da hata verirse sıradaki ücretsiz model denenir. Gemma seçiliyse veri Google'a
-  // (Gemini ücretsiz katmanı veriyi ürün geliştirmede kullanır) gönderilmez: Gemma → Qwen (ikisi de Cloudflare).
-  const qwen = "@cf/qwen/qwen3.8-27b", gemma = (PDR_NOT_AI_MODELLER.find(m => m.id === "gemma") || {}).model;
-  // Yalnız sayı giden özelliklerde (çalışma programı) Gemini de yedek olur: Gemma → Gemini → Qwen
-  const gemini = (PDR_NOT_AI_MODELLER.find(m => m.id === "gemini") || {}).model, sayisal = alan === "plan" || alan === "tempo";
-  const sira = pdrAsistanGeminiMi(sec.model) ? [sec.model, gemma, qwen] : sayisal ? [sec.model, gemini, qwen] : [sec.model, qwen];
+  // Her model en çok 45 sn beklenir; yedeğe geçiş yalnız burada yönetilir (içeride ikinci bir zincir çalışmaz)
+  const cagir = (model) => ksAsistanModelCagir({ ...a, saglayici: "ucretsiz", ucretsizModel: model, ucretsizUrl: a.ucretsizUrl || PDR_ASISTAN_VARSAYILAN_AYAR.ucretsizUrl, onbellek: false, sureSiniri: PDR_NOT_AI_SURE, yedekZinciri: false }, sistem, [{ role: "user", content: metin }], null);
+  // Gemma seçiliyse veri Google'a (Gemini ücretsiz katmanı veriyi ürün geliştirmede kullanır) gönderilmez: Gemma → Qwen → Llama (hepsi Cloudflare).
+  // Yalnız sayı giden özelliklerde (çalışma programı, tempo) Gemini de yedek olur: Gemma → Gemini → Qwen
+  const gemma = (PDR_NOT_AI_MODELLER.find(m => m.id === "gemma") || {}).model, gemini = (PDR_NOT_AI_MODELLER.find(m => m.id === "gemini") || {}).model, sayisal = alan === "plan" || alan === "tempo";
+  const desteksiz = pdrAsistanDesteksizler(), cf = PDR_ASISTAN_MODELLER.ucretsiz.filter(m => !m.gemini && !m.gizli).map(m => m.id).filter(id => !desteksiz.includes(id));
+  const sira = [...new Set((pdrAsistanGeminiMi(sec.model) ? [sec.model, gemma, ...cf] : sayisal ? [sec.model, gemini, ...cf] : [sec.model, ...cf]).filter(Boolean))].slice(0, 3);
   let r = null, ilkHata = null;
-  for (let i = 0; i < sira.length; i++) {
-    try { r = await cagir(sira[i]); if (String((r && r.metin) || "").trim()) { if (i > 0) r = { ...r, yedek: true }; break; } ilkHata = ilkHata || new Error("boş yanıt"); r = null; }
-    catch (e) { ilkHata = ilkHata || e; r = null; }
-  }
-  if (!r) throw ilkHata || new Error("ücretsiz modeller yanıt vermedi");
+  try {
+    for (let i = 0; i < sira.length; i++) {
+      pdrNotAiDurumYaz(alan, { model: pdrNotAiModelAd(sira[i]), yedek: i > 0, basla: Date.now() });
+      try { r = await cagir(sira[i]); if (String((r && r.metin) || "").trim()) { if (i > 0) r = { ...r, yedek: true }; break; } ilkHata = ilkHata || new Error("boş yanıt"); r = null; }
+      catch (e) { ilkHata = ilkHata || e; r = null; }
+    }
+  } finally { pdrNotAiDurumYaz(alan, null); }
+  if (!r) { const e = new Error(`Ücretsiz modeller (${sira.map(pdrNotAiModelAd).join(", ")}) şu an yanıt vermedi; sunucu yoğun olabilir. Biraz sonra tekrar dene ya da modeli Claude yap.${ilkHata ? ` (${String(ilkHata.message || ilkHata).slice(0, 120)})` : ""}`); if (ilkHata && ilkHata.bos) e.bos = true; throw e; }
   try { window.__pdrNotAiSon = { ...(window.__pdrNotAiSon || {}), [alan]: { model: pdrNotAiModelAd(r.model), yedek: !!r.yedek } }; window.dispatchEvent(new Event("pdr-not-ai-model")); } catch (e) {}
   return r;
+}
+const PDR_NOT_AI_SURE = 45000;
+// Çalışan ücretsiz AI isteğinin durumu (hangi model, yedeğe geçildi mi, kaç saniyedir bekleniyor)
+function pdrNotAiDurumYaz(alan, d) { try { const D = { ...(window.__pdrNotAiDurum || {}) }; if (d) D[alan] = d; else delete D[alan]; window.__pdrNotAiDurum = D; window.dispatchEvent(new Event("pdr-not-ai-model")); } catch (e) {} }
+function PdrNotAiDurum({ alan }) {
+  const [, yenile] = useState(0);
+  const d = (window.__pdrNotAiDurum || {})[alan];
+  useEffect(() => { if (!d) return; const t = setInterval(() => yenile(x => x + 1), 1000); return () => clearInterval(t); }, [d]);
+  if (!d) return null;
+  const sn = Math.max(0, Math.floor((Date.now() - d.basla) / 1000)), kalan = Math.max(0, Math.round(PDR_NOT_AI_SURE / 1000) - sn);
+  return <div data-testid={"not-ai-durum-" + alan} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: d.yedek ? "#B45309" : "#1D4ED8", background: d.yedek ? "#FFF7ED" : "#EFF6FF", border: `1px solid ${d.yedek ? "#FED7AA" : "#BFDBFE"}`, borderRadius: 8, padding: "4px 8px", margin: "4px 0", lineHeight: 1.4 }}>
+    <span>⏳</span>
+    <span>{d.yedek ? <><b>Yedek modele geçildi:</b> {d.model} yanıtlıyor…</> : <><b>{d.model}</b> yanıtlıyor…</>} <b>{sn} sn</b>{kalan > 0 && sn >= 15 ? <span style={{ color: MUTED }}> · {kalan} sn içinde bitmezse sıradaki modele geçilecek</span> : null}</span>
+  </div>;
 }
 // Küçük model seçim kutusu (konu önerisi ve AI Özetle altında)
 function PdrNotAiSecim({ alan, etiket, ucretsizNot }) {
@@ -7946,6 +7963,7 @@ function PdrNotAiSecim({ alan, etiket, ucretsizNot }) {
       </select>
       {v !== "claude" && son && <span>son: {son.model}{son.yedek ? " (yedek)" : ""}</span>}
     </div>
+    {v !== "claude" && <PdrNotAiDurum alan={alan} />}
     {v !== "claude" && ucretsizNot && <div style={{ fontSize: 11, color: MUTED, marginBottom: 8, lineHeight: 1.45 }}>{ucretsizNot}</div>}
   </>);
 }
@@ -21305,11 +21323,17 @@ async function ksAsistanModelCagir(ayar, sistem, mesajlar, iptal) {
         ? { role: m.role, content: [{ type: "text", text: m.content, cache_control: { type: "ephemeral" } }] } : m);
     }
     let res;
-    try { res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(govde), signal: iptal && iptal.ctrl ? iptal.ctrl.signal : undefined }); }
+    // Süre sınırı: model bu sürede bitiremezse beklemeyi bırakıp sıradaki modele geçilir (kullanıcının "durdur"u ayrıca çalışır)
+    const sure = !claudeMi && ayar.sureSiniri ? ayar.sureSiniri : 0, sCtrl = sure ? new AbortController() : null; let doldu = false, zt = null;
+    if (sCtrl) { zt = setTimeout(() => { doldu = true; sCtrl.abort(); }, sure); if (iptal && iptal.ctrl) iptal.ctrl.signal.addEventListener("abort", () => sCtrl.abort()); }
+    const zamanAsimi = () => ({ res: { ok: false, status: 524 }, data: null, ham: `timeout: ${Math.round(sure / 1000)} sn içinde yanıt gelmedi`, giden: "", model });
+    try { res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(govde), signal: sCtrl ? sCtrl.signal : iptal && iptal.ctrl ? iptal.ctrl.signal : undefined }); }
     catch (e) {
+      if (doldu) return zamanAsimi();
+      clearTimeout(zt);
       ksAsistanDurdu(iptal); throw new Error(claudeMi ? "Sunucuya ulaşılamadı. İnternet bağlantını kontrol et." : gem ? "Gemini sunucusuna ulaşılamadı. İnternetini kontrol et; sorun sürerse Cloudflare'de 'pdr-gemini' worker'ının açık olduğuna bak." : "Ücretsiz model sunucusuna ulaşılamadı. Cloudflare'de 'pdr-asistan' worker'ı kurulu mu? (Asistan ayarlarındaki kurulum adımlarına bak.)"); }
     const giden = typeof window !== "undefined" ? window.__pdrKalkanSonGiden || "" : "";
-    const ham = await res.text();
+    let ham; try { ham = await res.text(); } catch (e) { if (doldu) return zamanAsimi(); throw e; } finally { clearTimeout(zt); }
     let data; try { data = JSON.parse(ham); } catch (e) { data = null; }
     return { res, data, ham, giden, model };
   };
@@ -21329,7 +21353,7 @@ async function ksAsistanModelCagir(ayar, sistem, mesajlar, iptal) {
     yedekNeden = hataOzeti(r); r = await istek(PDR_ASISTAN_YEDEK_CLAUDE); yedek = true;
   }
   // Ücretsiz model boş yanıt verdiyse aynı isteği bir kez daha dene
-  if (!claudeMi && !hatali(r) && !ksAsistanMetinCikar(r.data).trim()) r = await istek(r.model);
+  if (!claudeMi && ayar.yedekZinciri !== false && !hatali(r) && !ksAsistanMetinCikar(r.data).trim()) r = await istek(r.model);
   // Cloudflare geçici hata verdiyse (ör. "4002 could not route request", kapasite dolu, zaman aşımı):
   // kısa bir beklemeyle aynı modeli bir kez daha dene; yine olmazsa başka bir ücretsiz modelle yanıtla
   // Gemini'de her hata (kota dolu, model kapalı) yedeğe geçiş sebebidir
@@ -21339,9 +21363,9 @@ async function ksAsistanModelCagir(ayar, sistem, mesajlar, iptal) {
     // Gemini "yoğun" (503 / high demand) çoğu zaman birkaç saniyelik bir dalgalanmadır: 4 sn, olmazsa 8 sn bekleyip aynı modeli yeniden dene
     const yogunMu = (x) => hatali(x) && pdrAsistanGeminiMi(x.model) && (x.res.status === 503 || /high demand|overloaded|unavailable/i.test(x.ham || ""));
     if (yogunMu(r)) { for (const bekle of [4000, 8000]) { await new Promise(ok => setTimeout(ok, bekle)); ksAsistanDurdu(iptal); r = await istek(r.model); if (!yogunMu(r)) break; } }
-    else if (!(pdrAsistanGeminiMi(r.model) && [429, 524].includes(r.res.status))) { await new Promise(ok => setTimeout(ok, 1500)); ksAsistanDurdu(iptal); r = await istek(r.model); }
+    else if (![429, 524].includes(r.res.status) && !/timeout|timed out/i.test(r.ham || "")) { await new Promise(ok => setTimeout(ok, 1500)); ksAsistanDurdu(iptal); r = await istek(r.model); }
     // Gemini yoğun/kotası dolu → önce diğer ücretsiz Gemini modelleri (3.6 Flash, 3.5 Flash-Lite), sonra Cloudflare modelleri
-    if (geciciHata(r) && pdrAsistanGeminiMi(r.model)) {
+    if (ayar.yedekZinciri !== false && geciciHata(r) && pdrAsistanGeminiMi(r.model)) {
       const ilkHata = hataOzeti(r), ilkModel = r.model;
       // 3.8 ya da 4 Hydrogen yoğunsa 3.6 denenir; 3.6 yoğunsa doğrudan Gemma'ya geçilir (3.5 Flash-Lite çıkarıldı: araçları karıştırıyor, bulduğu öğrenciye güvenmiyordu)
       const gemYedek = (ilkModel === "gemini-3.8-flash" || ilkModel === "gemini-4-hydrogen") ? ["gemini-3.6-flash"] : [];
@@ -21352,7 +21376,7 @@ async function ksAsistanModelCagir(ayar, sistem, mesajlar, iptal) {
       }
       if (geciciHata(r)) r = { ...r, model: ilkModel, __ilkHata: ilkHata + (gemYedek.length ? " — diğer Gemini modelleri de yoğundu" : "") };
     }
-    if (geciciHata(r)) {
+    if (ayar.yedekZinciri !== false && geciciHata(r)) {
       // Sırayla: Gemma 4 → Qwen 3.8 → Llama 3.3 (worker'ın izin vermediği bilinen modeller atlanır)
       const desteksiz = pdrAsistanDesteksizler();
       const diger = PDR_ASISTAN_MODELLER.ucretsiz.filter(m => !m.gemini).map(m => m.id).filter(id => id !== r.model && !desteksiz.includes(id));

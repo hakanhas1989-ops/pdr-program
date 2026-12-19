@@ -46373,6 +46373,23 @@ function lgsTempoAnaliz(k) {
     else if (fark && ilk === en[en.length - 1]) yorum.unshift({ tur: "siraguclu", ders: ilk.ders, metin: `Sınava en iyi olduğu dersle (${ilk.ders}) başlamış → moral ve tempo için iyi bir strateji.` });
     if (sureYetti === "hayir" && !yorum.some(x => x.tur === "sure")) yorum.push({ tur: "sure", ders: sonCozulen, metin: `Öğrenci sürenin yetmediğini söyledi; en son çözdüğü ${sonCozulen} bundan en çok etkilenen ders. Ders başına süre hedefi koyun.` });
   }
+  // Her ders için mutlaka bir değerlendirme: sonuç, zorluğa göre doğru, hataların yeri, yanlış/boş dengesi ve tek bir öneri
+  const ZA = ["", "kolay", "orta", "zor", "çok zor"];
+  dersler.forEach(d => {
+    const D = d.l.filter(x => !x.i).length, Y = d.l.filter(x => x.i === "y").length, B = d.l.filter(x => x.i === "b").length, n = d.l.length, net = D - Y / 3;
+    const zp = [1, 2, 3, 4].map(z => { const a = d.l.filter(x => x.z === z); return a.length ? `${ZA[z]} ${a.filter(x => !x.i).length}/${a.length}` : null; }).filter(Boolean).join(" · ");
+    const kac = d.l.map((x, j) => x.i ? j : -1).filter(j => j >= 0), ucte = Math.ceil(n / 3);
+    const yer = kac.length < 2 ? "" : (() => { const b = [0, 0, 0]; kac.forEach(j => { b[Math.min(2, Math.floor(j / ucte))]++; }); const m = Math.max(...b); return m >= Math.ceil(kac.length * 0.67) ? ["dersin başında", "dersin ortasında", "dersin sonunda"][b.indexOf(m)] + " toplanmış" : "ders boyunca dağınık"; })();
+    const kolayK = d.l.filter(x => x.i && x.z && x.z <= 2), zorK = d.l.filter(x => x.i && x.z >= 3), zorB = zorK.filter(x => x.i === "b").length, kolayB = kolayK.filter(x => x.i === "b").length;
+    const ozel = yorum.filter(x => x.ders === d.ders).map(x => x.tur);
+    let durum, oneri;
+    if (!Y && !B) { durum = "Kusursuz: bu derste hiç kaybı yok."; oneri = "Bu düzeyi korumak için haftada bir karışık tekrar testi yeterli; zamanı zayıf derslere ayırabilir."; }
+    else if (!kolayK.length) { durum = `Kayıpların hepsi zor/çok zor sorularda (${zorK.length}); kolay ve orta sorularda kaybı yok.`; oneri = zorK.length >= 3 ? "Zor soru tiplerine (çok adımlı, öncüllü, yorum gerektiren) yönelik haftalık 10–15 soruluk set; çözümlü örnekle başlasın." : "Kayıp az ve zor sorularda: mevcut çalışma düzenini korusun, zor soruların çözüm yolunu birlikte inceleyin."; }
+    else if (kolayK.length >= zorK.length) { durum = `Kayıpların ${kolayK.length} tanesi kolay/orta sorularda (${kolayK.map(x => x.no).join(", ")}).`; oneri = "Bu soruları kitapçıktan birlikte açın: bilmiyor muydu, dikkatten mi kaçtı? Dikkatse soru kökünü daire içine alma; bilgiyse o konunun tekrarı."; }
+    else { durum = `Kayıplar karışık: ${kolayK.length} kolay/orta, ${zorK.length} zor/çok zor soruda.`; oneri = `Önce kolay/orta kayıplara (${kolayK.map(x => x.no).join(", ")}) dönün; zor sorular ikinci adım.`; }
+    const yb = !B && Y >= 3 ? `Hiç boş yok, ${Y} yanlış ≈ ${f1(Y / 3)} net götürdü.` : B && !Y ? `Yanlışı yok, ${B} boş: emin olmadığını boş bırakıyor (net kaybı yok).` : B && Y ? `${Y} yanlış, ${B} boş${zorB >= Math.ceil(B * 0.6) ? "; boşları çoğunlukla zor sorularda, doğru tercih" : kolayB ? `; ${kolayB} kolay/orta soruyu boş bırakmış, atlayıp dönmemiş olabilir` : ""}.` : "";
+    d.degerlendirme = { ozet: `${D} doğru, ${Y} yanlış, ${B} boş · net ${f1(net)}/${n}`, zp, yer: yer ? `Kayıplar ${yer}.` : "", durum, yb, oneri, ozel };
+  });
   return { dersler, yorum, zo, sirali, girilen, kitapcikSira, geriDondu, sureYetti };
 }
 // Öğrenci kartı için: haritanın SVG metni ve yorumların öğrenci dilindeki karşılıkları
@@ -46432,7 +46449,8 @@ function LgsTempoHaritasi({ kayit, onGuncelle }) {
       <div style={{ fontSize: 10.5, color: MUTED, margin: "2px 0 4px", lineHeight: 1.4 }}>{T.sirali ? <>Dersler öğrencinin <b>çözdüğü sırayla</b>; </> : <>Dersler kitapçık sırasıyla (çözüm sırası girilmedi); </>}sorular kitapçıktaki sırasıyla; renk zorluğu gösterir. <b style={{ color: "#1A8C5B" }}>●</b> kolay <b style={{ color: "#2563EB" }}>●</b> orta <b style={{ color: "#B45309" }}>●</b> zor <b style={{ color: "#991B1B" }}>●</b> çok zor · küçük nokta doğru, <b style={{ color: "#C0392B" }}>✗</b> yanlış, <b>○</b> boş; pembe bant art arda kaçırılanlar.</div>
       {T.dersler.map(d => { const n = d.l.length, X = j => pl + (n <= 1 ? 0 : j * (W - pl - pr) / (n - 1)), H = 40, y = 15;
         const dz = new Set(d.diziler.flatMap(a => a.map(x => x.no)));
-        return <div key={d.ders} data-tempo-ders={d.ders} style={{ marginTop: 3 }}>
+        const dg = d.degerlendirme || {}, ozelY = T.yorum.filter(x => x.ders === d.ders && !["yorgunluk", "sirazayif", "siraguclu", "kolaykayip", "temelsaglam", "bosyok"].includes(x.tur)); // bu üçü değerlendirme satırında zaten var
+        return <div key={d.ders} data-tempo-ders={d.ders} style={{ marginTop: 6, background: "#fff", border: "1px solid #E9E4FB", borderRadius: 9, padding: "6px 8px" }}>
           <div style={{ fontSize: 11, fontWeight: 700, color: TEXT }}>{T.sirali ? <span style={{ display: "inline-block", minWidth: 16, textAlign: "center", background: "#6D5BD0", color: "#fff", borderRadius: 8, fontSize: 10, marginRight: 4 }}>{T.dersler.indexOf(d) + 1}</span> : null}{d.ders} <span style={{ fontWeight: 400, color: MUTED }}>· {d.l.filter(x => x.i === "y").length} yanlış, {d.l.filter(x => x.i === "b").length} boş</span></div>
           <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
             {d.diziler.map((a, j) => { const i0 = d.l.findIndex(x => x.no === a[0].no), i1 = d.l.findIndex(x => x.no === a[a.length - 1].no); return <rect key={j} x={X(i0) - 6} y={y - 9} width={X(i1) - X(i0) + 12} height="18" rx="9" fill="#FBCFE8" opacity="0.7" />; })}
@@ -46445,10 +46463,23 @@ function LgsTempoHaritasi({ kayit, onGuncelle }) {
                 <text x={X(j)} y={y + 19} textAnchor="middle" fontSize="7.5" fontWeight={x.i ? 800 : 400} fill={x.i ? (dz.has(x.no) ? "#BE185D" : TEXT) : "#94A3B8"}>{x.no}</text>
               </g>; })}
           </svg>
+          <div data-testid="lgs-tempo-ders-deg" style={{ fontSize: 11.5, lineHeight: 1.5, marginTop: 3, borderTop: "1px dashed #E9E4FB", paddingTop: 3 }}>
+            <div><b>{dg.ozet}</b>{dg.zp ? <span style={{ color: MUTED }}> · zorluğa göre doğru: {dg.zp}</span> : null}</div>
+            <div>📌 {dg.durum}{dg.yer ? " " + dg.yer : ""}{dg.yb ? " " + dg.yb : ""}</div>
+            {ozelY.map((x, i) => <div key={i} data-tempo-yorum={x.tur}>• {x.metin}</div>)}
+            <div style={{ color: "#5B21B6" }}>➜ <b>Öneri:</b> {dg.oneri}</div>
+          </div>
         </div>; })}
-      <div data-testid="lgs-tempo-yorum" style={{ marginTop: 5, fontSize: 11.5, lineHeight: 1.5 }}>
-        <b>Ne söylüyor?</b>
-        {T.yorum.length ? T.yorum.map((x, i) => <div key={i} data-tempo-yorum={x.tur} style={{ marginTop: 2 }}>• {x.metin}</div>) : <div style={{ color: MUTED }}>Belirgin bir tempo deseni yok: hatalar soruların zorluğuyla uyumlu dağılmış, art arda kaçırma ya da dersin bir yarısında yığılma görülmüyor.</div>}
+      <div data-testid="lgs-tempo-yorum" style={{ marginTop: 6, fontSize: 11.5, lineHeight: 1.5, background: "#F5F3FF", borderRadius: 8, padding: "6px 8px" }}>
+        <b>Bölümün geneli</b>
+        {(() => { const g = T.yorum.filter(x => !x.ders || ["yorgunluk", "sirazayif", "siraguclu"].includes(x.tur)), tY = T.dersler.reduce((t, d) => t + d.l.filter(x => x.i === "y").length, 0), tB = T.dersler.reduce((t, d) => t + d.l.filter(x => x.i === "b").length, 0);
+          const kk = T.dersler.reduce((t, d) => t + d.l.filter(x => x.i && x.z && x.z <= 2).length, 0), zk = T.dersler.reduce((t, d) => t + d.l.filter(x => x.i && x.z >= 3).length, 0);
+          const en = T.dersler.slice().sort((a, b) => (b.l.filter(x => x.i).length / b.l.length) - (a.l.filter(x => x.i).length / a.l.length))[0];
+          return <>
+            <div>• Toplam {tY} yanlış (≈ {String(Math.round(10 * tY / 3) / 10).replace(".", ",")} net kaybı), {tB} boş; kayıpların {kk} tanesi kolay/orta, {zk} tanesi zor/çok zor sorularda.{en && en.l.some(x => x.i) ? ` En çok kayıp: ${en.ders}.` : ""}</div>
+            {g.map((x, i) => <div key={i} data-tempo-yorum={x.tur}>• {x.metin}</div>)}
+            {!T.sirali && <div style={{ color: MUTED }}>• Çözüm sırası girilirse süre ve yorgunluk yorumu öğrencinin gerçek sırasına göre yapılır.</div>}
+          </>; })()}
       </div>
     </div>);
 }

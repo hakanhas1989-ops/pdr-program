@@ -44577,18 +44577,25 @@ function lgsKitapcikCoz(t) {
 }
 // ── Öğrencinin akademik takibi: Çözdür denemeleri (zaman içinde), ön koşul kontrolleri ve Konu Haritası birleştirilir ──
 // Hepsi yerelde hesaplanır; asistan, öğrenci özeti ve Geçmiş LGS paneli aynı özeti kullanır.
+// Çözdür kaydının oturumu: aynı denemenin sayısal ve sözel bölümü (ör. m26122say + m26122soz) tek deneme sayılır
+function lgsOturumAnahtar(kk) { const t = String(kk || ""); return t[0] === "y" ? t : t.replace(/(say|soz)$/, ""); }
+function lgsOturumSayisi(kayitlar) { return new Set((kayitlar || []).filter(k => k && k.kitapcik).map(k => lgsOturumAnahtar(k.kitapcik))).size; }
 async function pdrAkademikTakip(ctx, o) {
   const anahtar = o.__anahtar || pdrOgrAnahtar(o.name, o.className, o.numara), v = await lgsDenemeOku(), kayit = (v[anahtar] || []).slice();
   const tk = (t) => { try { return ksTarihAnahtar(t) || ""; } catch (e) { return String(t || ""); } };
   kayit.sort((a, b) => tk(a.tarih).localeCompare(tk(b.tarih)));
   const sat = [], kisa = [], beceriAd = (id) => LGS_BECERI[id] ? LGS_BECERI[id][1] : id;
-  const sonuc = { surekli: [], gelisen: [], yeni: [], konular: [], onkosul: [], dusukKonu: [], denemeSay: kayit.length };
+  // Aynı denemenin sayısal ve sözel bölümü (ör. m26122say + m26122soz) TEK deneme sayılır; zaman karşılaştırması yalnız farklı denemeler arasında yapılır
+  const oturumAnahtar = lgsOturumAnahtar;
+  const G = []; kayit.forEach(k => { const a = oturumAnahtar(k.kitapcik), g = G.find(x => x.anahtar === a); if (g) g.l.push(k); else G.push({ anahtar: a, l: [k] }); });
+  const grupAd = (g) => g.l.map((k, j) => j === 0 ? lgsKitapcikAd(k.kitapcik) : (k.kitapcik.endsWith("soz") ? "Sözel" : "Sayısal")).join(" + ") + " " + g.l[g.l.length - 1].tarih;
+  const sonuc = { surekli: [], gelisen: [], yeni: [], konular: [], onkosul: [], dusukKonu: [], denemeSay: G.length };
   if (kayit.length) {
-    const A = kayit.map(k => ({ k, a: lgsDenemeAnaliz(k.kitapcik, k.isaret) }));
-    // Beceri bazında her denemedeki hata oranı (en az 3 soru ölçülmüşse)
+    const A = kayit.map(k => ({ k, a: lgsDenemeAnaliz(k.kitapcik, k.isaret), gi: G.findIndex(g => g.anahtar === oturumAnahtar(k.kitapcik)) }));
+    // Beceri bazında her denemedeki hata oranı (sayısal + sözel birlikte; en az 3 soru ölçülmüşse)
     const B = {};
-    A.forEach(({ k, a }, i) => { const qs = lgsSorular().filter(q => q.kitapcik === k.kitapcik), say = {};
-      qs.forEach(q => { const hata = !!(((k.isaret || {})[q.ders] || {})[q.no]); q.bec.forEach(b => { const x = say[b] = say[b] || [0, 0]; x[1]++; if (hata) x[0]++; }); });
+    G.forEach((g, i) => { const say = {};
+      g.l.forEach(k => lgsSorular().filter(q => q.kitapcik === k.kitapcik).forEach(q => { const hata = !!(((k.isaret || {})[q.ders] || {})[q.no]); q.bec.forEach(b => { const x = say[b] = say[b] || [0, 0]; x[1]++; if (hata) x[0]++; }); }));
       Object.entries(say).forEach(([b, [h, t]]) => { if (t >= 3) (B[b] = B[b] || []).push({ i, oran: Math.round(100 * h / t), h, t }); }); });
     Object.entries(B).forEach(([b, l]) => { const ilk = l[0].oran, son = l[l.length - 1].oran, yuksek = l.filter(x => x.oran >= 40).length, iz = l.map(x => "%" + x.oran).join(" → ");
       const x = { id: b, ad: beceriAd(b), iz, son, ilk, n: l.length };
@@ -44597,18 +44604,19 @@ async function pdrAkademikTakip(ctx, o) {
       else if (son >= 40 && (l.length === 1 || ilk < 25)) sonuc.yeni.push(x); });
     ["surekli", "yeni"].forEach(t => sonuc[t].sort((a, b) => b.son - a.son)); sonuc.gelisen.sort((a, b) => (b.ilk - b.son) - (a.ilk - a.son));
     // Konu bazında: kaç denemede, toplam kaç hata
-    const K = {}; A.forEach(({ a }, i) => a.konular.forEach(x => { const y = K[x.ders + "|" + x.konu] = K[x.ders + "|" + x.konu] || { ders: x.ders, konu: x.konu, hata: 0, sayi: 0, deneme: new Set() }; y.hata += x.hata; y.sayi += x.sayi; y.deneme.add(i); }));
+    const K = {}; A.forEach(({ a, gi }) => a.konular.forEach(x => { const y = K[x.ders + "|" + x.konu] = K[x.ders + "|" + x.konu] || { ders: x.ders, konu: x.konu, hata: 0, sayi: 0, deneme: new Set() }; y.hata += x.hata; y.sayi += x.sayi; y.deneme.add(gi); }));
     sonuc.konular = Object.values(K).map(x => ({ ...x, denemeSay: x.deneme.size })).sort((a, b) => b.denemeSay - a.denemeSay || b.hata - a.hata).slice(0, 8);
     // Soru tipi örüntüleri (bütün denemeler toplamı)
     const T = { olumsuz: [0, 0], diger: [0, 0], gorsel: [0, 0] }, Z = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]];
     A.forEach(({ a }) => { ["olumsuz", "diger", "gorsel"].forEach(t => { T[t][0] += a.tip[t][0]; T[t][1] += a.tip[t][1]; }); a.zorluk.forEach((z, i) => { Z[i][0] += z[0]; Z[i][1] += z[1]; }); });
     const yz = (x) => x[1] ? Math.round(100 * x[0] / x[1]) : 0;
-    const son = A[A.length - 1];
-    sat.push(`ÇÖZDÜĞÜ DENEMELER (${kayit.length}; ${kayit.map(k => `${lgsKitapcikAd(k.kitapcik)} ${k.tarih}`).join(", ")}). Son denemede netler: ${Object.entries(son.a.net).map(([d, n]) => `${d} ${String(n).replace(".", ",")}`).join(", ")}.`);
+    const sonNet = {}; A.filter(x => x.gi === G.length - 1).forEach(x => Object.assign(sonNet, x.a.net));
+    const cok = G.length > 1;
+    sat.push(`ÇÖZDÜĞÜ DENEMELER (${G.length}; ${G.map(grupAd).join(", ")}). Son denemede netler: ${Object.entries(sonNet).map(([d, n]) => `${d} ${String(n).replace(".", ",")}`).join(", ")}.`);
     if (sonuc.surekli.length) sat.push(`SÜREGELEN BECERİ EKSİKLERİ (en az iki denemede %40+ hata; öncelik): ${sonuc.surekli.map(x => `${x.ad} (${x.iz})`).join("; ")}.`);
-    if (sonuc.yeni.length) sat.push(`${kayit.length === 1 ? "ZORLANDIĞI BECERİLER" : "YENİ BELİREN EKSİKLER"}: ${sonuc.yeni.map(x => `${x.ad} (${x.iz})`).join("; ")}.`);
+    if (sonuc.yeni.length) sat.push(`${!cok ? "ZORLANDIĞI BECERİLER" : "YENİ BELİREN EKSİKLER"}: ${sonuc.yeni.map(x => `${x.ad} (${x.iz})`).join("; ")}.`);
     if (sonuc.gelisen.length) sat.push(`GELİŞEN BECERİLER (hata oranı düştü — öğrenciye söylenebilir): ${sonuc.gelisen.map(x => `${x.ad} (${x.iz})`).join("; ")}.`);
-    if (sonuc.konular.length) sat.push(`HATA YAPTIĞI KONULAR${kayit.length > 1 ? " (kaç denemede tekrarlandığı ile)" : ""}: ${sonuc.konular.map(x => `${x.konu} (${x.ders}; ${x.hata}/${x.sayi} hata${kayit.length > 1 ? `, ${x.denemeSay} denemede` : ""})`).join("; ")}.`);
+    if (sonuc.konular.length) sat.push(`HATA YAPTIĞI KONULAR${cok ? " (kaç denemede tekrarlandığı ile)" : ""}: ${sonuc.konular.map(x => `${x.konu} (${x.ders}; ${x.hata}/${x.sayi} hata${cok ? `, ${x.denemeSay} denemede` : ""})`).join("; ")}.`);
     const desen = [];
     if (T.olumsuz[1] >= 3 && yz(T.olumsuz) - yz(T.diger) >= 15) desen.push(`olumsuz soru kökünde hata belirgin yüksek (%${yz(T.olumsuz)} / diğerlerinde %${yz(T.diger)}) → kökü daire içine alma alışkanlığı`);
     if (T.gorsel[1] >= 4 && yz(T.gorsel) >= yz(T.diger) + 10) desen.push(`görselli/tablolu sorularda hata %${yz(T.gorsel)} → grafik-tablo okuma çalışması`);
@@ -44952,10 +44960,11 @@ function lgsCozdurKonuOncelik(kayitlar, adet) {
   const l = (kayitlar || []).filter(k => k && k.kitapcik && k.isaret);
   if (!l.length) return null;
   const tk = (t) => { try { return ksTarihAnahtar(t) || ""; } catch (e) { return String(t || ""); } };
-  const son3 = l.slice().sort((a, b) => tk(a.tarih).localeCompare(tk(b.tarih))).slice(-3);
+  const sirali = l.slice().sort((a, b) => tk(a.tarih).localeCompare(tk(b.tarih))), son3An = [...new Set(sirali.map(k => lgsOturumAnahtar(k.kitapcik)))].slice(-3);
+  const son3 = sirali.filter(k => son3An.includes(lgsOturumAnahtar(k.kitapcik)));
   const K = {}, BEC = {}, TIP = { olumsuz: [0, 0], diger: [0, 0], gorsel: [0, 0] }, ZR = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]];
   son3.forEach((k, i) => { let a; try { a = lgsDenemeAnaliz(k.kitapcik, k.isaret); } catch (e) { return; }
-    const sonMu = i === son3.length - 1;
+    const sonMu = lgsOturumAnahtar(k.kitapcik) === son3An[son3An.length - 1];
     a.zayif.forEach(z => { const t = BEC[z.id] = BEC[z.id] || [0, 0]; t[0] += z.hata; t[1] += z.sayi; });
     Object.keys(TIP).forEach(t => { TIP[t][0] += a.tip[t][0]; TIP[t][1] += a.tip[t][1]; });
     a.zorluk.forEach((z, zi) => { ZR[zi][0] += z[0]; ZR[zi][1] += z[1]; });
@@ -45460,7 +45469,7 @@ async function lgsTekrarKonulari(ogrAnahtar, ogrVerisi) {
     H.forEach(({ konu }) => { const yz = konuDegeriAl(kl, konu); if (yz > 0 && yz < 75) { const y = K[ders + "|" + konu] = K[ders + "|" + konu] || { ders, konu, hata: 0, sayi: 0, deneme: 0 }; y.yuzde = yz; } }); });
   const agir = (d, k) => { const H = LGS_KONU_HARITASI[d] || [], x = H.find(z => z.konu === k), m = Math.max(1, ...H.map(z => z.gecmisSoru || 0)); return x ? (x.gecmisSoru || 0) / m : 0; };
   const l = Object.values(K).map(x => ({ ...x, oran: x.sayi ? Math.round(100 * x.hata / x.sayi) : null, oncelik: x.hata * (1 + x.deneme) + (x.yuzde != null ? (75 - x.yuzde) / 15 : 0) + 2 * agir(x.ders, x.konu) }));
-  return { konular: l.sort((a, b) => b.oncelik - a.oncelik), cozulen: [...cozulen], denemeSay: kayit.length };
+  return { konular: l.sort((a, b) => b.oncelik - a.oncelik), cozulen: [...cozulen], denemeSay: lgsOturumSayisi(kayit) };
 }
 // Bir konu için: kitapta okunacak yerler + kolaydan zora soru seti
 function lgsTekrarKonuPaketi(x, cozulen, soruSay = 6) {

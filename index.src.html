@@ -44588,6 +44588,56 @@ function lgsCozdurSiraAnahtar(k) {
 }
 function lgsCozdurSirala(l) { return (l || []).slice().sort((a, b) => lgsCozdurSiraAnahtar(a).localeCompare(lgsCozdurSiraAnahtar(b))); }
 function lgsOturumSayisi(kayitlar) { return new Set((kayitlar || []).filter(k => k && k.kitapcik).map(k => lgsOturumAnahtar(k.kitapcik))).size; }
+// Çözdür kayıtlarından ayrıntılı analiz (oturum = aynı denemenin sayısal + sözel bölümü). Yalnız yerelde.
+// tipler: soru tipine/zorluğa göre kaçırdığı (yanlış + boş); dersYB: ders ders yanlış/boş; yorgunluk: dersin son çeyreğinde boş/yanlış artışı;
+// tutarlilik: ders içinde becerilerin birlikte mi tek tek mi zayıf olduğu (son deneme)
+const LGS_TIP_TANIM = [["kolay", "Kolay sorular", q => q.zorluk === 1], ["orta", "Orta sorular", q => q.zorluk === 2], ["zor", "Zor sorular", q => q.zorluk === 3], ["cokzor", "Çok zor sorular", q => q.zorluk === 4],
+  ["olumsuz", "Olumsuz köklü (değildir, yanlıştır…)", q => q.olumsuz], ["gorsel", "Görselli / tablolu / grafikli", q => q.gorsel], ["uzun", "Uzun metinli", q => q.uzun], ["oncul", "Öncüllü (I-II-III)", q => (q.onculSay || 0) > 0 || /oncul/i.test(q.yapi || "")], ["celdirici", "Çeldiricisi güçlü", q => q.celDuzey === 3]];
+function lgsOturumDetay(l) {
+  const tipler = Object.fromEntries(LGS_TIP_TANIM.map(([k]) => [k, { sayi: 0, y: 0, b: 0 }])), dersYB = {}, yorgunluk = [], dersBec = {};
+  (l || []).forEach(k => {
+    const qs = lgsSorular().filter(q => q.kitapcik === k.kitapcik), dersQ = {};
+    qs.forEach(q => { const i = ((k.isaret || {})[q.ders] || {})[q.no];
+      LGS_TIP_TANIM.forEach(([key, , f]) => { if (f(q)) { const t = tipler[key]; t.sayi++; if (i === "y") t.y++; else if (i) t.b++; } });
+      const d = dersYB[q.ders] = dersYB[q.ders] || { y: 0, b: 0, sayi: 0 }; d.sayi++; if (i === "y") d.y++; else if (i) d.b++;
+      (dersQ[q.ders] = dersQ[q.ders] || []).push({ no: q.no, i });
+      const db = dersBec[q.ders] = dersBec[q.ders] || {}; q.bec.forEach(b => { const x = db[b] = db[b] || [0, 0]; x[1]++; if (i) x[0]++; }); });
+    Object.entries(dersQ).forEach(([ders, a]) => { a.sort((x, y) => x.no - y.no); if (a.length < 8) return;
+      const kes = Math.floor(a.length * 0.75), on = a.slice(0, kes), son = a.slice(kes);
+      const bo = (l2, t) => l2.filter(x => t ? x.i === t : x.i).length;
+      const sonBos = bo(son, "b"), sonOran = Math.round(100 * bo(son) / son.length), onOran = Math.round(100 * bo(on) / on.length), sonBosOran = Math.round(100 * sonBos / son.length), onBosOran = Math.round(100 * bo(on, "b") / on.length);
+      if (sonBos >= 2 && sonBosOran - onBosOran >= 25) yorgunluk.push({ ders, son: son.length, sonBos, sonOran, onOran, onBosOran, tur: "bos" });
+      else if (bo(son) >= 3 && sonOran - onOran >= 30) yorgunluk.push({ ders, son: son.length, sonBos, sonOran, onOran, tur: "hata" }); });
+  });
+  const tutarlilik = [];
+  Object.entries(dersBec).forEach(([ders, bm]) => { const l2 = Object.entries(bm).filter(([, x]) => x[1] >= 3).map(([b, x]) => ({ b, oran: Math.round(100 * x[0] / x[1]), sayi: x[1] })); if (l2.length < 3) return;
+    const zayif = l2.filter(x => x.oran >= 50), iyi = l2.filter(x => x.oran <= 30);
+    if (zayif.length >= 3 && zayif.length >= l2.length * 0.6) tutarlilik.push({ ders, tur: "genel", zayif });
+    else if (zayif.length >= 1 && zayif.length <= 2 && iyi.length >= 2) tutarlilik.push({ ders, tur: "ozel", zayif }); });
+  return { tipler, dersYB, yorgunluk, tutarlilik };
+}
+function lgsDetayMetin(G, sonuc) {
+  const det = G.map(g => ({ ad: g.ad, d: lgsOturumDetay(g.l) })), out = [], cok = det.length > 1, ilk = det[0], son = det[det.length - 1];
+  const bec = id => LGS_BECERI[id] ? LGS_BECERI[id][1] : id;
+  const tipSatir = d => LGS_TIP_TANIM.map(([k, ad]) => { const t = d.tipler[k]; return t.sayi ? `${ad} ${t.y + t.b}/${t.sayi}${t.y + t.b ? ` (${t.y}Y ${t.b}B)` : ""}` : null; }).filter(Boolean).join("; ");
+  det.forEach(x => out.push(`SORU TİPİNE GÖRE KAÇIRDIĞI — ${x.ad} (kaçırdı/soru, Y=yanlış B=boş): ${tipSatir(x.d)}.`));
+  if (cok) { const f = k => { const a = ilk.d.tipler[k], b = son.d.tipler[k]; return a.sayi >= 8 && b.sayi >= 8 ? Math.round(100 * (b.y + b.b) / b.sayi) - Math.round(100 * (a.y + a.b) / a.sayi) : null; };
+    const deg = LGS_TIP_TANIM.map(([k, ad]) => ({ k, ad, f: f(k) })).filter(x => x.f != null && Math.abs(x.f) >= 15);
+    if (deg.length) out.push(`SORU TİPİ DEĞİŞİMİ (${ilk.ad} → ${son.ad}, kaçırma oranı): ${deg.map(x => `${x.ad} ${x.f > 0 ? "+" : ""}${x.f} puan ${x.f > 0 ? "(kötüleşti)" : "(iyileşti)"}`).join("; ")}.`);
+    const kz = d => { const a = d.tipler.kolay, b = d.tipler.orta; return a.sayi + b.sayi ? Math.round(100 * (a.y + a.b + b.y + b.b) / (a.sayi + b.sayi)) : null; }, k1 = kz(ilk.d), k2 = kz(son.d);
+    if (k1 != null && k2 != null) out.push(`KOLAY/ORTA SORU KAYBI: %${k1} → %${k2}${k2 - k1 <= -10 ? " — azaldı, temel sorularda dikkat düzeliyor" : k2 - k1 >= 10 ? " — arttı: bildiği sorularda kayıp var (dikkat, acele, süre)" : " — benzer"}.`);
+    const gec = Object.keys(son.d.dersYB).filter(ders => ilk.d.dersYB[ders]).map(ders => { const a = ilk.d.dersYB[ders], b = son.d.dersYB[ders]; return { ders, dy: b.y - a.y, db: b.b - a.b, a, b }; });
+    const bosa = gec.filter(x => x.dy <= -2 && x.db >= 2), tahmin = gec.filter(x => x.dy >= 2 && x.db <= -2);
+    if (bosa.length) out.push(`YANLIŞTAN BOŞA GEÇİŞ: ${bosa.map(x => `${x.ders} (yanlış ${x.a.y}→${x.b.y}, boş ${x.a.b}→${x.b.b})`).join("; ")} — eleyemediği soruyu boş bırakmaya başlamış; yanlışın götürdüğü net azaldı. Stratejiyi takdir edin.`);
+    if (tahmin.length) out.push(`BOŞTAN YANLIŞA GEÇİŞ: ${tahmin.map(x => `${x.ders} (boş ${x.a.b}→${x.b.b}, yanlış ${x.a.y}→${x.b.y})`).join("; ")} — boş bıraktıklarını tahminle işaretliyor olabilir; eleme kuralını hatırlatın (hiç eleyemiyorsa boş).`);
+    const kal = (sonuc.konular || []).filter(x => x.denemeSay >= 2), tek = (sonuc.konular || []).filter(x => x.denemeSay === 1 && x.hata <= 1);
+    if (kal.length) out.push(`KALICI KONU EKSİKLERİ (iki ve daha çok denemede hata): ${kal.map(x => `${x.konu} (${x.ders})`).join(", ")} — konu tekrarı gerekir.`);
+    if (tek.length) out.push(`TEK SEFERLİK HATALAR (bir denemede, tek soru): ${tek.map(x => `${x.konu} (${x.ders})`).join(", ")} — konu eksiğinden çok dikkat hatası olabilir; önce soruyu birlikte okuyun.`);
+  }
+  if (son.d.yorgunluk.length) out.push(`SINAV SONU / SÜRE (${son.ad}): ${son.d.yorgunluk.map(y => `${y.ders} — son ${y.son} soruda ${y.tur === "bos" ? `${y.sonBos} boş (öncesinde boş oranı %${y.onBosOran})` : `kaçırma %${y.sonOran} (öncesinde %${y.onOran})`}`).join("; ")} → sorun konudan çok süreden: deneme sırasında ders başına süre hedefi koyun, takıldığı soruyu işaretleyip geçsin.`);
+  son.d.tutarlilik.forEach(t => out.push(t.tur === "genel" ? `DERS İÇİ TUTARLILIK — ${t.ders}: becerilerin çoğu birlikte zayıf (${t.zayif.map(z => `${bec(z.b)} %${z.oran}`).join(", ")}) → tek bir soru tipi değil, dersin temeli eksik; konu anlatımından başlayın.` : `DERS İÇİ TUTARLILIK — ${t.ders}: dersin geneli iyi, yalnız ${t.zayif.map(z => `${bec(z.b)} (%${z.oran})`).join(" ve ")} zayıf → o soru tipine özel çalışma yeter.`));
+  return { satirlar: out, det };
+}
 // Öğrenciye verilecek, öğrencinin anlayacağı dilde "Deneme Gelişim Kartı" (yazdırılır; cihazda üretilir, hiçbir yere gönderilmez)
 function lgsOgrenciGelisimHtml(sonuc, ad) {
   const E = (t) => String(t == null ? "" : t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -44606,6 +44656,16 @@ function lgsOgrenciGelisimHtml(sonuc, ad) {
   if (t.gorsel) aliskanlik.push("Grafik, tablo ya da şekil olan sorularda önce <b>başlığı, eksenleri ve birimleri</b> oku; sonra soruya geç.");
   if (t.kolay) aliskanlik.push("Kolay ve orta sorularda da puan kaybediyorsun: <b>acele etme</b>, işaretlemeden önce soru kökünü bir kez daha oku. En hızlı net buradan gelir.");
   aliskanlik.push("Hiçbir şıkkı eleyemediğin soruyu <b>boş bırak</b>; en az bir şıkkı eleyebiliyorsan <b>işaretle</b>.");
+  // Ayrıntı: soru tipine göre kaçırdıkları, yanlış↔boş geçişi, sınav sonu
+  const det = (sonuc && sonuc.detay) || [], dI = det[0], dS = det[det.length - 1];
+  const tipTablo = dS ? (() => { const sat = LGS_TIP_TANIM.filter(([k]) => dS.d.tipler[k].sayi); if (!sat.length) return "";
+    return `<table><tr><th>Soru türü</th>${det.length > 1 ? `<th>${E(dI.ad)}</th>` : ""}<th>${E(dS.ad)}</th></tr>${sat.map(([k, ad]) => { const h = d => { const t = d.d.tipler[k]; return t.sayi ? `<b>${t.y + t.b}</b> / ${t.sayi}${t.y + t.b ? ` <span class="kucuk">(${t.y} yanlış, ${t.b} boş)</span>` : ""}` : "—"; };
+      return `<tr><td>${E(ad)}</td>${det.length > 1 ? `<td>${h(dI)}</td>` : ""}<td>${h(dS)}</td></tr>`; }).join("")}</table><div class="kucuk">Sayılar: kaçırdığım soru / o türden soru sayısı.</div>`; })() : "";
+  const notlar = [];
+  if (dI && dS && det.length > 1) Object.keys(dS.d.dersYB).forEach(ders => { const a = dI.d.dersYB[ders], b = dS.d.dersYB[ders]; if (!a) return;
+    if (b.y - a.y <= -2 && b.b - a.b >= 2) notlar.push(`👍 <b>${E(ders)}</b>: yanlışların ${a.y}’den ${b.y}’ye indi, eleyemediğin soruları boş bıraktın. Doğru strateji, böyle devam!`);
+    else if (b.y - a.y >= 2 && b.b - a.b <= -2) notlar.push(`⚠️ <b>${E(ders)}</b>: boşların azaldı ama yanlışların ${a.y}’den ${b.y}’ye çıktı. Tahminle işaretlemek netini düşürür; hiçbir şıkkı eleyemiyorsan boş bırak.`); });
+  if (dS) dS.d.yorgunluk.forEach(y => notlar.push(`⏱ <b>${E(y.ders)}</b>: son ${y.son} soruda ${y.tur === "bos" ? `${y.sonBos} soruyu boş bıraktın` : "daha çok hata yaptın"}. Süre yetmiyor olabilir: takıldığın soruyu işaretle, geç, sona dön.`));
   const kart = (x) => { const b = B(x.id); return `<div class="kutu"><div class="bas">${E(b ? b[1] : x.ad)}</div>
     <div class="kucuk">${x.iki ? `İki denemede de zorlandın: hâlâ her 10 sorudan yaklaşık <b>${onda(x.son)}</b> tanesinde.` : `Bu denemede her 10 sorudan yaklaşık <b>${onda(x.son)}</b> tanesinde zorlandın.`}</div>
     ${b ? `<div><b>Bu ne demek?</b> ${E(b[2])}</div><div><b>Nasıl çalışırım?</b><ul>${(b[4] || []).slice(0, 2).map(i => `<li>${E(i)}</li>`).join("")}</ul></div>` : ""}</div>`; };
@@ -44622,6 +44682,8 @@ function lgsOgrenciGelisimHtml(sonuc, ad) {
   ${gel.length ? `<h2>👏 Geliştiğim yerler</h2>${gel.map(x => `<div class="kutu yesil"><div class="bas">${E(B(x.id) ? B(x.id)[1] : x.ad)}</div><div>İlk denemede her 10 sorudan yaklaşık <b>${onda(x.ilk)}</b> tanesinde zorlanıyordun, şimdi <b>${onda(x.son)}</b> tanesinde. Böyle devam!</div></div>`).join("")}` : ""}
   ${calis.length ? `<h2>🎯 Üzerinde çalışacağım beceriler</h2>${calis.map(kart).join("")}` : ""}
   ${konu.length ? `<h2>📚 Tekrar edeceğim konular</h2><ul>${konu.map(k => `<li><b>${E(k.konu)}</b> (${E(k.ders)}): ${k.sayi} sorudan ${k.hata} tanesinde yanlış ya da boş${cok && k.denemeSay > 1 ? " — <b>iki denemede de</b>, önce bunu çalış" : ""}</li>`).join("")}</ul>` : ""}
+  ${tipTablo ? `<h2>🔎 Hangi sorularda kaçırdım?</h2>${tipTablo}` : ""}
+  ${notlar.length ? `<ul>${notlar.map(x => `<li>${x}</li>`).join("")}</ul>` : ""}
   <h2>✍️ Soru çözerken</h2><ul>${aliskanlik.map(a => `<li>${a}</li>`).join("")}</ul>
   <h2>🗓 Bu haftaki hedeflerim</h2><div class="hedef"><div></div><div></div><div></div></div>
   <div class="alt">Rehberlik servisi · Bu kart öğrencinin denemelerdeki soru analizinden hazırlanmıştır.</div></body></html>`;
@@ -44670,6 +44732,7 @@ async function pdrAkademikTakip(ctx, o) {
     if (T.gorsel[1] >= 4 && yz(T.gorsel) >= yz(T.diger) + 10) desen.push(`görselli/tablolu sorularda hata %${yz(T.gorsel)} → grafik-tablo okuma çalışması`);
     if (Z[1][1] + Z[2][1] >= 6 && yz([Z[1][0] + Z[2][0], Z[1][1] + Z[2][1]]) >= 30) desen.push(`kolay/orta sorularda da hata %${yz([Z[1][0] + Z[2][0], Z[1][1] + Z[2][1]])} → dikkat/süre yönetimi ve temel konular (en hızlı net kazancı burada)`);
     if (desen.length) sat.push(`SORU TİPİ ÖRÜNTÜLERİ: ${desen.join("; ")}.`);
+    try { const dm = lgsDetayMetin(G.map((g, gi) => ({ ad: sonuc.denemeler && sonuc.denemeler[gi] ? sonuc.denemeler[gi].ad : grupAd(g), l: g.l })), sonuc); dm.satirlar.forEach(x => sat.push(x)); sonuc.detay = dm.det; } catch (e) {}
     const g = tk(kayit[kayit.length - 1].tarih), bugun = tk(today());
     try { const gun = Math.round((new Date(bugun.slice(0, 4), +bugun.slice(4, 6) - 1, +bugun.slice(6, 8)) - new Date(g.slice(0, 4), +g.slice(4, 6) - 1, +g.slice(6, 8))) / 864e5); if (gun > 30) sat.push(`TAKİP: Son deneme ${gun} gün önce; ilerlemeyi görmek için yeni bir LGS/MEBİ denemesi çözdürülüp Çözdür'e işlenebilir.`); } catch (e) {}
   } else sat.push("Geçmiş LGS → 🧑‍🎓 Çözdür'de işaretlenmiş denemesi yok (geçmiş LGS/MEBİ soruları üzerinden beceri eksikleri henüz izlenmiyor).");

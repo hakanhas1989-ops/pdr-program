@@ -3451,17 +3451,19 @@ function notKanitHesapla(gorusmeler) {
     ksTara(g.summary, ksTarihYaz(g.date) || `Görüşme ${i + 1}`).filter(b => !b.olumsuz && !b.ucuncu).forEach(b => {
       let ad = nkTemaAd(b);
       if (b.tur === "Akademik" && NK_DIKKAT.test(ksSade(b.ifade))) ad = "Dikkat";
-      const t = T[ad] = T[ad] || { ad, tur: b.tur, gorusme: new Set(), kaynak: new Set(), guncel: false, son: null, sonI: -1, guc: 0 };
+      const t = T[ad] = T[ad] || { ad, tur: b.tur, gorusme: new Set(), kaynak: new Set(), guncel: false, son: null, sonI: -1, guc: 0, kanitlar: [] };
       t.gorusme.add(i); t.kaynak.add(src); t.guc = Math.max(t.guc, b.guc || 1);
+      if (t.kanitlar.length < 12) t.kanitlar.push({ etiket: b.etiket, kaynak: src, cumle: b.tamCumle || b.ifade, eslesen: b.eslesen || "", gecmis: !!b.gecmis });
       if (!b.gecmis) t.guncel = true;
       if (i >= t.sonI) { t.sonI = i; t.son = { ifade: b.ifade, etiket: b.etiket, kaynak: src }; }
     });
     // Sözlükte ayrı bir dikkat türü yok: dikkat ve hareketlilik ifadeleri ayrıca taranır (olumsuzlananlar hariç)
     ksCumlecikler(g.summary).forEach(c => {
       if (!NK_DIKKAT.test(c.s) || /(^|[^a-z])(degil|yok|sorun(u)? yok|gorulmedi)(?=[^a-z]|$)/.test(c.s)) return;
-      const t = T["Dikkat"] = T["Dikkat"] || { ad: "Dikkat", tur: "Dikkat", gorusme: new Set(), kaynak: new Set(), guncel: false, son: null, sonI: -1, guc: 1 };
+      const t = T["Dikkat"] = T["Dikkat"] || { ad: "Dikkat", tur: "Dikkat", gorusme: new Set(), kaynak: new Set(), guncel: false, son: null, sonI: -1, guc: 1, kanitlar: [] };
       if (t.gorusme.has(i) && t.sonI === i) return;
       t.gorusme.add(i); t.kaynak.add(src); t.guncel = true;
+      const dm = NK_DIKKAT.exec(c.s); if (t.kanitlar.length < 12) t.kanitlar.push({ etiket: ksTarihYaz(g.date) || `Görüşme ${i + 1}`, kaynak: src, cumle: c.o, eslesen: dm ? c.o.slice(Math.max(0, dm.index - 1), Math.max(0, dm.index - 1) + dm[0].length) : "", gecmis: false });
       if (i >= t.sonI) { t.sonI = i; t.son = { ifade: c.o.length > 110 ? c.o.slice(0, 108) + "…" : c.o, etiket: ksTarihYaz(g.date) || `Görüşme ${i + 1}`, kaynak: src }; }
     });
   });
@@ -3513,8 +3515,15 @@ function NotKanitPaneli({ ad, sinif, numara, gorusmeler, testKayitlari, zihinHar
   const zh = useMemo(() => pdrSozlukOku(zihinHaritasi || {}, ad, sinif, numara) || [], [zihinHaritasi, ad, sinif, numara]);
   const C = useMemo(() => notKanitCeliski(K, testler, zh), [K, testler, zh]);
   const [hepsi, setHepsi] = useState(false);
+  const [acikTema, setAcikTema] = useState(null);
+  // Danışman "yanlış eşleşme" dediği temayı bu öğrencide gizler (cihazda; geri alınabilir)
+  const gizleAn = `pdr_nk_gizle|${ad}|${sinif}|${numara || ""}`;
+  const [gizli, setGizli] = useState(() => { try { return JSON.parse(localStorage.getItem(gizleAn) || "[]"); } catch (e) { return []; } });
+  useEffect(() => { try { setGizli(JSON.parse(localStorage.getItem(gizleAn) || "[]")); } catch (e) { setGizli([]); } }, [gizleAn]);
+  const gizleYaz = (l) => { setGizli(l); try { localStorage.setItem(gizleAn, JSON.stringify(l)); } catch (e) {} };
   if (!K.toplam || (!K.liste.length && !C.length)) return null;
-  const gos = hepsi ? K.liste : K.liste.slice(0, 5);
+  const gorunen = K.liste.filter(t => !gizli.includes(t.ad) || t.kritik), gos = hepsi ? gorunen : gorunen.slice(0, 5);
+  const vurgu = (cumle, es) => { const i = es ? cumle.indexOf(es) : -1; return i < 0 ? cumle : <>{cumle.slice(0, i)}<mark style={{ background: "#FEF08A", fontStyle: "normal", fontWeight: 700, padding: "0 2px", borderRadius: 3 }}>{es}</mark>{cumle.slice(i + es.length)}</>; };
   return (
     <KgPanel tema="butunlesik" testid="not-kanit" baslik="Notlardan çıkan temalar: [kanıt] ne kadar güçlü?" alt={`${K.toplam} görüşme notu tarandı. Kanıt; kaç görüşmede ve kaç farklı kaynaktan (öğrenci, veli, öğretmen) geldiğine göre belirlenir.`}
       dip="Kelime taramasıdır, danışman yargısının yerine geçmez. Zayıf kanıt yanlış demek değildir; tek görüşmeye ve tek kaynağa dayandığı için doğrulanması gerekir. Hesap cihazda yapılır, notlar hiçbir yere gönderilmez.">
@@ -3527,11 +3536,18 @@ function NotKanitPaneli({ ad, sinif, numara, gorusmeler, testKayitlari, zihinHar
               {!t.guncel && <span style={{ fontSize: 11, color: "#6E8579" }}>· geçmişte kalmış</span>}
               <span style={{ fontSize: 11, color: "#6E8579", marginLeft: "auto" }}>{t.nGor} görüşme · {t.kaynaklar.join(", ")}</span>
             </div>
-            {t.son && <div style={{ fontSize: 11, color: "#6E8579", fontStyle: "italic", marginTop: 3, lineHeight: 1.45 }}>"{t.son.ifade}" <span style={{ fontStyle: "normal", color: "#6E8579" }}>({t.son.etiket})</span></div>}
+            {(t.kanitlar || []).length > 0 && (() => { const ac = acikTema === t.ad, l = ac ? t.kanitlar : t.kanitlar.slice(-1);
+              return <div style={{ marginTop: 3 }}>
+                {l.map((x, j) => <div key={j} data-testid="nk-kanit" style={{ fontSize: 11, color: "#475569", fontStyle: "italic", lineHeight: 1.45, marginTop: 2 }}>"{vurgu(x.cumle.length > 160 ? x.cumle.slice(0, 158) + "…" : x.cumle, x.eslesen)}" <span style={{ fontStyle: "normal", color: "#6E8579" }}>({x.etiket} · {x.kaynak}{x.gecmis ? " · geçmişte" : ""})</span></div>)}
+                <div style={{ fontSize: 10.5, color: "#6E8579", marginTop: 2 }}>Sarı işaretli ifade temayı belirleyen kelimedir.{t.kanitlar.length > 1 && <button data-testid="nk-kanit-hepsi" onClick={() => setAcikTema(ac ? null : t.ad)} style={{ marginLeft: 6, border: "none", background: "none", color: "#2563EB", fontSize: 10.5, fontWeight: 700, cursor: "pointer", padding: 0 }}>{ac ? "▲ daha az" : `▼ bütün kanıtlar (${t.kanitlar.length})`}</button>}
+                  {!t.kritik && <button data-testid="nk-yanlis" onClick={() => gizleYaz([...gizli, t.ad])} style={{ marginLeft: 6, border: "none", background: "none", color: "#B45309", fontSize: 10.5, fontWeight: 700, cursor: "pointer", padding: 0 }}>✕ yanlış eşleşme, gizle</button>}</div>
+              </div>; })()}
             {t.duzey === "zayif" && !t.kritik && <div data-testid="nk-dogrula" style={{ fontSize: 11, color: "#B45309", marginTop: 4 }}>⚠️ Tek görüşmeye ve tek kaynağa dayanıyor: {t.kaynaklar[0] === "Öğrenci" ? "veli ya da öğretmenle görüşerek" : "öğrenciyle görüşerek"} ya da bir ölçekle doğrulayın.</div>}
             <NkOlcekDugmeleri t={t} ad={ad} sinif={sinif} />
           </div>); })}
-      {K.liste.length > 5 && <button onClick={() => setHepsi(h => !h)} style={{ width: "100%", padding: 6, borderRadius: 8, border: "1px dashed #CBD5E1", background: "#fff", color: "#475569", fontSize: 11, fontWeight: 600, cursor: "pointer" }}>{hepsi ? "Daha az göster" : `Tüm temalar (${K.liste.length})`}</button>}
+      {gizli.length > 0 && <div data-testid="nk-gizli" style={{ fontSize: 11, color: "#6E8579", margin: "2px 0 6px" }}>Gizlenen (yanlış eşleşme): {gizli.join(", ")} <button onClick={() => gizleYaz([])} style={{ border: "none", background: "none", color: "#2563EB", fontSize: 11, fontWeight: 700, cursor: "pointer", padding: 0 }}>geri al</button></div>}
+      <div style={{ fontSize: 10.5, color: "#6E8579", margin: "2px 0 6px", lineHeight: 1.45 }}><b>Kanıt gücü:</b> Güçlü = en az 3 görüşmede ve en az 2 farklı kaynaktan · Orta = 2 görüşmede ya da 2 kaynaktan · Zayıf = tek görüşme, tek kaynak. Kritik temalar (öz zarar, istismar, madde) kanıt beklenmeden ele alınır ve gizlenemez.</div>
+      {gorunen.length > 5 && <button onClick={() => setHepsi(h => !h)} style={{ width: "100%", padding: 6, borderRadius: 8, border: "1px dashed #CBD5E1", background: "#fff", color: "#475569", fontSize: 11, fontWeight: 600, cursor: "pointer" }}>{hepsi ? "Daha az göster" : `Tüm temalar (${gorunen.length})`}</button>}
       {C.length > 0 && <div data-testid="nk-celiski" style={{ marginTop: 8, background: "#F5F3FF", border: "1.5px solid #8B7BD8", borderRadius: 12, padding: "8px 10px" }}>
         <div style={{ fontSize: 12.5, fontWeight: 800, color: "#4C3BA0" }}>🔀 Notlar ile ölçüm birbirini tutmuyor</div>
         {C.map((x, i) => <div key={i} style={{ fontSize: 12.5, lineHeight: 1.5, marginTop: 4, color: "#3B3270" }}><b>{x.t}.</b> {x.m}</div>)}
@@ -15032,7 +15048,9 @@ const KS_SOZLUK = [
   ["Sağlık", 2, "kronik\\w*|diyabet\\w*|seker hasta\\w*|epilepsi\\w*|astim\\w*|ameliyat\\w*|hastane\\w*|tedavi gor\\w*|kalp\\w*|kanser\\w*|losemi\\w*|alerji\\w*|ilac kullan\\w*|psikiyatri\\w*|tani al\\w*|rahatsizlig\\w*|hastalig\\w*|bayil\\w*|nobet geci\\w*", { ogr: true }],
 
   // Ekonomik
-  ["Ekonomik Güçlük", 2, "maddi (sikinti|durum|imkan|zorluk|gucluk)\\w*|ekonomik (sikinti|zorluk|gucluk)\\w*|geçim\\w*|gecim (sikinti|derd)\\w*|issiz\\w*|kira\\w* (odeyem|borc)\\w*|borc\\w*|harcligi yok|harclik\\w*|kirtasiye\\w*( malzeme\\w*)? (alam|yok|eksik)\\w*|yemek parasi (yok|olmad)\\w*|beslenme(si)? (yok|getirm|getirem)\\w*|calismak zorunda\\w*|ise gidiyor|pazarda calis\\w*|is yerinde calis\\w*|okuldan sonra calis\\w*|okul cikisi calis\\w*|(dukkan|tamirhane|sanayi|fabrika|atolye|kafe|market)\\w* calis\\w*|para kazanmak zorunda\\w*|eve bakiyor|tek basina \\d+ cocug\\w*|burs\\w*|yardim al\\w*|sosyal yardim\\w*|ayakkabisi yirtik|montu yok|odeyem\\w*|karsilayam\\w*", { icNeg: true }],
+  // 19.12.2026: "karşılayamıyor", "ödeyemedi", "borç", "burs", "harçlık", "maddi durum", "yardım al" tek başına ekonomik değildir
+  // ("akademik beklentileri karşılayamıyor", "bursluluk sınavı", "ödevini ödeyemedi" gibi yanlış eşleşmeler) — ekonomik bağlam aranır
+  ["Ekonomik Güçlük", 2, "maddi (sikinti|imkansiz|zorluk|gucluk|yetersiz)\\w*|maddi (durum|imkan)\\w* (kotu|iyi degil|zayif|yetersiz|kisitli|dusuk)\\w*|ekonomik (sikinti|zorluk|gucluk|yetersiz|problem|sorun)\\w*|ekonomik (durum|kosul)\\w* (kotu|iyi degil|zayif|yetersiz|kisitli)\\w*|gecim (sikinti|derd|zorlu)\\w*|gecinemiy\\w*|gecinmekte zorlan\\w*|issiz\\w*|isini kaybet\\w*|kira\\w* (odeyem|borc|veremiy)\\w*|(fatura|kira|aidat|taksit)\\w* (odeyem|odenemi|yetistiremiy)\\w*|borc\\w* (var|icinde|yuzunden|batt|odeyem)\\w*|borclu\\w*|harclig\\w* (yok|veremiy|verilemiy|yetmiy)\\w*|harclik (yok|alamiy|verilmiy)\\w*|kirtasiye\\w*( malzeme\\w*)? (alam|yok|eksik)\\w*|yemek parasi (yok|olmad)\\w*|beslenme(si)? (yok|getirm|getirem)\\w*|calismak zorunda\\w*|ise gidiyor|pazarda calis\\w*|is yerinde calis\\w*|okuldan sonra calis\\w*|okul cikisi calis\\w*|(dukkan|tamirhane|sanayi|fabrika|atolye|kafe|market)\\w* calis\\w*|para kazanmak zorunda\\w*|eve bakiyor|tek basina \\d+ cocug\\w*|burs (al|ihtiyac|destek|basvur|verilm|baglan)\\w*|bursa ihtiyac\\w*|(sosyal|maddi|gida|erzak|ayni) yardim\\w*|yardim kolisi|ayakkabisi yirtik|montu yok|(ihtiyac|masraf|gider|gecim|kira|fatura|ders kitab|kitap parasi|servis parasi|okul masraf)\\w* karsilayam\\w*|parasi\\w* (karsilayam|odeyem|veremiy|bulamiy)\\w*|alim gucu yok", { icNeg: true }],
 
   // Göç
   ["Göç-Uyum Süreci", 2, "goc\\w*|suriye\\w*|afgan\\w*|irak\\w*|iran\\w*|yabanci uyruk\\w*|turkce(yi)? bilm\\w*|turkcesi (zayif|yetersiz|az)\\w*|turkceyi az\\w*|dil engel\\w*|dil sorun\\w*|gecici koruma\\w*|multeci\\w*|siginmaci\\w*|yeni tasin\\w*|baska sehirden\\w*|uyum sorun\\w*|uyum sagla(ya|ma)\\w*|hicbir sey anlam\\w*|anlamadigini soyl\\w*", { icNeg: true }],
@@ -15145,6 +15163,7 @@ function ksTara(metin, gorusmeEtiket) {
         // günceldir — yalnızca açıkça "atlattı/düzeldi" deniyorsa geçmiş sayılır
         gecmis: KS_OLAY_TURLERI.includes(e.tur) ? cozuldu : (gecmis || cozuldu), cozuldu, artirici, azaltici, sure: !!sure,
         ifade: c.o.length > 110 ? c.o.slice(0, 108) + "…" : c.o, etiket: gorusmeEtiket,
+        eslesen: c.o.slice(Math.max(0, ilk.bas - 1), Math.max(0, ilk.son - 1)), tamCumle: c.o,
       });
     }
   }

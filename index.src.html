@@ -45122,13 +45122,15 @@ function lgsZorlukOzet(z, sayi) { return [4, 3, 2, 1].filter(i => z[i]).map(i =>
 function LgsZorlukSayi({ z, uzun }) { const ad = uzun ? ["", "kolay", "orta", "zor", "çok zor"] : ["", "K", "O", "Z", "ÇZ"]; return <span data-zorluk-sayi style={{ marginLeft: 4, fontWeight: 600 }}>{[1, 2, 3, 4].map((i, j) => <span key={i} title={LGS_ZORLUK_AD[i]} style={{ color: LGS_ZORLUK_RENK[i] }}>{j ? " · " : ""}{z[i] || 0} {ad[i]}</span>)}</span>; }
 function LgsZorlukCubuk({ z, sayi }) { return <span style={{ display: "inline-flex", width: 90, height: 7, borderRadius: 8, overflow: "hidden", verticalAlign: "middle", marginLeft: 4, background: "#E2E8F0" }}>{[1, 2, 3, 4].map(i => <span key={i} title={LGS_ZORLUK_AD[i]} style={{ width: `${100 * (z[i] || 0) / (sayi || 1)}%`, background: LGS_ZORLUK_RENK[i] }} />)}</span>; }
 // Öğrencinin geçmiş LGS denemesi: işaretler { "Türkçe": { 3: "y", 7: "b" } } (y: yanlış, b: boş; işaretsiz = doğru)
-function lgsDenemeAnaliz(kitapcik, isaret) {
-  const qs = lgsSorular().filter(q => q.kitapcik === kitapcik), B = {}, K = {}, D = {}, tip = { olumsuz: [0, 0], diger: [0, 0], gorsel: [0, 0] }, Z = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]];
-  qs.forEach(q => { const i = ((isaret || {})[q.ders] || {})[q.no], dogru = !i;
+function lgsDenemeAnaliz(kitapcik, isaret) { return lgsDenemeAnalizCoklu([{ kitapcik, isaret }]); }
+// Aynı denemenin sözel ve sayısal oturumları birlikte (birleşik özet); kayıtlar ayrı kalır
+function lgsDenemeAnalizCoklu(kayitlar) {
+  const B = {}, K = {}, D = {}, tip = { olumsuz: [0, 0], diger: [0, 0], gorsel: [0, 0] }, Z = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]];
+  (kayitlar || []).forEach(({ kitapcik, isaret }) => lgsSorular().filter(q => q.kitapcik === kitapcik).forEach(q => { const i = ((isaret || {})[q.ders] || {})[q.no], dogru = !i;
     const d = D[q.ders] = D[q.ders] || { d: 0, y: 0, b: 0 }; if (dogru) d.d++; else if (i === "y") d.y++; else d.b++;
     q.bec.forEach(b => { const x = B[b] = B[b] || [0, 0]; x[1]++; if (!dogru) x[0]++; });
     if (q.konu) { const kk = q.ders + "|" + q.konu, x = K[kk] = K[kk] || { ders: q.ders, konu: q.konu, hata: 0, y: 0, b: 0, sayi: 0, no: [] }; x.sayi++; if (!dogru) { x.hata++; x.no.push(q.no); if (i === "y") x.y++; else x.b++; } }
-    const t = q.olumsuz ? tip.olumsuz : tip.diger; t[1]++; if (!dogru) t[0]++; if (q.gorsel) { tip.gorsel[1]++; if (!dogru) tip.gorsel[0]++; } Z[q.zorluk][1]++; if (!dogru) Z[q.zorluk][0]++; });
+    const t = q.olumsuz ? tip.olumsuz : tip.diger; t[1]++; if (!dogru) t[0]++; if (q.gorsel) { tip.gorsel[1]++; if (!dogru) tip.gorsel[0]++; } Z[q.zorluk][1]++; if (!dogru) Z[q.zorluk][0]++; }));
   const zayif = Object.entries(B).filter(([b, x]) => x[1] >= 3 && x[0] > 0).map(([b, x]) => ({ id: b, hata: x[0], sayi: x[1], oran: Math.round(100 * x[0] / x[1]) })).sort((a, b) => b.oran - a.oran || b.hata - a.hata);
   const net = Object.fromEntries(Object.entries(D).map(([d, x]) => [d, Math.round((x.d - x.y / 3) * 100) / 100]));
   return { ders: D, net, zayif, konular: Object.values(K).filter(x => x.hata).sort((a, b) => b.hata - a.hata), tip, zorluk: Z };
@@ -45321,6 +45323,22 @@ function LgsGecmisPaneli({ seciliAd, seciliSinif, seciliNumara, ogrAnahtar, onSa
   async function sil(i) { const v = await lgsDenemeOku(), l = (v[ogrAnahtar] || []).filter((x, j) => j !== i); await lgsDenemeKaydet({ ...v, [ogrAnahtar]: l }); setKayitlar({ ...PDR_LGS_DENEME }); setGoster(null); }
   const yuz = (x) => x[1] ? Math.round(100 * x[0] / x[1]) : 0, btn = { padding: "6px 9px", borderRadius: 8, border: "1px solid #FDBA74", background: "#fff", color: "#9A3412", fontSize: 12.5, fontWeight: 800, cursor: "pointer" };
   const sonuc = goster != null && ogrKayit[goster] ? ogrKayit[goster] : null, A = sonuc ? lgsDenemeAnaliz(sonuc.kitapcik, sonuc.isaret) : null;
+  // Liste deneme deneme gruplanır: aynı MEBİ/LGS denemesinin sözel ve sayısal oturumu tek kartta (kayıtlar ayrı kalır)
+  const [grupAcik, setGrupAcik] = useState(null);
+  const gruplar = useMemo(() => { const G = {}; ogrKayit.forEach((k, i) => { if (!k || !k.kitapcik) return; const a = lgsOturumAnahtar(k.kitapcik) + "|" + (k.kitapcik[0] === "y" ? i : ""); (G[a] = G[a] || []).push([k, i]); });
+    return Object.entries(G).map(([a, l]) => ({ a, l: l.sort((x, y) => (x[0].kitapcik.endsWith("soz") ? -1 : 1) - (y[0].kitapcik.endsWith("soz") ? -1 : 1)) }))
+      .sort((x, y) => lgsCozdurSiraAnahtar(y.l[0][0]).localeCompare(lgsCozdurSiraAnahtar(x.l[0][0]))); }, [ogrKayit]);
+  const grupAd = (g) => lgsKitapcikAd(g.l[0][0].kitapcik).replace(/\s*(Sayısal|Sözel)?\s*Bölüm \(A kitapçığı\)/, "").replace(/\s+(Sayısal|Sözel)$/, "");
+  const bolumAd = (k) => /say$/.test(k.kitapcik) ? "Sayısal" : /soz$/.test(k.kitapcik) ? "Sözel" : "Sonuçları aç";
+  const GA = grupAcik ? gruplar.find(g => g.a === grupAcik) : null, GAnaliz = GA && GA.l.length ? lgsDenemeAnalizCoklu(GA.l.map(([k]) => k)) : null;
+  const analizGovde = (A, coklu) => (<>
+    <div><b>Netler:</b> {LGS_KITAPCIK_DERS_SIRA.filter(d => A.net[d] != null).concat(Object.keys(A.net).filter(d => !LGS_KITAPCIK_DERS_SIRA.includes(d))).map(d => `${d} ${String(A.net[d]).replace(".", ",")}`).join(" · ")}{coklu ? <> · <b>Toplam {String(Math.round(Object.values(A.net).reduce((t, v) => t + v, 0) * 100) / 100).replace(".", ",")} net</b></> : null}</div>
+    <div style={{ marginTop: 4 }}><b>En çok zorlandığı beceriler:</b></div>
+    {A.zayif.length ? A.zayif.slice(0, 4).map(z => <div key={z.id} data-zayif-beceri={z.id} style={{ marginLeft: 6 }}>• {LGS_BECERI[z.id] ? LGS_BECERI[z.id][1] : z.id}: <b style={{ color: z.oran >= 50 ? "#C0392B" : "#B45309" }}>%{z.oran} hata</b> ({z.hata}/{z.sayi} soru){LGS_BECERI[z.id] ? <span style={{ color: MUTED }}> — {LGS_BECERI[z.id][4][0]}</span> : null}</div>) : <div style={{ marginLeft: 6, color: "#1A8C5B" }}>Belirgin beceri zayıflığı yok.</div>}
+    <div style={{ marginTop: 4 }}><b>Soru tipine göre hata:</b> olumsuz kök %{yuz(A.tip.olumsuz)} · diğer %{yuz(A.tip.diger)} · görsel/tablolu %{yuz(A.tip.gorsel)}{yuz(A.tip.olumsuz) - yuz(A.tip.diger) >= 15 ? <span style={{ color: "#C0392B" }}> → "değildir, ulaşılamaz" gibi kökleri kaçırıyor olabilir; soru kökünü daire içine alma alışkanlığı önerin.</span> : null}</div>
+    <div style={{ marginTop: 4 }}><b>Zorluğa göre hata:</b> {[1, 2, 3, 4].filter(i => A.zorluk[i][1]).map(i => `${LGS_ZORLUK_AD[i]} %${yuz(A.zorluk[i])} (${A.zorluk[i][0]}/${A.zorluk[i][1]})`).join(" · ")}{A.zorluk[1][1] && yuz(A.zorluk[1]) >= 30 ? <span style={{ color: "#C0392B" }}> → kolay sorularda da hata var: konu temeli ya da dikkat/süre sorunu olabilir; önce 🧱 ön koşul kontrolüne bakın.</span> : null}</div>
+    {A.konular.length > 0 && <div style={{ marginTop: 4 }}><b>Hatalı konular:</b> {A.konular.slice(0, 8).map(k => `${k.konu} (${k.hata}/${k.sayi})`).join(", ")}</div>}
+  </>);
   return (
     <div data-testid="lgs-gecmis" style={{ background: "#FFF7ED", border: "1px solid #FDBA74", borderRadius: 12, padding: "10px 12px", marginBottom: 14 }}>
       <div onClick={() => setAcik(v => !v)} style={{ fontSize: 12.5, fontWeight: 800, color: "#9A3412", cursor: "pointer" }}>📝 Geçmiş LGS Soruları (2022–2026) {acik ? "▲" : "▼"}</div>
@@ -45375,16 +45393,25 @@ function LgsGecmisPaneli({ seciliAd, seciliSinif, seciliNumara, ogrAnahtar, onSa
               ootBelgeAc(lgsOgrenciGelisimHtml(t.sonuc, seciliAd, oz, tempo), "Deneme Gelişim Kartı"); } catch (e) {} }} style={{ ...btn, padding: "3px 8px", fontSize: 11, marginTop: 3, marginRight: 4 }}>🖨 Öğrenciye ver</button>
             <button data-testid="lgs-takip" onClick={async () => { if (takip) { setTakip(null); return; } try { const t = await pdrAkademikTakip({}, { __anahtar: ogrAnahtar, name: seciliAd }); setTakip(t.metin); } catch (e) { setTakip("Takip özeti çıkarılamadı."); } }} style={{ ...btn, padding: "3px 8px", fontSize: 11, marginTop: 3, background: takip ? "#E0F2FE" : "#fff" }}>📈 Beceri ve konu takibi {takip ? "▲" : "▼"}</button>
             {takip && <div data-testid="lgs-takip-metin" style={{ marginTop: 4, background: "#F0F9FF", border: "1px solid #BAE6FD", borderRadius: 8, padding: "6px 9px", fontSize: 11, lineHeight: 1.5, whiteSpace: "pre-wrap" }}>{takip}<div style={{ color: MUTED, marginTop: 3 }}>Asistana "{seciliAd} hangi konu ve becerilerde eksik?" diye sorduğunuzda aynı takip (Konu Haritası bilgisiyle birlikte) kullanılır.</div></div>}
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 3 }}>{ogrKayit.map((k, i) => [k, i]).sort((x, y) => lgsCozdurSiraAnahtar(y[0]).localeCompare(lgsCozdurSiraAnahtar(x[0])) || (x[0].kitapcik.endsWith("say") ? -1 : 1)).map(([k, i]) => <button key={i} data-lgs-deneme-kayit={i} onClick={() => setGoster(g => g === i ? null : i)} style={{ ...btn, padding: "3px 8px", fontSize: 11, background: goster === i ? "#FFEDD5" : "#fff" }}>{lgsKitapcikAd(k.kitapcik).replace(" Bölüm (A kitapçığı)", "")} · {k.tarih}</button>)}</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 5 }}>{gruplar.map(g => { const iki = g.l[0][0].kitapcik[0] !== "y", acikG = grupAcik === g.a, eksik = iki && g.l.length < 2 ? (g.l[0][0].kitapcik.endsWith("say") ? "Sözel" : "Sayısal") : null, tarihler = [...new Set(g.l.map(([k]) => k.tarih))];
+              return <div key={g.a} data-lgs-deneme-grup={g.a} style={{ border: `1.5px solid ${acikG || g.l.some(([, i]) => goster === i) ? "#EA580C" : "#FDBA74"}`, borderRadius: 10, background: "#fff", padding: "6px 8px" }}>
+                <div onClick={() => { if (!iki) return; setGrupAcik(x => x === g.a ? null : g.a); setGoster(null); }} style={{ cursor: iki ? "pointer" : "default", display: "flex", alignItems: "center", gap: 6 }}>
+                  <span style={{ flex: 1, fontSize: 12, fontWeight: 800, color: "#9A3412", lineHeight: 1.3 }}>{iki ? grupAd(g) : lgsKitapcikAd(g.l[0][0].kitapcik).replace(" Bölüm (A kitapçığı)", "")} <span style={{ fontWeight: 400, color: MUTED, fontSize: 11 }}>· {tarihler.join(", ")}</span></span>
+                  {iki && <span data-testid="lgs-grup-ozet-ac" style={{ fontSize: 11, fontWeight: 700, color: acikG ? "#fff" : "#9A3412", background: acikG ? "#EA580C" : "#FFF7ED", borderRadius: 8, padding: "2px 7px", whiteSpace: "nowrap" }}>{acikG ? "▲ Özet" : "📊 Özet"}</span>}
+                </div>
+                <div style={{ display: "flex", gap: 5, marginTop: 5, flexWrap: "wrap" }}>
+                  {g.l.map(([k, i]) => <button key={i} data-lgs-deneme-kayit={i} onClick={() => { setGoster(x => x === i ? null : i); setGrupAcik(null); }} style={{ ...btn, flex: "1 1 40%", padding: "4px 8px", fontSize: 11.5, background: goster === i ? "#FFEDD5" : "#fff" }}>{bolumAd(k)}{tarihler.length > 1 ? ` · ${k.tarih}` : ""}</button>)}
+                  {eksik && <span style={{ flex: "1 1 40%", fontSize: 11, color: MUTED, border: "1px dashed #FDBA74", borderRadius: 8, padding: "4px 8px", textAlign: "center" }}>{eksik} girilmedi</span>}
+                </div>
+                {acikG && GAnaliz && <div data-testid="lgs-grup-ozet" style={{ marginTop: 6, borderTop: "1px dashed #FDBA74", paddingTop: 6, fontSize: 12.5, lineHeight: 1.45 }}>
+                  <div style={{ fontSize: 11, color: MUTED, marginBottom: 3 }}>{g.l.length > 1 ? "Sözel ve sayısal oturum birlikte (kayıtlar ayrı tutulur; tempo ve otopsi için bölüm düğmesine dokunun)." : "Bu denemenin tek oturumu girildi."}</div>
+                  {analizGovde(GAnaliz, g.l.length > 1)}
+                </div>}
+              </div>; })}</div>
           </div>)}
         {A && (
           <div data-testid="lgs-deneme-sonuc" style={{ marginTop: 6, background: "#fff", border: "1px solid #FDBA74", borderRadius: 12, padding: "8px 10px", fontSize: 12.5, lineHeight: 1.45 }}>
-            <div><b>Netler:</b> {Object.entries(A.net).map(([d, n]) => `${d} ${String(n).replace(".", ",")}`).join(" · ")}</div>
-            <div style={{ marginTop: 4 }}><b>En çok zorlandığı beceriler:</b></div>
-            {A.zayif.length ? A.zayif.slice(0, 4).map(z => <div key={z.id} data-zayif-beceri={z.id} style={{ marginLeft: 6 }}>• {LGS_BECERI[z.id] ? LGS_BECERI[z.id][1] : z.id}: <b style={{ color: z.oran >= 50 ? "#C0392B" : "#B45309" }}>%{z.oran} hata</b> ({z.hata}/{z.sayi} soru){LGS_BECERI[z.id] ? <span style={{ color: MUTED }}> — {LGS_BECERI[z.id][4][0]}</span> : null}</div>) : <div style={{ marginLeft: 6, color: "#1A8C5B" }}>Belirgin beceri zayıflığı yok.</div>}
-            <div style={{ marginTop: 4 }}><b>Soru tipine göre hata:</b> olumsuz kök %{yuz(A.tip.olumsuz)} · diğer %{yuz(A.tip.diger)} · görsel/tablolu %{yuz(A.tip.gorsel)}{yuz(A.tip.olumsuz) - yuz(A.tip.diger) >= 15 ? <span style={{ color: "#C0392B" }}> → "değildir, ulaşılamaz" gibi kökleri kaçırıyor olabilir; soru kökünü daire içine alma alışkanlığı önerin.</span> : null}</div>
-            <div style={{ marginTop: 4 }}><b>Zorluğa göre hata:</b> {[1, 2, 3, 4].filter(i => A.zorluk[i][1]).map(i => `${LGS_ZORLUK_AD[i]} %${yuz(A.zorluk[i])} (${A.zorluk[i][0]}/${A.zorluk[i][1]})`).join(" · ")}{A.zorluk[1][1] && yuz(A.zorluk[1]) >= 30 ? <span style={{ color: "#C0392B" }}> → kolay sorularda da hata var: konu temeli ya da dikkat/süre sorunu olabilir; önce 🧱 ön koşul kontrolüne bakın.</span> : null}</div>
-            {A.konular.length > 0 && <div style={{ marginTop: 4 }}><b>Hatalı konular:</b> {A.konular.slice(0, 8).map(k => `${k.konu} (${k.hata}/${k.sayi})`).join(", ")}</div>}
+            {analizGovde(A)}
             <button data-testid="lgs-otopsi-ac" onClick={() => window.dispatchEvent(new CustomEvent("pdr-otopsi-ac", { detail: { anahtar: ogrAnahtar, ad: seciliAd, sinif: seciliSinif || "", numara: seciliNumara || "", kitapcik: sonuc.kitapcik, tarih: sonuc.tarih } }))} style={{ display: "block", width: "100%", marginTop: 6, padding: "7px", borderRadius: 8, border: "none", background: "#6D5BD0", color: "#fff", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>🔬 Bu bölümün yanlış/boşlarını öğrenciyle konuş (soru otopsisi)</button>
             <LgsTempoHaritasi kayit={sonuc} onGuncelle={(ek) => kayitGuncelle(goster, ek)} ogrAnahtar={ogrAnahtar} />
             <button data-testid="lgs-otopsi-form" onClick={() => ootBelgeAc(szOtopsiFormHtml(sonuc, seciliAd), "Soru Otopsisi Formu")} style={{ display: "block", width: "100%", marginTop: 6, padding: "7px", borderRadius: 8, border: "1.5px solid #6D5BD0", background: "#fff", color: "#5B21B6", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>🖨 Öğrenciye otopsi formu ver (kitapçığa dönüp doldursun)</button>

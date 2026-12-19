@@ -54002,6 +54002,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                 </div>
               )}
               <PdrBuYilDenemeKarti liste={denemeGirilen} dersler={dersler} sinif={seciliOgrenciSinif} />
+              <PdrAlanKesifPaneli ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} liste={denemeGirilen} dersler={dersler} okulD={okulDenemeD} testKayitlari={testKayitlari} />
               {denemeGirilen.length === 0 ? (
                 <div style={{ textAlign:"center", color:MUTED, marginTop:30, fontSize: 12.5 }}>Deneme verisi yok. 📊 Deneme sekmesinden girin.</div>
               ) : (
@@ -54555,6 +54556,117 @@ function pdrToplamNetHesapla(nets, dersler) {
 // "8-A" → "7. Sınıf Deneme Geçmişi" (geçmiş dönem = bir önceki sınıf); sınıf okunamazsa "Geçmiş Dönem Deneme Geçmişi"
 function pdrGecmisDenemeBaslik(sinif) { const n = parseInt(String(sinif || ""), 10); return n >= 2 && n <= 12 ? `${n - 1}. Sınıf Deneme Geçmişi` : "Geçmiş Dönem Deneme Geçmişi"; }
 // Bu yılın denemeleri özet kartı (geçmiş dönem kartıyla aynı görünüm): ortalama net, risk ve deneme deneme netler
+// ===== ALAN VE MESLEK KEŞİF KARTI =====
+// Deneme netleri (okul içindeki göreli yeri), Çözdür'deki soru soru beceri başarısı ve Fen alt alanları (fizik/kimya/biyoloji)
+// birleştirilerek öğrencinin güçlü olduğu alan(lar) bulunur; varsa Mesleki Eğilim (ilgi) testiyle karşılaştırılır.
+// Bir keşif aracıdır, karar aracı değildir: 8. sınıf deneme başarısı yeteneğin tamamını göstermez. Hesap cihazda yapılır.
+const LGS_FEN_ALT = { "Basınç": "fizik", "Basit Makineler": "fizik", "Elektrik Yükleri ve Elektrik Enerjisi": "fizik", "Madde ve Endüstri": "kimya", "DNA ve Genetik Kod": "biyoloji", "Enerji Dönüşümleri ve Çevre Bilimi": "biyoloji", "Mevsimler ve İklim": "yer" };
+const LGS_ALAN_TANIM = [
+  { key: "muh", ad: "Sayısal — Mühendislik, Bilişim, Fizik-Matematik", kisa: "Sayısal (mühendislik)", renk: "#2563EB", ilgi: ["İ", "B"],
+    ders: { mat: .45, fen: .1 }, fenAlt: { fizik: .15 }, bec: ["prob", "uzam", "muh", "temsil"], becAg: .3,
+    meslek: ["Bilgisayar / Yazılım Mühendisliği", "Elektrik-Elektronik Mühendisliği", "Makine Mühendisliği", "İnşaat Mühendisliği", "Endüstri Mühendisliği", "Mimarlık", "Matematik", "Fizik", "Veri bilimi"],
+    neden: "Çok adımlı problem çözme, uzamsal (şekil) düşünme, modelleme ve akıl yürütme bu meslekleri en çok taşıyan becerilerdir." },
+  { key: "sag", ad: "Sayısal — Sağlık ve Yaşam Bilimleri (Biyoloji, Kimya)", kisa: "Sayısal (sağlık)", renk: "#059669", ilgi: ["H", "A"],
+    ders: { fen: .2, mat: .2 }, fenAlt: { biyoloji: .15, kimya: .1 }, bec: ["bsb", "kavram", "gorsel", "neden"], becAg: .35,
+    meslek: ["Tıp", "Diş Hekimliği", "Eczacılık", "Hemşirelik", "Fizyoterapi", "Veteriner Hekimlik", "Beslenme ve Diyetetik", "Moleküler Biyoloji ve Genetik", "Kimya"],
+    neden: "Bilimsel süreç (deney, gözlem), kavramlar arası ilişki, tablo-grafik okuma ve neden-sonuç kurma bu alanın temelidir." },
+  { key: "ea", ad: "Eşit Ağırlık — Hukuk, Psikoloji, Ekonomi, Yönetim", kisa: "Eşit ağırlık", renk: "#B45309", ilgi: ["C", "I", "F"],
+    ders: { mat: .3, turkce: .3, sosyal: .1 }, bec: ["muh", "cik", "kanit", "neden"], becAg: .3,
+    meslek: ["Hukuk", "Psikoloji", "Rehberlik ve Psikolojik Danışmanlık", "İşletme", "İktisat", "Uluslararası İlişkiler", "Siyaset Bilimi ve Kamu Yönetimi", "Sınıf Öğretmenliği"],
+    neden: "Hem sayısal hem sözel akıl yürütme ister: çıkarım yapma, kanıt ile görüşü ayırma ve neden-sonuç ilişkisi kurma." },
+  { key: "soz", ad: "Sözel — Tarih, Edebiyat, İletişim, Eğitim", kisa: "Sözel", renk: "#7C3AED", ilgi: ["E", "F"],
+    ders: { turkce: .35, sosyal: .2, din: .1 }, bec: ["ok", "cik", "neden", "kron", "soz"], becAg: .35,
+    meslek: ["Türk Dili ve Edebiyatı", "Tarih", "Gazetecilik", "Halkla İlişkiler ve Tanıtım", "Felsefe", "Coğrafya", "Türkçe Öğretmenliği", "Sosyal Bilgiler Öğretmenliği", "İlahiyat"],
+    neden: "Okuduğunu anlama, çıkarım-yorum, kelime bilgisi, kronolojik düşünme ve neden-sonuç bu alanın temel becerileridir." },
+  { key: "dil", ad: "Yabancı Dil — Dil, Çeviri, Turizm", kisa: "Yabancı dil", renk: "#DB2777", ilgi: ["G"],
+    ders: { ingilizce: .5, turkce: .15 }, bec: ["soz", "ok", "dil"], becAg: .35,
+    meslek: ["Mütercim-Tercümanlık", "İngiliz Dili ve Edebiyatı", "İngilizce Öğretmenliği", "Dilbilim", "Turist Rehberliği"],
+    neden: "Kelime bilgisi, dil bilgisi kuralını uygulama ve okuduğunu anlama bu alanın temelidir." },
+];
+function lgsAlanKesif({ ogrId, liste, dersler, okulD, kayitlar, ilgi }) {
+  const L = (liste || []).filter(d => d && d.nets), dk = (dersler || []).map(d => d.key);
+  if (!L.length) return null;
+  const ort = (a) => a.length ? a.reduce((t, v) => t + v, 0) / a.length : null;
+  const ogrOrt = {}; dk.forEach(k => { const v = L.map(d => parseFloat(d.nets[k])).filter(v => !isNaN(v)); ogrOrt[k] = ort(v); });
+  // Okul içindeki göreli yer (aynı denemelerin ortalaması): en az 15 öğrenci varsa yüzdelik, yoksa netin yüzdesi
+  const nolar = L.map(d => d.no), okul = {};
+  if (okulD) nolar.forEach(no => (okulD[no] || []).forEach(x => { if (x.id === ogrId || !x.nets) return; const o = okul[x.id] = okul[x.id] || {}; dk.forEach(k => { const v = parseFloat(x.nets[k]); if (!isNaN(v)) (o[k] = o[k] || []).push(v); }); }));
+  const okulL = Object.values(okul), dersPuan = {}, dersKaynak = {};
+  dk.forEach(k => { const o = ogrOrt[k]; if (o == null) return; const mk = ((dersler || []).find(d => d.key === k) || {}).maks || 20;
+    const v = okulL.map(x => ort(x[k] || [])).filter(v => v != null);
+    if (v.length >= 15) { const alt = v.filter(x => x < o).length, es = v.filter(x => x === o).length; dersPuan[k] = Math.round(100 * (alt + es / 2) / v.length); dersKaynak[k] = "okul"; }
+    else { dersPuan[k] = Math.max(0, Math.min(100, Math.round(100 * o / mk))); dersKaynak[k] = "net"; } });
+  // Çözdür: beceri ve Fen alt alanı başarısı
+  const bec = {}, fen = {};
+  (kayitlar || []).filter(k => k && k.kitapcik && k.isaret).forEach(k => lgsSorular().filter(q => q.kitapcik === k.kitapcik).forEach(q => { const dogru = !(((k.isaret || {})[q.ders] || {})[q.no]);
+    q.bec.forEach(b => { const x = bec[b] = bec[b] || [0, 0]; x[1]++; if (dogru) x[0]++; });
+    const a = q.ders === "Fen Bilimleri" ? LGS_FEN_ALT[q.konu] : null; if (a) { const x = fen[a] = fen[a] || [0, 0]; x[1]++; if (dogru) x[0]++; } }));
+  const becPuan = Object.fromEntries(Object.entries(bec).filter(([, x]) => x[1] >= 4).map(([b, x]) => [b, Math.round(100 * x[0] / x[1])]));
+  const fenPuan = Object.fromEntries(Object.entries(fen).filter(([, x]) => x[1] >= 3).map(([b, x]) => [b, Math.round(100 * x[0] / x[1])]));
+  const ilgiPuan = {}; ((ilgi && ilgi.sirali) || []).forEach(x => { ilgiPuan[x.harf] = x.puan; });
+  const alanlar = LGS_ALAN_TANIM.map(a => {
+    let t = 0, w = 0; const bil = [];
+    Object.entries(a.ders).forEach(([k, g]) => { if (dersPuan[k] != null) { t += g * dersPuan[k]; w += g; bil.push(k); } });
+    Object.entries(a.fenAlt || {}).forEach(([k, g]) => { if (fenPuan[k] != null) { t += g * fenPuan[k]; w += g; bil.push("fen:" + k); } else if (dersPuan.fen != null) { t += g * dersPuan.fen; w += g; } });
+    const bp = a.bec.filter(b => becPuan[b] != null).map(b => becPuan[b]); if (bp.length) { t += a.becAg * ort(bp); w += a.becAg; bil.push("beceri"); }
+    const skor = w ? Math.round(t / w) : null;
+    const ig = a.ilgi.map(h => ilgiPuan[h]).filter(v => v != null), ilgiSkor = ig.length ? Math.max(...ig) : null;
+    return { ...a, skor, bil, ilgiSkor, guclu: a.bec.filter(b => becPuan[b] != null && becPuan[b] >= 60) };
+  }).filter(a => a.skor != null).sort((x, y) => y.skor - x.skor);
+  const guven = L.length >= 3 && Object.keys(becPuan).length >= 5 ? "yüksek" : L.length >= 2 || Object.keys(becPuan).length >= 5 ? "orta" : "düşük";
+  return { alanlar, dersPuan, dersKaynak, becPuan, fenPuan, ilgiVar: !!(ilgi && ilgi.sirali), denemeSay: L.length, cozdurVar: Object.keys(becPuan).length > 0, guven };
+}
+function lgsAlanKesifHtml(K, ad, dersler) {
+  const E = (t) => String(t == null ? "" : t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const dAd = k => ((dersler || []).find(d => d.key === k) || {}).label || k, bAd = b => LGS_BECERI[b] ? LGS_BECERI[b][1] : b;
+  const ilk = K.alanlar.slice(0, 2), ilkAd = String(ad || "").trim().split(/\s+/)[0] || "";
+  const cubuk = (v, r) => `<div style="background:#EEF2F7;border-radius:6px;height:10px;width:100%"><div style="width:${Math.max(3, v)}%;height:10px;border-radius:6px;background:${r}"></div></div>`;
+  const ilgiYorum = a => a.ilgiSkor == null ? "" : a.ilgiSkor >= 101 ? "İlgin de bu alanda yüksek: başarın ve ilgin uyumlu 👍" : a.ilgiSkor >= 81 ? "Bu alana ilgin orta düzeyde." : "Bu alanda başarılısın ama ilgi testinde bu alana ilgin düşük çıktı: bu alanı tanımak için bir meslek sahibini dinlemek iyi olabilir.";
+  const becSira = Object.entries(K.becPuan).sort((a, b) => b[1] - a[1]), dersSira = Object.entries(K.dersPuan).sort((a, b) => b[1] - a[1]);
+  return `<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Alan ve Meslek Keşif Kartı</title><style>
+  @page{size:A4 portrait;margin:12mm}body{font-family:Inter,Segoe UI,Arial,sans-serif;color:#1E293B;font-size:12.5px;line-height:1.45;max-width:760px;margin:0 auto;padding:12px}
+  h1{font-size:20px;margin:0 0 2px;color:#1D4ED8}h2{font-size:14.5px;margin:15px 0 6px;color:#1D4ED8;border-bottom:2px solid #DBEAFE;padding-bottom:3px}.kucuk{color:#64748B;font-size:11px}
+  .giris{background:#EFF6FF;border:1px solid #BFDBFE;border-radius:10px;padding:8px 11px}.kutu{border:1px solid #E2E8F0;border-left:6px solid #2563EB;border-radius:9px;padding:8px 11px;margin:7px 0;break-inside:avoid}
+  .satir{display:grid;grid-template-columns:200px 1fr 40px;gap:8px;align-items:center;margin:3px 0}.etiket{display:inline-block;background:#F1F5F9;border-radius:10px;padding:1px 8px;margin:2px 3px 2px 0;font-size:11.5px}
+  .uyari{background:#FFF7ED;border:1px solid #FED7AA;border-radius:9px;padding:7px 10px;font-size:11.5px;margin-top:12px}</style></head><body>
+  <h1>🧭 Alan ve Meslek Keşif Kartım</h1><div class="kucuk">${E(ad)} · ${E(today())} · ${K.denemeSay} deneme${K.cozdurVar ? " + soru soru analiz" : ""}${K.ilgiVar ? " + mesleki ilgi testi" : ""}</div>
+  <div class="giris">${ilkAd ? `Sevgili ${E(ilkAd)}, ` : ""}bu kart denemelerdeki başarından <b>hangi alanlarda güçlü olduğunu</b> gösterir. Bir karar değil, bir <b>keşif</b> başlangıcıdır: ilgilerin, değerlerin ve lisede gelişeceğin her şey bu tabloyu değiştirebilir.</div>
+  <h2>📊 Alanlara göre güçlü yanlarım</h2>${K.alanlar.map(a => `<div class="satir"><div>${E(a.kisa)}</div>${cubuk(a.skor, a.renk)}<div><b>${a.skor}</b></div></div>`).join("")}
+  <div class="kucuk">Puan 0–100: derslerdeki ${K.dersKaynak && Object.values(K.dersKaynak).includes("okul") ? "okul içindeki yerin" : "net yüzden"}${K.cozdurVar ? ", soru soru beceri başarın" : ""} ve Fen'de fizik/kimya/biyoloji sorularındaki başarından hesaplandı.</div>
+  ${ilk.map((a, i) => `<div class="kutu" style="border-left-color:${a.renk}"><div style="font-weight:800;font-size:14px">${i === 0 ? "⭐ " : ""}${E(a.ad)}</div>
+    <div style="margin-top:3px"><b>Neden?</b> ${E(a.neden)}</div>
+    ${a.guclu.length ? `<div><b>Senin bu alanda güçlü becerilerin:</b> ${a.guclu.map(b => `<span class="etiket">${E(bAd(b))} %${K.becPuan[b]}</span>`).join("")}</div>` : ""}
+    <div style="margin-top:3px"><b>Bu alanda okunan bölümlere örnekler:</b><br>${a.meslek.map(m => `<span class="etiket">${E(m)}</span>`).join("")}</div>
+    ${ilgiYorum(a) ? `<div style="margin-top:3px">💬 ${E(ilgiYorum(a))}</div>` : ""}</div>`).join("")}
+  <h2>💪 En güçlü derslerim ve becerilerim</h2>
+  <div><b>Dersler:</b> ${dersSira.slice(0, 3).map(([k, v]) => `<span class="etiket">${E(dAd(k))} ${v}</span>`).join("")} <span class="kucuk">${Object.values(K.dersKaynak).includes("okul") ? "(0–100: okul içindeki yerin; 100 = okulun en iyisi)" : "(netinin yüzdesi)"}</span></div>
+  ${becSira.length ? `<div><b>Beceriler:</b> ${becSira.slice(0, 4).map(([b, v]) => `<span class="etiket">${E(bAd(b))} %${v}</span>`).join("")}</div>` : ""}
+  ${Object.keys(K.fenPuan).length ? `<div><b>Fen'de:</b> ${Object.entries(K.fenPuan).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span class="etiket">${{ fizik: "Fizik konuları", kimya: "Kimya konuları", biyoloji: "Biyoloji konuları", yer: "Yer bilimi" }[k]} %${v}</span>`).join("")}</div>` : ""}
+  <h2>🔎 Keşfetmek için</h2><ul><li>İlk iki alandaki mesleklerden birini seç; o meslekte çalışan biriyle konuş ya da bir gününü anlatan bir video izle.</li><li>Lisede ders seçimi yaparken (10–11. sınıf) bu alanı ve ilgini birlikte düşün.</li><li>Bölümlerin hangi puan türüyle öğrenci aldığını ve taban sıralamalarını YÖK Atlas'tan inceleyebilirsin.</li></ul>
+  <div class="uyari">⚠️ Bu kart ${K.denemeSay} denemeye dayanıyor (güvenilirlik: <b>${K.guven}</b>). 8. sınıf deneme başarısı yeteneğinin tamamını göstermez; çalıştıkça her alan gelişir. Meslek seçimi; ilgi, değer, kişilik ve fırsatlarla birlikte, rehber öğretmeninle ve ailenle konuşularak yapılır. Bölümlerin puan türü üniversiteye göre değişebilir.</div>
+  <div class="kucuk" style="margin-top:10px">Rehberlik servisi · Bu kart deneme sonuçlarından cihazda hazırlanmıştır.</div></body></html>`;
+}
+function PdrAlanKesifPaneli({ ad, sinif, numara, liste, dersler, okulD, testKayitlari }) {
+  const [kayitlar, setKayitlar] = useState([]);
+  useEffect(() => { let c = true; lgsDenemeOku().then(v => { if (c) setKayitlar(pdrSozlukOku(v || {}, ad, sinif, numara) || []); }); return () => { c = false; }; }, [ad, sinif, numara]);
+  const lgsMi = (dersler || []).some(d => d.key === "mat") && (dersler || []).some(d => d.key === "turkce");
+  const ilgi = useMemo(() => { try { return butunlesikMeslekKaydi(testKayitlari || {}, ad, sinif, numara); } catch (e) { return null; } }, [testKayitlari, ad, sinif, numara]);
+  const K = useMemo(() => lgsMi ? lgsAlanKesif({ ogrId: ad + "|" + (sinif || "") + "|" + (numara || ""), liste, dersler, okulD, kayitlar, ilgi }) : null, [lgsMi, ad, sinif, numara, liste, dersler, okulD, kayitlar, ilgi]);
+  if (!K || !K.alanlar.length) return null;
+  const ilk = K.alanlar[0];
+  return (
+    <div data-testid="alan-kesif" style={{ background: CARD, border: `1px solid ${BORDER}`, boxShadow: "0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius: 12, padding: 12, marginBottom: 12 }}>
+      <div style={{ fontSize: 11, fontWeight: 600, color: MUTED, textTransform: "uppercase", marginBottom: 6 }}>🧭 Alan ve meslek keşfi</div>
+      {K.alanlar.map(a => <div key={a.key} data-alan={a.key} style={{ display: "grid", gridTemplateColumns: "118px 1fr 30px", gap: 6, alignItems: "center", margin: "3px 0", fontSize: 11.5 }}>
+        <span style={{ fontWeight: a === ilk ? 800 : 600, color: TEXT }}>{a.kisa}</span>
+        <div style={{ background: "#EEF2F7", borderRadius: 6, height: 9 }}><div style={{ width: `${Math.max(3, a.skor)}%`, height: 9, borderRadius: 6, background: a.renk }} /></div>
+        <b style={{ textAlign: "right", color: TEXT }}>{a.skor}</b>
+      </div>)}
+      <div style={{ fontSize: 11, color: TEXT, marginTop: 5, lineHeight: 1.45 }}>En güçlü alan: <b>{ilk.ad}</b>{ilk.ilgiSkor != null ? <> · ilgi testi: <b>{ilk.ilgiSkor >= 101 ? "uyumlu" : ilk.ilgiSkor >= 81 ? "orta" : "düşük"}</b></> : <span style={{ color: MUTED }}> · mesleki eğilim testi yok (ilgi karşılaştırması için Testler'den uygulanabilir)</span>}</div>
+      <div style={{ fontSize: 10.5, color: MUTED, marginTop: 2 }}>{K.denemeSay} deneme · {K.cozdurVar ? "soru soru beceri analizi var" : "Çözdür verisi yok (yalnız netler)"} · güvenilirlik {K.guven}. Keşif amaçlıdır, karar aracı değildir.</div>
+      <button data-testid="alan-kesif-yazdir" onClick={() => ootBelgeAc(lgsAlanKesifHtml(K, ad, dersler), "Alan ve Meslek Keşif Kartı")} style={{ width: "100%", marginTop: 7, padding: 7, borderRadius: 8, border: "1.5px solid #2563EB", background: "#fff", color: "#1D4ED8", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>🖨 Öğrenciye ver: Alan ve Meslek Keşif Kartı</button>
+    </div>);
+}
 function PdrBuYilDenemeKarti({ liste, dersler, sinif }) {
   const l = (liste || []).filter(d => d && d.toplam != null && !isNaN(d.toplam));
   if (!l.length) return null;

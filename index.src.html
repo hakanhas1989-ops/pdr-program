@@ -45307,7 +45307,8 @@ function LgsTahminPaneli({ onSayfaAc }) {
 
 function LgsGecmisPaneli({ seciliAd, seciliSinif, seciliNumara, ogrAnahtar, onSayfaAc }) {
   const [takip, setTakip] = useState(null);
-  const [acik, setAcik] = useState(false), [kitapcik, setKitapcik] = useState("26soz"), [isaret, setIsaret] = useState({}), [kayitlar, setKayitlar] = useState(PDR_LGS_DENEME), [goster, setGoster] = useState(null), [mod, setMod] = useState("ozet"), [siklar, setSiklar] = useState({});
+  const [acik, setAcik] = useState(() => !!window.__lgsCozdurAc), [kitapcik, setKitapcik] = useState("26soz"), [isaret, setIsaret] = useState({}), [kayitlar, setKayitlar] = useState(PDR_LGS_DENEME), [goster, setGoster] = useState(null), [mod, setMod] = useState(() => window.__lgsCozdurAc ? "cozdur" : "ozet"), [siklar, setSiklar] = useState({});
+  useEffect(() => { window.__lgsCozdurAc = false; }, []);
   useEffect(() => { lgsDenemeOku().then(v => setKayitlar({ ...v })); }, []);
   const S = useMemo(() => lgsSoruIstatistik(), []), ogrKayit = (ogrAnahtar && kayitlar[ogrAnahtar]) || [];
   const dersler = LGS_SORU_OTURUM_DERS[kitapcik.slice(-3)], qs = lgsSorular().filter(q => q.kitapcik === kitapcik);
@@ -54046,6 +54047,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
             />
           )}
           {/* GÖRÜŞME */}
+          {aktifSekme === "ozet" && seciliOgrenci && <PdrLgsAnalizKutusu ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} liste={denemeGirilen} dersler={dersler} okulD={okulDenemeD} testKayitlari={testKayitlari} profil={ogrP2} onSekme={(k) => { setAktifSekme(k); try { window.scrollTo(0, 0); } catch (e) {} }} />}
           {aktifSekme === "ozet" && seciliOgrenci && <NotKanitPaneli ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} gorusmeler={ogrRec} testKayitlari={testKayitlari} zihinHaritasi={zihinHaritasi} />}
           {aktifSekme === "ozet" && seciliOgrenci && <PdrBenzerVakalar ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} ogrenciler={ogrenciler} records={records} zihinHaritasi={zihinHaritasi} mudahalePlan={mudahalePlan} />}
           {aktifSekme === "gorusme" && (
@@ -54918,6 +54920,99 @@ function PdrAlanKesifPaneli({ ad, sinif, numara, liste, dersler, okulD, testKayi
       <div style={{ fontSize: 11, color: TEXT, marginTop: 5, lineHeight: 1.45 }}>En güçlü alan: <b>{ilk.ad}</b>{ilk.ilgiSkor != null ? <> · ilgi testi: <b>{ilk.ilgiSkor >= 101 ? "uyumlu" : ilk.ilgiSkor >= 81 ? "orta" : "düşük"}</b></> : <span style={{ color: MUTED }}> · mesleki eğilim testi yok (ilgi karşılaştırması için Testler'den uygulanabilir)</span>}</div>
       <div style={{ fontSize: 10.5, color: MUTED, marginTop: 2 }}>{K.denemeSay} deneme · {K.cozdurVar ? "soru soru beceri analizi var" : "Çözdür verisi yok (yalnız netler)"} · güvenilirlik {K.guven}. Keşif amaçlıdır, karar aracı değildir.</div>
       <button data-testid="alan-kesif-yazdir" onClick={() => ootBelgeAc(lgsAlanKesifHtml(K, ad, dersler), "Alan ve Meslek Keşif Kartı")} style={{ width: "100%", marginTop: 7, padding: 7, borderRadius: 8, border: "1.5px solid #2563EB", background: "#fff", color: "#1D4ED8", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>🖨 Öğrenciye ver: Alan ve Meslek Keşif Kartı</button>
+    </div>);
+}
+// ===== ÖZET: LGS ANALİZİ KUTUSU =====
+// Öğrencinin bütün LGS çalışmalarını (denemeler, beceri-konu takibi, soru otopsisi, tempo, AI koç, alan keşfi) tek kutuda,
+// ayrı bölümler hâlinde gösterir. Yalnız kaydedilmiş sonuçlar ve cihazda yapılan hesaplar görünür; AI burada hiç çalışmaz.
+const PDR_LGS_ANALIZ_BOLUM = [["deneme", "📈", "Denemeler"], ["beceri", "🧩", "Beceri ve konu"], ["otopsi", "🗣", "Soru otopsisi"], ["tempo", "⏱️", "Tempo"], ["koc", "🤖", "AI koç"], ["alan", "🧭", "Alan ve meslek"]];
+function pdrLgsGit(d) { try { window.dispatchEvent(new CustomEvent("pdr-lgs-git", { detail: d })); } catch (e) {} }
+function PdrLgsAnalizKutusu({ ad, sinif, numara, liste, dersler, okulD, testKayitlari, profil, onSekme }) {
+  const lgsMi = (dersler || []).some(d => d.key === "mat") && (dersler || []).some(d => d.key === "turkce");
+  const an = ad ? pdrOgrAnahtar(ad, sinif, numara) : null;
+  const [acik, setAcik] = useState(false), [bolum, setBolum] = useState(null), [cz, setCz] = useState(null), [sz, setSz] = useState(null), [takip, setTakip] = useState(null);
+  const koc = useMemo(() => ad ? lgsPlanAiOku(ad, sinif, numara) : null, [ad, sinif, numara, acik]);
+  // Çözdür ve soru otopsisi kayıtları (cihazdan) — yalnız kutu açılınca okunur
+  useEffect(() => { if (!acik || !an) return; let c = true;
+    lgsDenemeOku().then(v => { if (c) setCz(lgsCozdurSirala((v || {})[an] || [])); }).catch(() => { if (c) setCz([]); });
+    loadSinavZihni().then(v => { if (c) setSz((v || {})[an] || []); }).catch(() => { if (c) setSz([]); });
+    pdrAkademikTakip({}, { __anahtar: an, name: ad }).then(t => { if (c) setTakip(t && t.sonuc && t.sonuc.denemeSay ? t.metin : ""); }).catch(() => { if (c) setTakip(""); });
+    return () => { c = false; }; }, [acik, an, ad]);
+  const l = (liste || []).filter(d => d && typeof d.toplam === "number" && !isNaN(d.toplam));
+  const g = useMemo(() => l.length >= 2 ? pdrDenemeGidisat(l, dersler) : null, [liste, dersler]);
+  if (!lgsMi || !ad) return null;
+  const son = l[l.length - 1], y = g && g.yon ? PDR_DENEME_YON[g.yon] : null;
+  const var_ = { deneme: l.length > 0, beceri: !!(cz && cz.length), otopsi: !!(sz && sz.length), tempo: !!(cz && cz.length), koc: !!koc, alan: l.length > 0 };
+  const aktif = bolum || PDR_LGS_ANALIZ_BOLUM.map(b => b[0]).find(k => var_[k]) || "deneme";
+  const git = (k) => {
+    if (k === "deneme" || k === "alan") { onSekme && onSekme("deneme"); return; }
+    if (k === "koc") { pdrLgsGit({ ad, sinif, numara, tab: "deneme", planAc: true, kaydir: "lgs-plan-ai" }); return; }
+    if (k === "otopsi") { pdrLgsGit({ ad, sinif, numara, tab: "net_haritasi", kaydir: "sinav-zihni" }); return; }
+    pdrLgsGit({ ad, sinif, numara, tab: "konu_haritasi", cozdur: true, kaydir: "lgs-gecmis" });
+  };
+  const gitAd = { deneme: "Deneme sekmesine git", alan: "Deneme sekmesine git", koc: "Çalışma programına git", beceri: "Çözdür'e git", otopsi: "Sınav Zihni'ne git", tempo: "Çözdür'e git" };
+  const yokMetin = { deneme: "Bu yıl deneme girilmemiş.", alan: "Alan keşfi için deneme neti gerekiyor.", beceri: "Henüz Çözdür ile soru soru işaretlenmiş deneme yok.", otopsi: "Henüz soru otopsisi yapılmamış.", tempo: "Henüz Çözdür kaydı yok; tempo haritası Çözdür'deki işaretlerden çıkar.", koc: "AI koç değerlendirmesi henüz yapılmamış. Çalışma programındaki \"Koç değerlendirmesi yap\" ile yapılır." };
+  const kutu = { background: "#fff", border: "1px solid #E2E8F0", borderRadius: 10, padding: "8px 10px", fontSize: 12, lineHeight: 1.55, color: TEXT };
+  const yukleniyor = <div style={{ fontSize: 12, color: MUTED }}>Yükleniyor…</div>;
+  const satirlar = (t) => String(t || "").split("\n").filter(x => x.trim()).map((x, i) => { const m = /^([A-ZÇĞİÖŞÜ][A-ZÇĞİÖŞÜ ,/–-]{3,}?)(\s*[(:])/.exec(x);
+    return <div key={i} style={{ marginBottom: 4 }}>{m ? <><b style={{ color: "#1E3A8A" }}>{m[1]}</b>{x.slice(m[1].length)}</> : x}</div>; });
+  const icerik = () => {
+    if (aktif === "deneme") return !var_.deneme ? null : <>
+      <div style={{ ...kutu, marginBottom: 8 }}>Son deneme: <b>Deneme {son.no}</b> · <b>{pdrNetYaz(son.toplam)} net</b>{son.nets && son.nets._yuzdelik != null ? <> · Türkiye yüzdeliği <b>%{String(son.nets._yuzdelik).replace(".", ",")}</b></> : null}{son.nets && son.nets._okulSira ? <> · okul sırası <b>{son.nets._okulSira.s}. / {son.nets._okulSira.n}</b></> : null}{l.length > 1 ? <> · {l.length} deneme</> : null}</div>
+      {l.length >= 2 ? <PdrDenemeGidisatPaneli denemeler={l} dersler={dersler} okulD={okulD} /> : <div style={{ fontSize: 12, color: MUTED }}>Gidişat için en az iki deneme gerekiyor.</div>}
+    </>;
+    if (aktif === "beceri") return cz == null || takip == null ? yukleniyor : !var_.beceri || !takip ? null : <div data-testid="lgs-analiz-beceri" style={kutu}>{satirlar(takip)}</div>;
+    if (aktif === "otopsi") { if (sz == null) return yukleniyor; const z = szOzet(sz); if (!z || !z.hatali) return null;
+      const zad = k => (SZ_ZINCIR.find(x => x[0] === k) || [k, k])[1], dad = k => (SZ_DUSUNCE.find(x => x[0] === k) || [k, "", k])[2];
+      return <div data-testid="lgs-analiz-otopsi" style={kutu}>
+        <div style={{ color: MUTED, marginBottom: 4 }}>{z.otopsi} otopsi · {z.hatali} yanlış/boş soru öğrencinin kendi anlatımıyla</div>
+        {z.kopma.length > 0 && <div style={{ marginBottom: 4 }}><b>Düşünmenin koptuğu yer:</b> {z.kopma.map(([k, n]) => `${zad(k)} ${n}${z.dersKopma[k] ? ` (${Object.entries(z.dersKopma[k]).map(([d, m]) => `${d} ${m}`).join(", ")})` : ""}`).join(" · ")}</div>}
+        {z.bilgiKonu.length > 0 && <div style={{ marginBottom: 4 }}><b>Hiç bilmediği konular:</b> {z.bilgiKonu.map(x => `${x.konu} (${x.ders})`).join(", ")}</div>}
+        {(z.hatirlamaKonu || []).length > 0 && <div style={{ marginBottom: 4 }}><b>Bildiği ama hatırlayamadığı konular:</b> {z.hatirlamaKonu.map(x => `${x.konu} (${x.ders})`).join(", ")}</div>}
+        {(z.M.eminYanlis || z.M.eminDegilDogru) ? <div style={{ marginBottom: 4 }}><b>Emin olup yanlış:</b> {z.M.eminYanlis || 0} · <b>emin olmadan doğru:</b> {z.M.eminDegilDogru || 0}</div> : null}
+        {(z.ikiSik || z.tahmin) ? <div style={{ marginBottom: 4 }}><b>İki şık arasında kaldı:</b> {z.ikiSik} · <b>tahminle işaretledi:</b> {z.tahmin}</div> : null}
+        {z.his.length > 0 && <div style={{ marginBottom: 4 }}><b>Soru anındaki duygu:</b> {z.his.map(([k, n]) => `${k} ${n}`).join(" · ")}</div>}
+        {z.dus.length > 0 && <div><b>Sınavdaki düşünce kalıpları:</b> {z.dus.map(([k, n]) => `${dad(k)} ${n}`).join(" · ")}</div>}
+      </div>; }
+    if (aktif === "tempo") { if (cz == null) return yukleniyor; if (!cz.length) return null;
+      const sonO = lgsOturumAnahtar(cz[cz.length - 1].kitapcik), kl = cz.filter(k => lgsOturumAnahtar(k.kitapcik) === sonO);
+      return <div data-testid="lgs-analiz-tempo">{kl.map((k, i) => { const T = lgsTempoAnaliz(k); if (!T) return null; let ai = null; try { ai = JSON.parse(localStorage.getItem(lgsTempoAiAnahtar(an, k)) || "null"); } catch (e) {}
+        return <div key={i} style={{ ...kutu, marginBottom: 8 }}>
+          <div style={{ fontWeight: 800, color: "#1E3A8A", marginBottom: 4 }}>{lgsKitapcikAd(k.kitapcik).replace(" Bölüm (A kitapçığı)", "")} <span style={{ fontWeight: 400, color: MUTED }}>· {k.tarih}{T.sirali ? " · çözüm sırası girildi" : ""}</span></div>
+          {T.dersler.filter(d => d.degerlendirme && d.degerlendirme.ozet).map(d => <div key={d.ders} style={{ marginBottom: 3 }}>• <b>{d.ders}:</b> {d.degerlendirme.ozet}{d.degerlendirme.oneri ? <span style={{ color: "#166534" }}> → {d.degerlendirme.oneri}</span> : null}</div>)}
+          {T.yorum.filter(x => x.metin && !["kolaykayip", "temelsaglam", "bosyok"].includes(x.tur)).slice(0, 4).map((x, j) => <div key={j} style={{ color: "#7C2D12", marginTop: 2 }}>⚑ {x.metin}</div>)}
+          {ai && <div style={{ marginTop: 5, background: "#FFFBEB", borderRadius: 8, padding: "5px 8px" }}><b>🤖 AI yorumu:</b> {ai.ozet}{(ai.oncelik || []).length ? <div style={{ marginTop: 2 }}><b>Öncelikler:</b> {ai.oncelik.join(" · ")}</div> : null}<div style={{ fontSize: 10.5, color: MUTED }}>{ai.model} · {ai.tarih}{ai.imza !== lgsTempoAiImza(k) ? " · kayıt değişti, yenilenmeli" : ""}</div></div>}
+        </div>; })}</div>; }
+    if (aktif === "koc") { if (!koc) return null; return <div data-testid="lgs-analiz-koc" style={{ ...kutu, background: "#F3F0FA", borderColor: "#CFC3EA" }}>
+      <div style={{ marginBottom: 6 }}>{koc.ozet}</div>
+      {(koc.guclu || []).length > 0 && <div style={{ marginBottom: 6 }}><b>Güçlü yanlar:</b> {koc.guclu.join(" · ")}</div>}
+      {(koc.oncelikler || []).map((o, i) => <div key={i} style={{ background: "#fff", borderRadius: 8, padding: "6px 8px", marginBottom: 5 }}><b>{i + 1}. {o.baslik}</b>{o.neden ? <div style={{ color: MUTED }}>{o.neden}</div> : null}{o.nasil ? <div><i>Nasıl:</i> {o.nasil}</div> : null}</div>)}
+      {(koc.denemeTaktigi || []).length > 0 && <div style={{ marginBottom: 4 }}><b>Denemede:</b> {koc.denemeTaktigi.join(" · ")}</div>}
+      {(koc.haftalikHedef || []).length > 0 && <div style={{ marginBottom: 4 }}><b>🎯 Bu haftanın hedefleri:</b> {koc.haftalikHedef.map(h => typeof h === "string" ? h : (h.hedef || h.metin || "")).filter(Boolean).join(" · ")}</div>}
+      {koc.mesaj && <div style={{ marginBottom: 4 }}><i>{koc.mesaj}</i></div>}
+      {koc.danismanaNot && <div style={{ background: "#FFF6E5", borderRadius: 8, padding: "5px 8px", marginBottom: 4 }}><b>Sana not:</b> {koc.danismanaNot}</div>}
+      <div style={{ fontSize: 10.5, color: MUTED }}>{koc.model} · {koc.tarih} · kaydedilmiş değerlendirme</div>
+    </div>; }
+    if (aktif === "alan") return !var_.alan ? null : <PdrAlanKesifPaneli ad={ad} sinif={sinif} numara={numara} liste={l} dersler={dersler} okulD={okulD} testKayitlari={testKayitlari} profil={profil} />;
+    return null;
+  };
+  const ic = acik ? icerik() : null;
+  return (
+    <div data-testid="lgs-analiz-kutusu" style={{ background: "linear-gradient(135deg,#EEF2FF,#F5F3FF)", border: "1px solid #C7D2FE", boxShadow: "0 4px 12px rgba(49,46,129,0.12)", borderRadius: 12, padding: 12, marginBottom: 12 }}>
+      <div data-testid="lgs-analiz-baslik" onClick={() => setAcik(v => !v)} style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+        <span style={{ fontSize: 13.5, fontWeight: 800, color: "#3730A3", flex: 1 }}>📊 LGS Analizi</span>
+        {son && <span style={{ fontSize: 12, fontWeight: 800, color: "#312E81", background: "#fff", borderRadius: 12, padding: "2px 9px", border: "1px solid #C7D2FE" }}>D{son.no} · {pdrNetYaz(son.toplam)} net{y ? <span style={{ color: y.renk }}> {y.ok}</span> : null}</span>}
+        <span style={{ fontSize: 12, color: "#4F46E5", fontWeight: 700 }}>{acik ? "▲" : "▼ Aç"}</span>
+      </div>
+      {acik && <>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 5, margin: "9px 0 8px" }}>
+          {PDR_LGS_ANALIZ_BOLUM.map(([k, e, a]) => { const sec = k === aktif, ok = var_[k];
+            return <button key={k} data-lgs-analiz-bolum={k} data-var={ok ? "1" : "0"} onClick={() => setBolum(k)} style={{ flex: "1 1 30%", padding: "6px 4px", borderRadius: 9, fontSize: 11.5, fontWeight: 800, cursor: "pointer", border: `1.5px solid ${sec ? "#4F46E5" : "#C7D2FE"}`, background: sec ? "#4F46E5" : "#fff", color: sec ? "#fff" : ok ? "#3730A3" : "#94A3B8", whiteSpace: "nowrap" }}>{e} {a}{!ok && (k === "deneme" || k === "alan" || k === "koc" || cz != null) ? " ·" : ""}</button>; })}
+        </div>
+        {ic || <div data-testid="lgs-analiz-yok" style={{ ...kutu, color: MUTED }}>{yokMetin[aktif]}</div>}
+        <button data-testid="lgs-analiz-git" onClick={() => git(aktif)} style={{ width: "100%", marginTop: 8, padding: 7, borderRadius: 9, border: "1.5px solid #4F46E5", background: "#fff", color: "#4338CA", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>↗ Ayrıntıya git: {gitAd[aktif]}</button>
+        <div style={{ fontSize: 10.5, color: MUTED, marginTop: 4 }}>Burada yalnız kaydedilmiş sonuçlar görünür; AI kendiliğinden çalışmaz. Veri girişi ve yeniden değerlendirme asıl ekranlarda yapılır.</div>
+      </>}
     </div>);
 }
 function PdrBuYilDenemeKarti({ liste, dersler, sinif }) {
@@ -56771,7 +56866,8 @@ function LgsCalismaProgramiKarti({ ogrenciDenemeler, konuVerisi, ogrAd, ogrSinif
   // Soru otopsisi özeti (Net Haritası → Sınav Zihni): yalnız kategori sayıları; serbest not kullanılmaz
   const [otopsi, setOtopsi] = useState(null);
   useEffect(() => { let c = true; loadSinavZihni().then(v => { if (c) { try { setOtopsi(szOzet(pdrSozlukOku(v || {}, ogrAd, ogrSinif, ogrNo) || [])); } catch (e) { setOtopsi(null); } } }); return () => { c = false; }; }, [ogrAd, ogrSinif, ogrNo]);
-  const [acik, setAcik] = useState(false);
+  const [acik, setAcik] = useState(() => !!window.__lgsPlanAc);
+  useEffect(() => { window.__lgsPlanAc = false; }, []);
   const [elle, setElle] = useState(() => Object.fromEntries(LGS_PLAN_DERSLER.map(d => [d.key, ""])));
   const [elleMod, setElleMod] = useState(false);
   const [duzeyKey, setDuzeyKey] = useState("");
@@ -66122,6 +66218,12 @@ export default function App() {
   useEffect(() => {
     const h = (e) => { const d = e.detail || {}; if (!d.ad) return; window.__ogrSekmeBekleyen = d.sekme || "ozet"; setAktifOgrenci({ name: d.ad, className: d.sinif || "", numara: d.numara || "" }); setTab("ogrenciler"); try { window.scrollTo(0, 0); } catch (er) {} };
     window.addEventListener("pdr-ogrenci-ac", h); return () => window.removeEventListener("pdr-ogrenci-ac", h);
+  }, []);
+  // Özet → LGS Analizi → "Ayrıntıya git": ilgili ekranı aynı öğrenciyle açar, ilgili karta kaydırır
+  useEffect(() => {
+    const h = (e) => { const d = e.detail || {}; if (!d.ad || !d.tab) return; window.__lgsCozdurAc = !!d.cozdur; window.__lgsPlanAc = !!d.planAc; setAktifOgrenci({ name: d.ad, className: d.sinif || "", numara: d.numara || "" }); setTab(d.tab);
+      if (d.kaydir) { let n = 0; const t = setInterval(() => { const el = document.querySelector(`[data-testid="${d.kaydir}"]`); if (el || ++n > 15) { clearInterval(t); if (el) try { el.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (er) {} } }, 300); } else { try { window.scrollTo(0, 0); } catch (er) {} } };
+    window.addEventListener("pdr-lgs-git", h); return () => window.removeEventListener("pdr-lgs-git", h);
   }, []);
   // Konu Haritası → Çözdür'den soru otopsisine geçiş (seçili öğrenci aynı kalır)
   useEffect(() => {

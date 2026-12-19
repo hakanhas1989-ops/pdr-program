@@ -7904,7 +7904,7 @@ const PDR_NOT_AI_MODELLER = [
   { id: "gemma", ad: "Gemma 4 (ücretsiz)", model: "@cf/google/gemma-4-26b-a4b-it" },
   { id: "gemini", ad: "Gemini Flash (ücretsiz, kotası sınırlı)", model: "gemini-3.6-flash" },
 ];
-const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", doldur: "gemma", ozet: "claude", kutuphane: "claude", icHarita: "claude", plan: "claude", deneme: "claude" };
+const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", doldur: "gemma", ozet: "claude", kutuphane: "claude", icHarita: "claude", plan: "claude", deneme: "claude", tempo: "gemma" };
 function pdrNotAiOku() { try { return { ...PDR_NOT_AI_VARSAYILAN, ...(JSON.parse(localStorage.getItem("pdr_not_ai_model") || "{}")) }; } catch (e) { return { ...PDR_NOT_AI_VARSAYILAN }; } }
 function pdrNotAiYaz(alan, deger) { try { const v = pdrNotAiOku(); v[alan] = deger; localStorage.setItem("pdr_not_ai_model", JSON.stringify(v)); } catch (e) {} try { window.dispatchEvent(new Event("pdr-not-ai-model")); } catch (e) {} }
 function pdrNotAiUcretsizMi(alan) { return pdrNotAiOku()[alan] !== "claude"; }
@@ -7922,7 +7922,7 @@ async function pdrNotAiUcretsiz(alan, sistem, metin) {
   // (Gemini ücretsiz katmanı veriyi ürün geliştirmede kullanır) gönderilmez: Gemma → Qwen (ikisi de Cloudflare).
   const qwen = "@cf/qwen/qwen3.8-27b", gemma = (PDR_NOT_AI_MODELLER.find(m => m.id === "gemma") || {}).model;
   // Yalnız sayı giden özelliklerde (çalışma programı) Gemini de yedek olur: Gemma → Gemini → Qwen
-  const gemini = (PDR_NOT_AI_MODELLER.find(m => m.id === "gemini") || {}).model, sayisal = alan === "plan";
+  const gemini = (PDR_NOT_AI_MODELLER.find(m => m.id === "gemini") || {}).model, sayisal = alan === "plan" || alan === "tempo";
   const sira = pdrAsistanGeminiMi(sec.model) ? [sec.model, gemma, qwen] : sayisal ? [sec.model, gemini, qwen] : [sec.model, qwen];
   let r = null, ilkHata = null;
   for (let i = 0; i < sira.length; i++) {
@@ -45362,7 +45362,7 @@ function LgsGecmisPaneli({ seciliAd, seciliSinif, seciliNumara, ogrAnahtar, onSa
             <div style={{ marginTop: 4 }}><b>Zorluğa göre hata:</b> {[1, 2, 3, 4].filter(i => A.zorluk[i][1]).map(i => `${LGS_ZORLUK_AD[i]} %${yuz(A.zorluk[i])} (${A.zorluk[i][0]}/${A.zorluk[i][1]})`).join(" · ")}{A.zorluk[1][1] && yuz(A.zorluk[1]) >= 30 ? <span style={{ color: "#C0392B" }}> → kolay sorularda da hata var: konu temeli ya da dikkat/süre sorunu olabilir; önce 🧱 ön koşul kontrolüne bakın.</span> : null}</div>
             {A.konular.length > 0 && <div style={{ marginTop: 4 }}><b>Hatalı konular:</b> {A.konular.slice(0, 8).map(k => `${k.konu} (${k.hata}/${k.sayi})`).join(", ")}</div>}
             <button data-testid="lgs-otopsi-ac" onClick={() => window.dispatchEvent(new CustomEvent("pdr-otopsi-ac", { detail: { anahtar: ogrAnahtar, ad: seciliAd, sinif: seciliSinif || "", numara: seciliNumara || "", kitapcik: sonuc.kitapcik, tarih: sonuc.tarih } }))} style={{ display: "block", width: "100%", marginTop: 6, padding: "7px", borderRadius: 8, border: "none", background: "#6D5BD0", color: "#fff", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>🔬 Bu bölümün yanlış/boşlarını öğrenciyle konuş (soru otopsisi)</button>
-            <LgsTempoHaritasi kayit={sonuc} onGuncelle={(ek) => kayitGuncelle(goster, ek)} />
+            <LgsTempoHaritasi kayit={sonuc} onGuncelle={(ek) => kayitGuncelle(goster, ek)} ogrAnahtar={ogrAnahtar} />
             <button data-testid="lgs-otopsi-form" onClick={() => ootBelgeAc(szOtopsiFormHtml(sonuc, seciliAd), "Soru Otopsisi Formu")} style={{ display: "block", width: "100%", marginTop: 6, padding: "7px", borderRadius: 8, border: "1.5px solid #6D5BD0", background: "#fff", color: "#5B21B6", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>🖨 Öğrenciye otopsi formu ver (kitapçığa dönüp doldursun)</button>
             <button onClick={() => sil(goster)} style={{ marginTop: 6, background: "none", border: "none", color: "#C0392B", fontSize: 11, cursor: "pointer", padding: 0 }}>Bu kaydı sil</button>
           </div>)}
@@ -46426,7 +46426,87 @@ function lgsTempoOgrenciCumle(x) {
     bosyok: `⚖️ <b>${d}</b>: hiç boş bırakmamışsın ama yanlışların net götürüyor. Hiçbir şıkkı eleyemediğin soruyu boş bırak.`,
   })[x.tur] || "";
 }
-function LgsTempoHaritasi({ kayit, onGuncelle }) {
+// ===== Soru akışı: isteğe bağlı AI bütünsel yorumu =====
+// GİZLİLİK: yalnız sayılar ve kategoriler gönderilir (ders, soru no, zorluk, doğru/yanlış/boş, konu ve beceri adı, çözüm sırası,
+// kural tabanlı bulgular, soru otopsisi kategori sayıları). Öğrenci adı, sınıfı, danışman notu ve soru metni GÖNDERİLMEZ.
+const LGS_TEMPO_AI_SISTEM = `Sen LGS'ye hazırlanan 8. sınıf öğrencileriyle çalışan deneyimli bir rehber öğretmen ve deneme analistisin. Sana bir öğrencinin bir MEBİ denemesindeki (bir bölüm: sözel ya da sayısal) soru soru sonuçları, soruların zorluğu, konusu ve ölçtüğü beceriler, varsa öğrencinin dersleri çözme sırası ve programın kural tabanlı bulguları verilecek.
+GÖREV: Parçaları birleştirip bu öğrencinin bu bölümdeki BÜTÜNSEL resmini çıkar.
+KURALLAR:
+- Yalnız verilen veriye dayan; veride olmayan bir şeyi (ders saati, aile, motivasyon nedeni vb.) uydurma. Sayıları verideki gibi kullan, yeniden hesaplama.
+- Tanı koyma, etiketleme yapma ("dikkat eksikliği var", "tembel" gibi). Davranışı tarif et ve olasılık diliyle konuş ("…olabilir").
+- Somut ol: soru numaralarına ve konulara atıf yap. Genel geçer tavsiye verme.
+- Türkçe, kısa ve sade yaz. Danışmana hitap et; "ogrenciyeMesaj" alanında öğrenciye sen diliyle, cesaretlendirici yaz.
+- YALNIZ şu JSON'u döndür, başka metin yazma:
+{"ozet":"2-3 cümle bütünsel değerlendirme","guclu":["en fazla 2 güçlü yan"],"dersler":[{"ders":"ders adı","yorum":"1-2 cümle, o derse özgü"}],"oncelik":["öncelik sırasıyla en fazla 3 somut adım"],"gorusmeSorulari":["görüşmede öğrenciye sorulacak 3-4 açık uçlu soru"],"ogrenciyeMesaj":"öğrenciye 2 cümlelik cesaretlendirici mesaj"}`;
+function lgsTempoAiVeri(T, k, otopsi) {
+  const ZA = ["?", "kolay", "orta", "zor", "çok zor"], st = [];
+  st.push(`BÖLÜM: ${lgsKitapcikAd(k.kitapcik).replace(" Bölüm (A kitapçığı)", "")}`);
+  st.push(T.sirali ? `Dersleri çözme sırası: ${T.dersler.map(d => d.ders).join(" → ")}` : "Dersleri çözme sırası: girilmedi (kitapçık sırası varsayıldı)");
+  if (T.geriDondu) st.push(`Sona dönüp boşlara baktı mı: ${T.geriDondu === "evet" ? "evet" : "hayır"}`);
+  if (T.sureYetti) st.push(`Süre yetti mi: ${T.sureYetti === "evet" ? "yetti" : "yetmedi"}`);
+  T.dersler.forEach(d => {
+    const dg = d.degerlendirme || {};
+    st.push(`\nDERS: ${d.ders} — ${dg.ozet || ""}; zorluğa göre doğru: ${dg.zp || "-"}`);
+    st.push(`Soru soru (no:zorluk:sonuç; D doğru, Y yanlış, B boş): ${d.l.map(x => `${x.no}:${ZA[x.z] || "?"}:${x.i === "y" ? "Y" : x.i === "b" ? "B" : "D"}`).join(" ")}`);
+    const kac = d.l.filter(x => x.i).map(x => { const q = lgsSoruBul(k.kitapcik + ":" + x.no, d.ders)[0]; return `${x.no} (${x.i === "y" ? "Y" : "B"}, ${ZA[x.z] || "?"}${q && q.konu ? ", " + q.konu : ""}${q && q.bec && q.bec.length ? ", beceri: " + q.bec.map(b => LGS_BECERI[b] ? LGS_BECERI[b][0] : b).join("/") : ""}${q && q.olumsuz ? ", olumsuz kök" : ""}${q && q.gorsel ? ", görselli" : ""})`; });
+    if (kac.length) st.push(`Kaçırdığı sorular: ${kac.join("; ")}`);
+    st.push(`Program bulgusu: ${[dg.durum, dg.yer, dg.yb].filter(Boolean).join(" ")}`);
+  });
+  if (T.yorum.length) st.push(`\nPROGRAMIN KURAL TABANLI BULGULARI:\n${T.yorum.map(x => "- " + x.metin).join("\n")}`);
+  const oz = otopsi ? szOzetAiMetni(otopsi) : ""; if (oz) st.push(oz);
+  return st.join("\n");
+}
+async function lgsTempoAiYorum(veri) {
+  let txt = "", model = "";
+  if (pdrNotAiUcretsizMi("tempo")) { const r = await pdrNotAiUcretsiz("tempo", LGS_TEMPO_AI_SISTEM, veri); txt = (r && r.metin) || ""; model = pdrNotAiModelAd(r && r.model) + " (ücretsiz)"; }
+  else {
+    const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 2000, temperature: 0.3, system: LGS_TEMPO_AI_SISTEM, messages: [{ role: "user", content: veri }] }) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d.error) throw new Error((d.error && (d.error.message || d.error)) || `HTTP ${res.status}`);
+    txt = (d.content || []).map(b => b.text || "").join(""); model = "Claude";
+  }
+  txt = String(txt).replace(/<think>[\s\S]*?<\/think>/g, "");
+  let j; try { j = pdrDefterJson(txt); } catch (e) { throw new Error("yanıt biçimi bozuk geldi; tekrar dene ya da başka model seç"); }
+  if (!j || typeof j !== "object" || !j.ozet) throw new Error("boş yanıt");
+  const dizi = (x) => (Array.isArray(x) ? x : x ? [x] : []).map(v => typeof v === "string" ? v.trim() : v).filter(Boolean);
+  return { ozet: String(j.ozet), guclu: dizi(j.guclu).slice(0, 3).map(String), dersler: dizi(j.dersler).filter(x => x && x.ders && x.yorum).map(x => ({ ders: String(x.ders), yorum: String(x.yorum) })).slice(0, 6),
+    oncelik: dizi(j.oncelik).slice(0, 3).map(String), gorusmeSorulari: dizi(j.gorusmeSorulari).slice(0, 4).map(String), ogrenciyeMesaj: String(j.ogrenciyeMesaj || ""), model, tarih: today() };
+}
+const lgsTempoAiAnahtar = (ogrAnahtar, k) => `pdr_tempo_ai|${ogrAnahtar}|${k.kitapcik}|${k.tarih}`;
+const lgsTempoAiImza = (k) => JSON.stringify([k.isaret, k.cozumSirasi || [], k.geriDondu || "", k.sureYetti || ""]);
+function LgsTempoAiYorum({ T, kayit, ogrAnahtar }) {
+  const an = ogrAnahtar ? lgsTempoAiAnahtar(ogrAnahtar, kayit) : null;
+  const oku = () => { try { return an ? JSON.parse(localStorage.getItem(an) || "null") : null; } catch (e) { return null; } };
+  const [ai, setAi] = useState(oku), [durum, setDurum] = useState("");
+  useEffect(() => { setAi(oku()); setDurum(""); }, [an]);
+  const eski = ai && ai.imza !== lgsTempoAiImza(kayit);
+  const calistir = async () => {
+    setDurum("⏳ Yorum hazırlanıyor… (yalnız sayılar gönderiliyor)");
+    try { let oz = null; try { const sz = await loadSinavZihni(); oz = szOzet(((sz && sz[ogrAnahtar]) || []).filter(o => o.kitapcik === kayit.kitapcik)); } catch (e) {}
+      const r = await lgsTempoAiYorum(lgsTempoAiVeri(T, kayit, oz)); const kayitli = { ...r, imza: lgsTempoAiImza(kayit) };
+      setAi(kayitli); try { if (an) localStorage.setItem(an, JSON.stringify(kayitli)); } catch (e) {} setDurum("");
+    } catch (e) { setDurum("⚠️ " + (e && e.message ? e.message : e)); }
+  };
+  return (
+    <div data-testid="lgs-tempo-ai" style={{ marginTop: 6, background: "#FFFBEB", border: "1px solid #FDE68A", borderRadius: 9, padding: "6px 8px" }}>
+      <PdrNotAiSecim alan="tempo" etiket="AI yorum modeli" />
+      <button data-testid="lgs-tempo-ai-calistir" onClick={calistir} disabled={durum.startsWith("⏳")} style={{ width: "100%", padding: 7, borderRadius: 8, border: "none", background: "#7C3AED", color: "#fff", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>✨ {ai ? "AI yorumunu yenile" : "AI ile bütünsel yorum"}</button>
+      <div style={{ fontSize: 10.5, color: MUTED, marginTop: 3 }}>🔒 Yalnız sayılar gönderilir (ders, soru no, zorluk, sonuç, konu/beceri adı, çözüm sırası). Öğrencinin adı, sınıfı, notlar ve soru metni gönderilmez.</div>
+      {durum && <div style={{ fontSize: 11.5, marginTop: 4 }}>{durum}</div>}
+      {ai && <div data-testid="lgs-tempo-ai-sonuc" style={{ fontSize: 11.5, lineHeight: 1.5, marginTop: 5 }}>
+        {eski && <div style={{ color: "#B45309", fontWeight: 700 }}>⚠️ Bu yorumdan sonra kayıt değişti (işaretler ya da çözüm sırası); yenileyin.</div>}
+        <div><b>Bütünsel değerlendirme:</b> {ai.ozet}</div>
+        {ai.guclu.length > 0 && <div><b>Güçlü yanlar:</b> {ai.guclu.join(" · ")}</div>}
+        {ai.dersler.length > 0 && <div style={{ marginTop: 2 }}>{ai.dersler.map((x, i) => <div key={i}>• <b>{x.ders}:</b> {x.yorum}</div>)}</div>}
+        {ai.oncelik.length > 0 && <div style={{ marginTop: 2 }}><b>Öncelikler:</b><ol style={{ margin: "2px 0 0 18px", padding: 0 }}>{ai.oncelik.map((x, i) => <li key={i}>{x}</li>)}</ol></div>}
+        {ai.gorusmeSorulari.length > 0 && <div style={{ marginTop: 2 }}><b>Görüşmede sorulabilir:</b>{ai.gorusmeSorulari.map((x, i) => <div key={i}>❓ {x}</div>)}</div>}
+        {ai.ogrenciyeMesaj && <div style={{ marginTop: 3, background: "#fff", borderRadius: 7, padding: "4px 7px" }}>💬 <b>Öğrenciye:</b> {ai.ogrenciyeMesaj}</div>}
+        <div style={{ fontSize: 10.5, color: MUTED, marginTop: 2 }}>{ai.model} · {ai.tarih} · AI yorumudur; kural tabanlı değerlendirmeyle birlikte okuyun.</div>
+      </div>}
+    </div>);
+}
+function LgsTempoHaritasi({ kayit, onGuncelle, ogrAnahtar }) {
   const T = useMemo(() => { try { return lgsTempoAnaliz(kayit); } catch (e) { return null; } }, [kayit]);
   const [sira, setSira] = useState(null);
   if (!T) return null;
@@ -46481,6 +46561,7 @@ function LgsTempoHaritasi({ kayit, onGuncelle }) {
             {!T.sirali && <div style={{ color: MUTED }}>• Çözüm sırası girilirse süre ve yorgunluk yorumu öğrencinin gerçek sırasına göre yapılır.</div>}
           </>; })()}
       </div>
+      {ogrAnahtar && <LgsTempoAiYorum T={T} kayit={kayit} ogrAnahtar={ogrAnahtar} />}
     </div>);
 }
 function szOtopsiSorulari(k) { const D = ["Türkçe", "İnkılap Tarihi", "Din Kültürü", "İngilizce", "Matematik", "Fen Bilimleri"];

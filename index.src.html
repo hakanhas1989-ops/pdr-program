@@ -45352,6 +45352,7 @@ function LgsGecmisPaneli({ seciliAd, seciliSinif, seciliNumara, ogrAnahtar, onSa
             <div style={{ marginTop: 4 }}><b>Zorluğa göre hata:</b> {[1, 2, 3, 4].filter(i => A.zorluk[i][1]).map(i => `${LGS_ZORLUK_AD[i]} %${yuz(A.zorluk[i])} (${A.zorluk[i][0]}/${A.zorluk[i][1]})`).join(" · ")}{A.zorluk[1][1] && yuz(A.zorluk[1]) >= 30 ? <span style={{ color: "#C0392B" }}> → kolay sorularda da hata var: konu temeli ya da dikkat/süre sorunu olabilir; önce 🧱 ön koşul kontrolüne bakın.</span> : null}</div>
             {A.konular.length > 0 && <div style={{ marginTop: 4 }}><b>Hatalı konular:</b> {A.konular.slice(0, 8).map(k => `${k.konu} (${k.hata}/${k.sayi})`).join(", ")}</div>}
             <button data-testid="lgs-otopsi-ac" onClick={() => window.dispatchEvent(new CustomEvent("pdr-otopsi-ac", { detail: { anahtar: ogrAnahtar, ad: seciliAd, sinif: seciliSinif || "", numara: seciliNumara || "", kitapcik: sonuc.kitapcik, tarih: sonuc.tarih } }))} style={{ display: "block", width: "100%", marginTop: 6, padding: "7px", borderRadius: 8, border: "none", background: "#6D5BD0", color: "#fff", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>🔬 Bu bölümün yanlış/boşlarını öğrenciyle konuş (soru otopsisi)</button>
+            <LgsTempoHaritasi kayit={sonuc} />
             <button data-testid="lgs-otopsi-form" onClick={() => ootBelgeAc(szOtopsiFormHtml(sonuc, seciliAd), "Soru Otopsisi Formu")} style={{ display: "block", width: "100%", marginTop: 6, padding: "7px", borderRadius: 8, border: "1.5px solid #6D5BD0", background: "#fff", color: "#5B21B6", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>🖨 Öğrenciye otopsi formu ver (kitapçığa dönüp doldursun)</button>
             <button onClick={() => sil(goster)} style={{ marginTop: 6, background: "none", border: "none", color: "#C0392B", fontSize: 11, cursor: "pointer", padding: 0 }}>Bu kaydı sil</button>
           </div>)}
@@ -46295,6 +46296,85 @@ function szOzet(oturumlar) {
 // öğrenci kitapçığa dönüp her soru için seçenekleri yuvarlak içine alır, danışman sonra Sınav Zihni'ne aynı sırayla girer.
 const SZ_FORM_KOD = [["O", "okuma", "Soruyu / metni yanlış anladım"], ["K", "istenen", "Soru kökünü, isteneni kaçırdım"], ["B", "bilgi", "Konuyu hiç bilmiyordum"], ["H", "hatirlama", "Biliyordum ama o an hatırlayamadım"], ["Y", "yontem", "Hangi yolla çözeceğimi bulamadım"], ["İ", "islem", "Yolu bildim, işlemde hata yaptım"], ["Ş", "kontrol", "Doğru buldum ama şıkta yanıldım / kontrol etmedim"], ["Z", "zaman", "Süre yetmedi ya da acele ettim"]];
 const SZ_FORM_HIS = [["S", "Sakin"], ["G", "Gergin"], ["P", "Panik"], ["İs", "İsteksiz"], ["A", "Aceleci"]];
+// ===== SORU AKIŞI / TEMPO HARİTASI =====
+// Bir Çözdür kaydında (bölüm) soruların kitapçıktaki sırası, zorluğu ve öğrencinin sonucu. Ardışık yanlış/boş dizileri,
+// zor sorudan sonra gelen soruların durumu ve dersin iki yarısında zorluğun açıklayamadığı hata farkı yorumlanır. Yalnız cihazda.
+const LGS_KITAPCIK_DERS_SIRA = ["Türkçe", "İnkılap Tarihi", "Din Kültürü", "İngilizce", "Matematik", "Fen Bilimleri"];
+function lgsTempoAnaliz(k) {
+  const tum = lgsSorular().filter(q => q.kitapcik === k.kitapcik), sonuc = q => ((k.isaret || {})[q.ders] || {})[q.no] || "";
+  if (!tum.length) return null;
+  const dersAd = [...new Set(tum.map(q => q.ders))].sort((a, b) => LGS_KITAPCIK_DERS_SIRA.indexOf(a) - LGS_KITAPCIK_DERS_SIRA.indexOf(b));
+  // Öğrencinin bu bölümdeki zorluğa göre kaçırma oranı (beklenen hata için)
+  const zo = {}; tum.forEach(q => { const z = q.zorluk || 2, x = zo[z] = zo[z] || [0, 0]; x[1]++; if (sonuc(q)) x[0]++; });
+  const bek = q => { const x = zo[q.zorluk || 2]; return x && x[1] ? x[0] / x[1] : 0; };
+  const f1 = v => (Math.round(v * 10) / 10).toFixed(1).replace(".", ",");
+  const dersler = dersAd.map(ders => {
+    const l = tum.filter(q => q.ders === ders).sort((a, b) => a.no - b.no).map(q => ({ no: q.no, z: q.zorluk || 0, i: sonuc(q), konu: q.konu }));
+    // Ardışık kaçırma dizileri (en az 3)
+    const diziler = []; let bas = -1;
+    l.forEach((x, j) => { if (x.i && bas < 0) bas = j; if ((!x.i || j === l.length - 1) && bas >= 0) { const son = x.i ? j : j - 1; if (son - bas + 1 >= 3) diziler.push(l.slice(bas, son + 1)); bas = -1; } });
+    const yari = Math.floor(l.length / 2), A = l.slice(0, yari), B = l.slice(yari);
+    const oe = a => ({ g: a.filter(x => x.i).length, b: a.reduce((t, x) => t + bek({ zorluk: x.z }), 0) });
+    // Zor (3-4) bir soruyu kaçırdıktan sonraki 2 soru (kolay/orta) — toparlanma
+    const sonra = [0, 0], taban = [0, 0];
+    l.forEach(x => { if (x.z <= 2) { taban[1]++; if (x.i) taban[0]++; } });
+    l.forEach((x, j) => { if (x.z >= 3 && x.i) l.slice(j + 1, j + 3).filter(y => y.z <= 2).forEach(y => { sonra[1]++; if (y.i) sonra[0]++; }); });
+    return { ders, l, diziler, ilk: oe(A), son: oe(B), sonra, taban };
+  });
+  const yorum = [];
+  dersler.forEach(d => {
+    d.diziler.forEach(dz => { const bos = dz.filter(x => x.i === "b").length, kolay = dz.filter(x => x.z <= 2).length, sonda = dz[dz.length - 1].no === d.l[d.l.length - 1].no;
+      const ar = `${d.ders} ${dz[0].no}–${dz[dz.length - 1].no}`;
+      if (sonda && bos >= dz.length - 1) yorum.push({ tur: "sure", ders: d.ders, metin: `${ar}: son ${dz.length} soru art arda boş → süre bitti ya da dersin sonuna yetişemedi. Turlama: takıldığı soruyu işaretleyip geçsin, her derse süre hedefi koysun.` });
+      else if (kolay >= Math.ceil(dz.length * 0.6)) yorum.push({ tur: "odak", ders: d.ders, metin: `${ar}: ${dz.length} soru art arda kaçmış ve çoğu kolay/orta → odak kopması. O bölümde dikkat dağılmış ya da bir soruya takılıp moral bozulmuş olabilir; 2–3 soruda bir kısa nefes/duruş molası önerin.` });
+      else yorum.push({ tur: "zorblok", ders: d.ders, metin: `${ar}: zor sorular art arda geldiğinde ${dz.length} soruyu peş peşe kaçırmış → zor blokta takılma. Zor soruda en fazla ortalama sürenin iki katı kalsın, sonra işaretleyip geçsin.` }); });
+    if (d.sonra[1] >= 3 && d.taban[1] >= 4) { const o1 = d.sonra[0] / d.sonra[1], o0 = d.taban[0] / d.taban[1];
+      if (o1 - o0 >= 0.25) yorum.push({ tur: "toparlanma", ders: d.ders, metin: `${d.ders}: zor bir soruyu kaçırdıktan hemen sonra gelen kolay/orta sorularda hata %${Math.round(100 * o1)} (genelde %${Math.round(100 * o0)}) → zor sorudan sonra toparlanmakta zorlanıyor. "Bu soru zordu, sıradakine temiz başlıyorum" cümlesi ve bir nefes.` }); }
+    const fI = d.ilk.g - d.ilk.b, fS = d.son.g - d.son.b, sureVar = yorum.some(x => x.tur === "sure" && x.ders === d.ders);
+    const yaz = v => `${v >= 0 ? "+" : "−"}${f1(Math.abs(v))}`;
+    if (!sureVar && d.l.length >= 8 && fS >= 1.5 && fS - fI >= 2 && d.son.g >= 3) yorum.push({ tur: "dusus", ders: d.ders, metin: `${d.ders}: zorluğa göre beklenene kıyasla ilk yarıda ${yaz(fI)}, ikinci yarıda ${yaz(fS)} soru → dersin ilerleyen sorularında, zorluğun açıklayamadığı bir tempo/dikkat düşüşü var.` });
+    else if (d.l.length >= 8 && fI >= 1.5 && fI - fS >= 2 && d.ilk.g >= 3) yorum.push({ tur: "isinma", ders: d.ders, metin: `${d.ders}: zorluğa göre beklenene kıyasla ilk yarıda ${yaz(fI)}, ikinci yarıda ${yaz(fS)} soru → derse ısınmakta zorlanıyor; ilk soruları acele etmeden, kökü daire içine alarak başlasın.` });
+    const tekBos = d.l.filter((x, j) => x.i === "b" && !(d.l[j - 1] && d.l[j - 1].i) && !(d.l[j + 1] && d.l[j + 1].i));
+    if (tekBos.length >= 2) { const zor = tekBos.filter(x => x.z >= 3).length;
+      yorum.push(zor >= Math.ceil(tekBos.length * 0.6) ? { tur: "strateji", ders: d.ders, metin: `${d.ders}: tek tek boş bıraktığı ${tekBos.length} sorunun ${zor}'${zor === 3 || zor === 4 ? "ü" : zor === 2 || zor === 7 ? "si" : zor === 6 ? "sı" : "i"} zor → zor soruyu atlayıp devam ediyor; doğru strateji, sona dönüp eleme denemesini ekleyin.` }
+        : { tur: "atlama", ders: d.ders, metin: `${d.ders}: tek tek boş bıraktığı ${tekBos.length} sorunun çoğu kolay/orta → atlayıp geri dönmeyi unutmuş olabilir; atladığı soruyu kitapçıkta işaretlesin, sonda dönsün.` }); }
+  });
+  // Kitapçık boyunca: derslerin beklenen-gerçek farkı (yorgunluk)
+  const fark = dersler.map(d => ({ ders: d.ders, f: (d.ilk.g + d.son.g) - (d.ilk.b + d.son.b), n: d.l.length }));
+  if (fark.length >= 3) { const son = fark[fark.length - 1], once = fark.slice(0, -1), ortOnce = once.reduce((t, x) => t + x.f / x.n, 0) / once.length;
+    if (son.f / son.n - ortOnce >= 0.2 && son.f >= 2) yorum.push({ tur: "yorgunluk", ders: son.ders, metin: `Kitapçığın son dersi ${son.ders}'de beklenenden belirgin fazla hata → bölümün sonuna doğru yorgunluk olabilir; deneme sırasında dersler arasında 20 saniyelik duruş ve su molası.` }); }
+  return { dersler, yorum, zo };
+}
+function LgsTempoHaritasi({ kayit }) {
+  const T = useMemo(() => { try { return lgsTempoAnaliz(kayit); } catch (e) { return null; } }, [kayit]);
+  if (!T) return null;
+  const W = 340, pl = 6, pr = 6;
+  return (
+    <div data-testid="lgs-tempo" style={{ marginTop: 8, background: "#FBFAFF", border: "1px solid #DDD6FE", borderRadius: 10, padding: "7px 8px" }}>
+      <div style={{ fontSize: 12.5, fontWeight: 800, color: "#5B21B6" }}>🧭 Soru akışı ve tempo</div>
+      <div style={{ fontSize: 10.5, color: MUTED, margin: "2px 0 4px", lineHeight: 1.4 }}>Sorular kitapçıktaki sırasıyla; renk zorluğu gösterir. <b style={{ color: "#1A8C5B" }}>●</b> kolay <b style={{ color: "#2563EB" }}>●</b> orta <b style={{ color: "#B45309" }}>●</b> zor <b style={{ color: "#991B1B" }}>●</b> çok zor · küçük nokta doğru, <b style={{ color: "#C0392B" }}>✗</b> yanlış, <b>○</b> boş; pembe bant art arda kaçırılanlar.</div>
+      {T.dersler.map(d => { const n = d.l.length, X = j => pl + (n <= 1 ? 0 : j * (W - pl - pr) / (n - 1)), H = 40, y = 15;
+        const dz = new Set(d.diziler.flatMap(a => a.map(x => x.no)));
+        return <div key={d.ders} data-tempo-ders={d.ders} style={{ marginTop: 3 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: TEXT }}>{d.ders} <span style={{ fontWeight: 400, color: MUTED }}>· {d.l.filter(x => x.i === "y").length} yanlış, {d.l.filter(x => x.i === "b").length} boş</span></div>
+          <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
+            {d.diziler.map((a, j) => { const i0 = d.l.findIndex(x => x.no === a[0].no), i1 = d.l.findIndex(x => x.no === a[a.length - 1].no); return <rect key={j} x={X(i0) - 6} y={y - 9} width={X(i1) - X(i0) + 12} height="18" rx="9" fill="#FBCFE8" opacity="0.7" />; })}
+            <line x1={pl} x2={W - pr} y1={y} y2={y} stroke="#CBD5E1" strokeWidth="1.5" />
+            {d.l.map((x, j) => { const r = LGS_ZORLUK_RENK[x.z] || "#94A3B8";
+              return <g key={x.no}>
+                {x.i === "y" ? <><circle cx={X(j)} cy={y} r="6" fill="#fff" stroke={r} strokeWidth="2.2" /><path d={`M${X(j) - 3},${y - 3} L${X(j) + 3},${y + 3} M${X(j) + 3},${y - 3} L${X(j) - 3},${y + 3}`} stroke="#C0392B" strokeWidth="1.8" /></>
+                  : x.i === "b" ? <circle cx={X(j)} cy={y} r="5.5" fill="#fff" stroke={r} strokeWidth="2" strokeDasharray="2 1.6" />
+                  : <circle cx={X(j)} cy={y} r="3.2" fill={r} />}
+                <text x={X(j)} y={y + 19} textAnchor="middle" fontSize="7.5" fontWeight={x.i ? 800 : 400} fill={x.i ? (dz.has(x.no) ? "#BE185D" : TEXT) : "#94A3B8"}>{x.no}</text>
+              </g>; })}
+          </svg>
+        </div>; })}
+      <div data-testid="lgs-tempo-yorum" style={{ marginTop: 5, fontSize: 11.5, lineHeight: 1.5 }}>
+        <b>Ne söylüyor?</b>
+        {T.yorum.length ? T.yorum.map((x, i) => <div key={i} data-tempo-yorum={x.tur} style={{ marginTop: 2 }}>• {x.metin}</div>) : <div style={{ color: MUTED }}>Belirgin bir tempo deseni yok: hatalar soruların zorluğuyla uyumlu dağılmış, art arda kaçırma ya da dersin bir yarısında yığılma görülmüyor.</div>}
+      </div>
+    </div>);
+}
 function szOtopsiSorulari(k) { const D = ["Türkçe", "İnkılap Tarihi", "Din Kültürü", "İngilizce", "Matematik", "Fen Bilimleri"];
   return lgsSorular().filter(q => q.kitapcik === k.kitapcik && ((k.isaret || {})[q.ders] || {})[q.no]).sort((a, b) => (D.indexOf(a.ders) - D.indexOf(b.ders)) || a.no - b.no); }
 function szOtopsiFormHtml(k, ad) {

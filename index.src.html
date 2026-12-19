@@ -44579,11 +44579,19 @@ function lgsKitapcikCoz(t) {
 // Hepsi yerelde hesaplanır; asistan, öğrenci özeti ve Geçmiş LGS paneli aynı özeti kullanır.
 // Çözdür kaydının oturumu: aynı denemenin sayısal ve sözel bölümü (ör. m26122say + m26122soz) tek deneme sayılır
 function lgsOturumAnahtar(kk) { const t = String(kk || ""); return t[0] === "y" ? t : t.replace(/(say|soz)$/, ""); }
+// Çözdür kayıtlarının zaman sırası: MEBİ denemeleri girildiği güne göre değil, denemenin kendi tarihine (ay + sıra) göre sıralanır;
+// böylece MEBİ 2 önce, MEBİ 1 sonra girilse de son deneme MEBİ 2 sayılır. Diğer kitapçıklarda (geçmiş LGS, örnek…) çözdürüldüğü gün esas alınır.
+function lgsCozdurSiraAnahtar(k) {
+  const m = /^m(\d\d)(\d\d)(\d)/.exec(String((k && k.kitapcik) || ""));
+  if (m) return `20${m[1]}${m[2]}15${m[3]}`;
+  try { return ksTarihAnahtar(k && k.tarih) || ""; } catch (e) { return String((k && k.tarih) || ""); }
+}
+function lgsCozdurSirala(l) { return (l || []).slice().sort((a, b) => lgsCozdurSiraAnahtar(a).localeCompare(lgsCozdurSiraAnahtar(b))); }
 function lgsOturumSayisi(kayitlar) { return new Set((kayitlar || []).filter(k => k && k.kitapcik).map(k => lgsOturumAnahtar(k.kitapcik))).size; }
 async function pdrAkademikTakip(ctx, o) {
   const anahtar = o.__anahtar || pdrOgrAnahtar(o.name, o.className, o.numara), v = await lgsDenemeOku(), kayit = (v[anahtar] || []).slice();
   const tk = (t) => { try { return ksTarihAnahtar(t) || ""; } catch (e) { return String(t || ""); } };
-  kayit.sort((a, b) => tk(a.tarih).localeCompare(tk(b.tarih)));
+  kayit.sort((a, b) => lgsCozdurSiraAnahtar(a).localeCompare(lgsCozdurSiraAnahtar(b)));
   const sat = [], kisa = [], beceriAd = (id) => LGS_BECERI[id] ? LGS_BECERI[id][1] : id;
   // Aynı denemenin sayısal ve sözel bölümü (ör. m26122say + m26122soz) TEK deneme sayılır; zaman karşılaştırması yalnız farklı denemeler arasında yapılır
   const oturumAnahtar = lgsOturumAnahtar;
@@ -44696,7 +44704,7 @@ async function ksAsistanCozumYolu(g, ctx, o) {
   };
   const adet = Math.max(1, Math.min(20, parseInt(g.adet) || 8));
   if (o) {
-    const v = await lgsDenemeOku(), l = (v[pdrOgrAnahtar(o.name, o.className, o.numara)] || []).slice().reverse();
+    const v = await lgsDenemeOku(), l = lgsCozdurSirala(v[pdrOgrAnahtar(o.name, o.className, o.numara)] || []).reverse();
     const k0 = g.kitapcik ? lgsKitapcikCoz(g.kitapcik) : null, secili = k0 ? l.filter(x => x.kitapcik === k0) : l;
     if (!secili.length) return l.length ? `Öğrencinin ${g.kitapcik} için Çözdür kaydı yok. Kayıtlı olanlar: ${l.map(x => lgsKitapcikAd(x.kitapcik)).join(", ")}.` : "Öğrencinin Geçmiş LGS → 🧑‍🎓 Çözdür'de işaretlenmiş denemesi yok. Danışman öğrencinin çözdüğü LGS/MEBİ denemesindeki yanlış ve boşları orada işaretlerse soru soru çözüm yolu çıkarılabilir.";
     const b = []; let say = 0;
@@ -44959,8 +44967,7 @@ let PDR_LGS_DENEME = {};
 function lgsCozdurKonuOncelik(kayitlar, adet) {
   const l = (kayitlar || []).filter(k => k && k.kitapcik && k.isaret);
   if (!l.length) return null;
-  const tk = (t) => { try { return ksTarihAnahtar(t) || ""; } catch (e) { return String(t || ""); } };
-  const sirali = l.slice().sort((a, b) => tk(a.tarih).localeCompare(tk(b.tarih))), son3An = [...new Set(sirali.map(k => lgsOturumAnahtar(k.kitapcik)))].slice(-3);
+  const sirali = lgsCozdurSirala(l), son3An = [...new Set(sirali.map(k => lgsOturumAnahtar(k.kitapcik)))].slice(-3);
   const son3 = sirali.filter(k => son3An.includes(lgsOturumAnahtar(k.kitapcik)));
   const K = {}, BEC = {}, TIP = { olumsuz: [0, 0], diger: [0, 0], gorsel: [0, 0] }, ZR = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]];
   son3.forEach((k, i) => { let a; try { a = lgsDenemeAnaliz(k.kitapcik, k.isaret); } catch (e) { return; }
@@ -45177,7 +45184,7 @@ function LgsGecmisPaneli({ seciliAd, ogrAnahtar, onSayfaAc }) {
             <div style={{ fontSize: 12.5, fontWeight: 800, color: "#9A3412" }}>👤 {seciliAd} — çözdüğü geçmiş LGS'ler</div>
             <button data-testid="lgs-takip" onClick={async () => { if (takip) { setTakip(null); return; } try { const t = await pdrAkademikTakip({}, { __anahtar: ogrAnahtar, name: seciliAd }); setTakip(t.metin); } catch (e) { setTakip("Takip özeti çıkarılamadı."); } }} style={{ ...btn, padding: "3px 8px", fontSize: 11, marginTop: 3, background: takip ? "#E0F2FE" : "#fff" }}>📈 Beceri ve konu takibi {takip ? "▲" : "▼"}</button>
             {takip && <div data-testid="lgs-takip-metin" style={{ marginTop: 4, background: "#F0F9FF", border: "1px solid #BAE6FD", borderRadius: 8, padding: "6px 9px", fontSize: 11, lineHeight: 1.5, whiteSpace: "pre-wrap" }}>{takip}<div style={{ color: MUTED, marginTop: 3 }}>Asistana "{seciliAd} hangi konu ve becerilerde eksik?" diye sorduğunuzda aynı takip (Konu Haritası bilgisiyle birlikte) kullanılır.</div></div>}
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 3 }}>{ogrKayit.map((k, i) => <button key={i} data-lgs-deneme-kayit={i} onClick={() => setGoster(g => g === i ? null : i)} style={{ ...btn, padding: "3px 8px", fontSize: 11, background: goster === i ? "#FFEDD5" : "#fff" }}>{lgsKitapcikAd(k.kitapcik).replace(" Bölüm (A kitapçığı)", "")} · {k.tarih}</button>)}</div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 3 }}>{ogrKayit.map((k, i) => [k, i]).sort((x, y) => lgsCozdurSiraAnahtar(y[0]).localeCompare(lgsCozdurSiraAnahtar(x[0])) || (x[0].kitapcik.endsWith("say") ? -1 : 1)).map(([k, i]) => <button key={i} data-lgs-deneme-kayit={i} onClick={() => setGoster(g => g === i ? null : i)} style={{ ...btn, padding: "3px 8px", fontSize: 11, background: goster === i ? "#FFEDD5" : "#fff" }}>{lgsKitapcikAd(k.kitapcik).replace(" Bölüm (A kitapçığı)", "")} · {k.tarih}</button>)}</div>
           </div>)}
         {A && (
           <div data-testid="lgs-deneme-sonuc" style={{ marginTop: 6, background: "#fff", border: "1px solid #FDBA74", borderRadius: 12, padding: "8px 10px", fontSize: 12.5, lineHeight: 1.45 }}>

@@ -55048,10 +55048,179 @@ function PdrAlanKesifPaneli({ ad, sinif, numara, liste, dersler, okulD, testKayi
       <button data-testid="alan-kesif-yazdir" onClick={() => ootBelgeAc(lgsAlanKesifHtml(K, ad, dersler), "Alan ve Meslek Keşif Kartı")} style={{ width: "100%", marginTop: 7, padding: 7, borderRadius: 8, border: "1.5px solid #2563EB", background: "#fff", color: "#1D4ED8", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>🖨 Öğrenciye ver: Alan ve Meslek Keşif Kartı</button>
     </div>);
 }
+// ===== MESLEK UYUMU (beceri parmak izi + çalışma tarzı + meslek profili) =====
+// Kaynak: öğrencinin Çözdür ile soru soru girilen denemeleri. Her sorunun ölçtüğü beceriler ve zorluğu programda var.
+// Hesap cihazda yapılır; AI kullanılmaz.
+const LGS_ZORLUK_AGIRLIK = { 1: 1, 2: 1.5, 3: 2, 4: 2.5 };
+function lgsMeslekBeceriProfili(kayitlar) {
+  const K = (kayitlar || []).filter(k => k && k.kitapcik && k.isaret);
+  const tum = []; // { q, dogru, oturum }
+  K.forEach(k => { const qs = lgsSorular().filter(q => q.kitapcik === k.kitapcik); if (!qs.length) return; const ot = lgsOturumAnahtar(k.kitapcik);
+    qs.forEach(q => { const i = ((k.isaret || {})[q.ders] || {})[q.no]; tum.push({ q, dogru: !i, oturum: ot }); }); });
+  if (tum.length < 20) return null;
+  // Öğrencinin kendi zorluk düzeyine göre başarı oranı (beklenen başarı için)
+  const zp = {}; tum.forEach(x => { const z = x.q.zorluk || 2, a = zp[z] = zp[z] || [0, 0]; a[1]++; if (x.dogru) a[0]++; });
+  const bek = (x) => { const a = zp[x.q.zorluk || 2]; return a && a[1] ? a[0] / a[1] : 0.5; };
+  const olc = (l) => { if (!l.length) return null; let wt = 0, wd = 0, gz = 0, bk = 0; l.forEach(x => { const w = LGS_ZORLUK_AGIRLIK[x.q.zorluk] || 1.5; wt += w; if (x.dogru) wd += w; gz += x.dogru ? 1 : 0; bk += bek(x); });
+    const basariW = Math.round(100 * wd / wt), goreli = (gz - bk) / l.length; // göreli: kendi düzeyine göre fazlası/eksiği (−1…+1)
+    return { n: l.length, dogru: gz, basariW, goreli, skor: Math.max(0, Math.min(100, Math.round(basariW + 50 * goreli))) }; };
+  const otList = [...new Set(tum.map(x => x.oturum))], denemeAnahtar = (ot) => ot.replace(/(say|soz)$/, ""), denemeler = [...new Set(otList.map(denemeAnahtar))];
+  // 1) Beceri parmak izi
+  const beceri = Object.keys(LGS_BECERI).map(b => { const l = tum.filter(x => (x.q.bec || []).includes(b)), o = olc(l); if (!o || o.n < 4) return null;
+    const dd = denemeler.map(d => olc(l.filter(x => denemeAnahtar(x.oturum) === d))).filter(x => x && x.n >= 3);
+    const kalici = dd.length >= 2 ? (dd.every(x => x.goreli >= 0.02) ? "guc" : dd.every(x => x.goreli <= -0.02) ? "zayif" : "degisken") : "tek";
+    const etiket = o.goreli >= 0.1 ? "guclu" : o.goreli <= -0.1 ? "zayif" : "denge";
+    return { id: b, ad: LGS_BECERI[b][0], ...o, etiket, kalici, guven: o.n >= 12 ? "yüksek" : o.n >= 6 ? "orta" : "düşük", denemeler: dd.length }; }).filter(Boolean).sort((a, b) => b.skor - a.skor);
+  // 2) Çalışma tarzı: soru özelliklerine göre (kendi düzeyine göre fazla/eksik)
+  const oz = (k) => (LGS_SORU_OZ.find(x => x[0] === k) || [])[2] || (() => false), has = (k) => (x) => { try { return oz(k)(x.q); } catch (e) { return false; } };
+  const TARZ = [
+    ["uzunMetin", "Uzun metin dayanıklılığı", "Uzun, çok sözcüklü sorularda", has("uzun")],
+    ["gorselTablo", "Görsel ve tablo okuma", "Görsel, tablo ve grafikli sorularda", has("gorsel")],
+    ["cokAsama", "Çok aşamalı düşünme", "Birkaç adımda çözülen sorularda", has("asama")],
+    ["oncul", "Öncül mantığı", "I-II-III öncüllü sorularda", has("oncul")],
+    ["tuzak", "Tuzaklara direnç", "Olumsuz köklü ya da güçlü çeldiricili sorularda", x => has("olumsuz")(x) || has("celdirici")(x)],
+  ];
+  const tarz = TARZ.map(([k, ad, acik, f]) => { const l = tum.filter(f), o = olc(l); if (!o || o.n < 4) return { k, ad, acik, n: l.length, yetersiz: true };
+    return { k, ad, acik, ...o, etiket: o.goreli >= 0.1 ? "guclu" : o.goreli <= -0.1 ? "zayif" : "denge" }; });
+  const genel = olc(tum);
+  return { beceri, tarz, genel, soruSay: tum.length, denemeSay: denemeler.length, oturumSay: otList.length };
+}
+// Meslek–beceri profilleri. Beceri ve yetenek adları O*NET (ABD Çalışma Bakanlığı meslek bilgi ağı) tanımlarından
+// LGS'nin ölçtüğü becerilere uyarlanmıştır (ör. Deductive/Inductive Reasoning → akıl yürütme/çıkarım, Visualization → uzamsal,
+// Reading Comprehension → okuduğunu anlama, Selective Attention → dikkat). Ağırlıklar (1–3) programın yaklaşık değerleridir, resmî puan değildir.
+// Anahtarlar: beceri kimliği (LGS_BECERI), t: çalışma tarzı, d: ders (okul içindeki yer / net)
+const LGS_MESLEK_PROFIL = [
+  // Sayısal — mühendislik, bilişim, fen
+  ["Yazılım / bilgisayar mühendisi", "muh", "SAY", "Yazılım, uygulama ve sistemler tasarlar; problemi adımlara bölüp kodlar.", { prob: 3, muh: 3, temsil: 2, dikkat: 2, ok: 1, "t:cokAsama": 2, "t:oncul": 1, "d:mat": 3, "d:ingilizce": 1 }],
+  ["Elektrik-elektronik mühendisi", "muh", "SAY", "Elektrik ve elektronik devreleri, haberleşme ve enerji sistemlerini tasarlar.", { prob: 3, temsil: 2, bsb: 2, muh: 2, gorsel: 1, "t:cokAsama": 2, "d:mat": 3, "d:fen": 2 }],
+  ["Makine mühendisi", "muh", "SAY", "Makine, motor ve üretim sistemlerini tasarlar, hesaplar ve geliştirir.", { uzam: 3, prob: 2, bsb: 2, temsil: 2, "t:cokAsama": 2, "d:mat": 3, "d:fen": 2 }],
+  ["İnşaat mühendisi", "muh", "SAY", "Bina, köprü, yol gibi yapıları hesaplar ve yapımını yönetir.", { uzam: 3, prob: 2, temsil: 2, gorsel: 1, dikkat: 1, "d:mat": 3, "d:fen": 1 }],
+  ["Mimar", "muh", "SAY", "Yapıları ve mekânları tasarlar; çizim ve modelle düşünür.", { uzam: 3, gorsel: 2, transfer: 2, prob: 1, "t:gorselTablo": 2, "d:mat": 2 }],
+  ["Endüstri mühendisi", "muh", "SAY", "Üretim ve hizmet süreçlerini verilerle inceleyip daha verimli hâle getirir.", { temsil: 3, prob: 2, gorsel: 2, muh: 2, transfer: 1, "t:gorselTablo": 1, "d:mat": 3 }],
+  ["Veri bilimci / istatistikçi", "muh", "SAY", "Büyük verileri çözümler, grafik ve modellerle sonuç çıkarır.", { temsil: 3, gorsel: 3, muh: 2, prob: 2, cik: 1, "t:gorselTablo": 2, "d:mat": 3, "d:ingilizce": 1 }],
+  ["Matematikçi / matematik öğretmeni", "muh", "SAY", "Matematiksel ilişkileri araştırır ya da öğretir.", { muh: 3, prob: 3, temsil: 2, dikkat: 1, "t:cokAsama": 2, "t:oncul": 1, "d:mat": 3 }],
+  ["Fizikçi / fizik mühendisi", "muh", "SAY", "Doğadaki olayların yasalarını deney ve hesapla inceler.", { bsb: 2, prob: 3, temsil: 2, muh: 2, neden: 1, "t:cokAsama": 2, "d:mat": 3, "d:fen": 3 }],
+  ["Pilot", "muh", "SAY", "Uçağı kullanır; göstergeleri izler, hızlı ve doğru karar verir.", { uzam: 3, dikkat: 3, gorsel: 2, prob: 1, "t:gorselTablo": 2, "t:tuzak": 1, "d:mat": 2, "d:ingilizce": 2 }],
+  ["Harita / geomatik mühendisi", "muh", "SAY", "Yeryüzünü ölçer, haritalar ve konum verileri üretir.", { uzam: 2, gorsel: 2, temsil: 2, harita: 2, dikkat: 1, "d:mat": 3 }],
+  ["Kimyager / kimya mühendisi", "muh", "SAY", "Maddelerin yapısını inceler, yeni ürün ve üretim yöntemleri geliştirir.", { bsb: 3, prob: 2, dikkat: 2, temsil: 1, kavram: 1, "d:fen": 3, "d:mat": 2 }],
+  // Sayısal — sağlık, yaşam bilimleri
+  ["Hekim (doktor)", "sag", "SAY", "Hastalıkları teşhis eder ve tedavi eder; çok bilgi ile dikkatli karar verir.", { bsb: 3, kavram: 2, ok: 2, neden: 2, dikkat: 2, cik: 1, "t:uzunMetin": 1, "t:tuzak": 1, "d:fen": 3, "d:mat": 1 }],
+  ["Diş hekimi", "sag", "SAY", "Ağız ve diş sağlığını korur, el becerisi ve dikkat ister.", { uzam: 2, bsb: 2, dikkat: 3, kavram: 2, "d:fen": 3 }],
+  ["Eczacı", "sag", "SAY", "İlaçları hazırlar ve doğru kullanımını anlatır; ayrıntıya çok dikkat ister.", { kavram: 3, bsb: 2, dikkat: 3, "t:tuzak": 2, "d:fen": 3 }],
+  ["Hemşire / ebe", "sag", "SAY", "Hastaların bakımını yapar, tedaviyi uygular ve takip eder.", { kavram: 2, dikkat: 3, transfer: 2, ok: 1, "d:fen": 2 }],
+  ["Fizyoterapist", "sag", "SAY", "Hareket kısıtlılığı olan kişilerin iyileşme programını hazırlar.", { bsb: 2, transfer: 2, kavram: 2, uzam: 1, "d:fen": 2 }],
+  ["Veteriner hekim", "sag", "SAY", "Hayvanların sağlığını korur ve hastalıklarını tedavi eder.", { bsb: 3, kavram: 2, neden: 2, dikkat: 1, "d:fen": 3 }],
+  ["Biyolog / genetikçi", "sag", "SAY", "Canlıları ve kalıtımı laboratuvarda araştırır.", { bsb: 3, neden: 2, gorsel: 2, kavram: 2, "t:gorselTablo": 1, "d:fen": 3 }],
+  ["Beslenme ve diyet uzmanı", "sag", "SAY", "Kişilere sağlıklı beslenme programı hazırlar.", { kavram: 2, bsb: 2, transfer: 2, gorsel: 1, "d:fen": 2 }],
+  // Eşit ağırlık
+  ["Avukat / hâkim", "ea", "EA", "Hukuk kurallarını olaylara uygular, kanıtları tartıp savunma ya da karar yazar.", { cik: 3, kanit: 3, ok: 3, muh: 2, dikkat: 2, soz: 1, "t:uzunMetin": 2, "t:tuzak": 2, "d:turkce": 3, "d:sosyal": 1 }],
+  ["Psikolog", "ea", "EA", "İnsan davranışını ve duygularını inceler, danışmanlık yapar.", { cik: 3, ok: 2, neden: 2, kanit: 2, bsb: 1, "t:uzunMetin": 1, "d:turkce": 2, "d:fen": 1 }],
+  ["Ekonomist", "ea", "EA", "Ekonomik verileri inceler, grafik ve modellerle yorum yapar.", { temsil: 2, gorsel: 3, neden: 2, muh: 2, cik: 1, "t:gorselTablo": 2, "d:mat": 3, "d:turkce": 1 }],
+  ["İşletmeci / yönetici", "ea", "EA", "Bir kurumun planlamasını, bütçesini ve çalışanlarını yönetir.", { transfer: 2, gorsel: 2, neden: 2, prob: 1, temsil: 1, "d:mat": 2, "d:turkce": 2 }],
+  ["Muhasebeci / mali müşavir", "ea", "EA", "Kurumların hesaplarını, vergisini ve mali tablolarını hazırlar.", { dikkat: 3, temsil: 2, gorsel: 2, prob: 1, "t:tuzak": 1, "d:mat": 3 }],
+  ["Sınıf / okul öncesi öğretmeni", "ea", "EA", "Çocuklara temel bilgileri ve becerileri öğretir.", { ok: 2, transfer: 3, cik: 1, soz: 1, "d:turkce": 2, "d:mat": 1 }],
+  ["Psikolojik danışman (rehber öğretmen)", "ea", "EA", "Öğrencilerin kendini tanımasına, sorunlarını çözmesine yardım eder.", { cik: 2, ok: 2, neden: 2, transfer: 2, "t:uzunMetin": 1, "d:turkce": 2 }],
+  ["Uluslararası ilişkiler uzmanı", "ea", "EA", "Ülkeler arası siyasi ve ekonomik ilişkileri inceler.", { neden: 3, kron: 2, ok: 2, cik: 2, kanit: 1, "d:sosyal": 2, "d:ingilizce": 2, "d:turkce": 2 }],
+  ["Şehir ve bölge planlamacı", "ea", "EA", "Kentlerin yerleşim, ulaşım ve yeşil alan planlarını hazırlar.", { harita: 2, uzam: 2, gorsel: 2, neden: 1, "t:gorselTablo": 1, "d:mat": 2 }],
+  ["Sosyal hizmet uzmanı", "ea", "EA", "Desteğe ihtiyacı olan kişi ve ailelerle çalışır, hizmetlere ulaştırır.", { transfer: 3, cik: 2, ok: 2, neden: 1, "d:turkce": 2 }],
+  // Sözel
+  ["Gazeteci / editör", "soz", "SÖZ", "Haber toplar, doğrular ve açık bir dille yazar.", { ok: 3, soz: 2, kanit: 3, cik: 2, neden: 1, "t:uzunMetin": 2, "d:turkce": 3, "d:sosyal": 1 }],
+  ["Tarihçi / arkeolog", "soz", "SÖZ", "Geçmişi belgelerden ve kazılardan araştırır.", { kron: 3, neden: 3, ok: 2, kanit: 2, "t:uzunMetin": 1, "d:sosyal": 3, "d:turkce": 2 }],
+  ["Türk dili ve edebiyatı öğretmeni / yazar", "soz", "SÖZ", "Dil ve edebiyatı öğretir ya da yazı ve kitap yazar.", { ok: 3, soz: 3, dil: 2, cik: 2, "t:uzunMetin": 2, "d:turkce": 3 }],
+  ["Coğrafyacı", "soz", "SÖZ", "Yeryüzünü, iklimi ve nüfusu harita ve verilerle inceler.", { harita: 3, gorsel: 2, neden: 2, "t:gorselTablo": 2, "d:sosyal": 2, "d:fen": 1 }],
+  ["Sosyolog", "soz", "SÖZ", "Toplumu, grupları ve toplumsal değişimi araştırır.", { neden: 3, cik: 2, kanit: 2, gorsel: 1, "d:sosyal": 2, "d:turkce": 2 }],
+  ["Halkla ilişkiler / iletişim uzmanı", "soz", "SÖZ", "Kurumların kamuoyuyla iletişimini planlar ve yürütür.", { soz: 2, transfer: 2, ok: 2, cik: 1, "d:turkce": 3 }],
+  // Yabancı dil
+  ["Mütercim-tercüman", "dil", "DİL", "Yazılı ve sözlü metinleri bir dilden ötekine aktarır.", { soz: 3, dil: 3, ok: 3, dikkat: 2, "t:uzunMetin": 1, "d:ingilizce": 3, "d:turkce": 2 }],
+  ["Yabancı dil öğretmeni", "dil", "DİL", "Yabancı dili öğretir; dil bilgisini ve iletişimi geliştirir.", { soz: 2, dil: 2, ok: 2, transfer: 2, "d:ingilizce": 3, "d:turkce": 1 }],
+  ["Turist rehberi", "dil", "DİL", "Turistlere tarihi ve kültürel yerleri yabancı dilde tanıtır.", { soz: 2, kron: 2, harita: 1, transfer: 2, "d:ingilizce": 3, "d:sosyal": 1 }],
+  ["Diplomat", "dil", "DİL", "Ülkesini yurt dışında temsil eder, görüşme ve antlaşmalar yürütür.", { neden: 2, ok: 2, soz: 2, cik: 2, kron: 1, "d:ingilizce": 3, "d:sosyal": 2, "d:turkce": 2 }],
+];
+const LGS_MESLEK_DERS_AD = { mat: "Matematik", fen: "Fen", turkce: "Türkçe", sosyal: "İnkılap Tarihi", din: "Din Kültürü", ingilizce: "İngilizce" };
+// Uyum: meslek ağırlıklarına göre öğrencinin beceri (%55), çalışma tarzı (%15) ve ders (%30) puanlarının ağırlıklı ortalaması.
+// Ölçülemeyen boyutlar hesaba girmez; ağırlıkların en az %60'ı ölçülemiyorsa meslek "veri yetersiz" sayılır.
+function lgsMeslekUyum(P, dersPuan, hedefler) {
+  if (!P) return [];
+  const bec = {}, tz = {}; P.beceri.forEach(b => { bec[b.id] = b; }); P.tarz.filter(t => !t.yetersiz).forEach(t => { tz[t.k] = t; });
+  const hedefAd = (hedefler || []).map(h => ksSade(h.ad || "").trim()).filter(x => x.length >= 3);
+  return LGS_MESLEK_PROFIL.map(([ad, alan, puanTuru, ne, W]) => {
+    const parca = { bec: [0, 0], tarz: [0, 0], ders: [0, 0] }; let toplamW = 0, olcW = 0; const katki = [];
+    Object.entries(W).forEach(([k, w]) => { toplamW += w;
+      let s = null, tur = "bec", et = "";
+      if (k.startsWith("t:")) { tur = "tarz"; const t = tz[k.slice(2)]; if (t) { s = t.skor; et = t.ad; } }
+      else if (k.startsWith("d:")) { tur = "ders"; const v = (dersPuan || {})[k.slice(2)]; if (v != null) { s = v; et = LGS_MESLEK_DERS_AD[k.slice(2)] || k.slice(2); } }
+      else { const b = bec[k]; if (b && b.n >= 4) { s = b.skor; et = b.ad; } else et = (LGS_BECERI[k] || [k])[0]; }
+      if (s == null) { katki.push({ k, tur, ad: et, w, s: null }); return; }
+      olcW += w; parca[tur][0] += w * s; parca[tur][1] += w; katki.push({ k, tur, ad: et, w, s }); });
+    const pa = (p) => p[1] ? p[0] / p[1] : null, cB = pa(parca.bec), cT = pa(parca.tarz), cD = pa(parca.ders);
+    const bilesen = [[cB, 0.55], [cT, 0.15], [cD, 0.30]].filter(x => x[0] != null), bw = bilesen.reduce((t, x) => t + x[1], 0);
+    const uyum = bw ? Math.round(bilesen.reduce((t, x) => t + x[0] * x[1], 0) / bw) : null, kapsam = toplamW ? olcW / toplamW : 0;
+    const guclu = katki.filter(x => x.s != null && x.s >= 60).sort((a, b) => b.w * b.s - a.w * a.s).slice(0, 3);
+    const gelistir = katki.filter(x => x.s != null && x.s < 50 && x.w >= 2).sort((a, b) => b.w - a.w || a.s - b.s).slice(0, 2);
+    const olcmez = katki.filter(x => x.s == null && x.w >= 2).map(x => x.ad);
+    const ms = ksSade(ad), hedef = hedefAd.some(h => ms.includes(h.split(/\s+/)[0]) || h.includes(ms.split(/\s+/)[0]));
+    return { ad, alan, puanTuru, ne, uyum, kapsam, yetersiz: kapsam < 0.6 || uyum == null, guclu, gelistir, olcmez, hedef };
+  }).sort((a, b) => (a.yetersiz - b.yetersiz) || (b.uyum || 0) - (a.uyum || 0));
+}
+// LGS Analizi → 🎯 Meslek uyumu bölümü
+function PdrMeslekUyumBolumu({ cz, liste, dersler, okulD, profil, ad, sinif, numara, kutu, B, V, K: Kir, A: Alt }) {
+  const [tumu, setTumu] = useState(false), [becTum, setBecTum] = useState(false);
+  const P = useMemo(() => { try { return lgsMeslekBeceriProfili(cz); } catch (e) { return null; } }, [cz]);
+  const AK = useMemo(() => { try { return (liste || []).length ? lgsAlanKesif({ ogrId: ad + "|" + (sinif || "") + "|" + (numara || ""), liste, dersler, okulD, kayitlar: cz, profil }) : null; } catch (e) { return null; } }, [liste, dersler, okulD, cz, profil, ad, sinif, numara]);
+  const M = useMemo(() => P ? lgsMeslekUyum(P, AK ? AK.dersPuan : {}, AK ? AK.hedefler : []) : [], [P, AK]);
+  if (!P) return <div data-testid="lgs-analiz-yok" style={{ ...kutu, color: MUTED }}>Meslek uyumu için Çözdür ile soru soru işaretlenmiş en az 20 soru gerekiyor. Çözdür'den deneme ekleyin.</div>;
+  const ETK = { guclu: ["belirgin güç", "#166534", "#DCFCE7"], denge: ["dengeli", "#334155", "#F1F5F9"], zayif: ["görece zayıf", "#991B1B", "#FEE2E2"] };
+  const KAL = { guc: "iki denemede de güçlü (kalıcı)", zayif: "iki denemede de zayıf (kalıcı)", degisken: "denemeden denemeye değişiyor", tek: "tek denemeye dayanıyor" };
+  const cubuk = (v, r) => <span style={{ display: "inline-block", width: 70, height: 7, background: "#E2E8F0", borderRadius: 6, overflow: "hidden", verticalAlign: "middle" }}><span style={{ display: "block", width: `${Math.max(3, v)}%`, height: "100%", background: r }} /></span>;
+  const genelGuven = P.soruSay >= 150 && P.denemeSay >= 2 ? "yüksek" : P.soruSay >= 80 ? "orta" : "düşük";
+  const iyi = M.filter(m => !m.yetersiz), ilk = iyi.slice(0, 5), hedefler = M.filter(m => m.hedef && !ilk.includes(m));
+  const becL = becTum ? P.beceri : P.beceri.slice(0, 6);
+  const meslekKart = (m, i) => <div key={m.ad} data-meslek={m.ad} style={{ background: "#fff", border: `1.5px solid ${m.hedef ? "#16A34A" : "#E2E8F0"}`, borderRadius: 9, padding: "6px 8px", marginBottom: 6, textAlign: "left" }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+      <span style={{ flex: 1, fontWeight: 800, fontSize: 13, color: "#0F172A" }}>{i != null ? `${i + 1}. ` : ""}{m.hedef ? "🎯 " : ""}{m.ad}</span>
+      <span style={{ background: m.uyum >= 70 ? "#16A34A" : m.uyum >= 55 ? "#2563EB" : "#64748B", color: "#fff", borderRadius: 10, padding: "1px 8px", fontWeight: 800, fontSize: 12 }}>%{m.uyum} uyum</span></div>
+    <div style={{ fontSize: 11, color: MUTED }}>{(LGS_ALAN_TANIM.find(a => a.key === m.alan) || {}).kisa || m.alan} · puan türü {m.puanTuru}{m.hedef ? " · hedef mesleği" : ""}</div>
+    <div style={{ fontSize: 12, marginTop: 2 }}>{m.ne}</div>
+    {m.guclu.length > 0 && <div style={{ fontSize: 12, marginTop: 2 }}>{B("Neden uygun:")} {Alt(`Güçlü olduğu ${m.guclu.map(x => x.ad + " (" + x.s + ")").join(", ")} bu meslekte çok kullanılır.`)}</div>}
+    {m.gelistir.length > 0 && <div style={{ fontSize: 12, marginTop: 2 }}>{B("Geliştirirse daha uygun olur:")} {Kir(m.gelistir.map(x => x.ad + " (" + x.s + ")").join(", "))}</div>}
+    {m.olcmez.length > 0 && <div style={{ fontSize: 10.5, color: MUTED, marginTop: 2 }}>Denemelerle ölçülemeyen ama bu meslekte önemli: {m.olcmez.join(", ")}.</div>}
+  </div>;
+  return (<div data-testid="lgs-analiz-meslek">
+    <div style={{ ...kutu, marginBottom: 8 }}>
+      <div>{B("Dayanak:")} {V(`Çözdür ile işaretlenen ${P.denemeSay} deneme (${P.oturumSay} oturum), ${P.soruSay} soru`, "md")}; her sorunun ölçtüğü beceri ve zorluğu. Güvenilirlik: <b>{genelGuven}</b>.{P.denemeSay < 2 ? " Bir deneme daha girilirse sonuç sağlamlaşır." : ""}</div>
+    </div>
+    <div style={{ ...kutu, marginBottom: 8 }} data-testid="meslek-beceri-izi">
+      <div style={{ marginBottom: 3 }}>{B("🧬 Beceri parmak izi")}</div>
+      <div style={{ fontSize: 11, color: MUTED, marginBottom: 4, textAlign: "left" }}>Puan (0–100): zor sorular daha çok sayılarak hesaplanan başarı, öğrencinin kendi genel düzeyine göre güç ya da zayıflıkla birlikte. "Belirgin güç" = kendi düzeyinden açıkça iyi.</div>
+      {becL.map(b => { const e = ETK[b.etiket]; return <div key={b.id} data-beceri={b.id} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, marginBottom: 3, textAlign: "left" }}>
+        <span style={{ flex: "1 1 40%" }}>{b.ad}</span>{cubuk(b.skor, e[1])}<b style={{ width: 24, textAlign: "right" }}>{b.skor}</b>
+        <span title={KAL[b.kalici]} style={{ background: e[2], color: e[1], borderRadius: 8, padding: "0 6px", fontSize: 10.5, fontWeight: 700, whiteSpace: "nowrap" }}>{e[0]}{b.kalici === "guc" || b.kalici === "zayif" ? " ✓" : ""}</span>
+        <span style={{ fontSize: 10, color: MUTED, width: 34, textAlign: "right" }}>{b.n} s.</span></div>; })}
+      {P.beceri.length > 6 && <button onClick={() => setBecTum(v => !v)} style={{ fontSize: 11, color: "#4338CA", background: "none", border: "none", cursor: "pointer", padding: 0 }}>{becTum ? "▲ daha az göster" : `▼ bütün beceriler (${P.beceri.length})`}</button>}
+      <div style={{ fontSize: 10.5, color: MUTED, marginTop: 2, textAlign: "left" }}>✓ iki denemede de aynı yönde (kalıcı). s. = o beceriyi ölçen soru sayısı.</div>
+    </div>
+    <div style={{ ...kutu, marginBottom: 8 }} data-testid="meslek-calisma-tarzi">
+      <div style={{ marginBottom: 3 }}>{B("🧠 Çalışma tarzı (soru türüne göre)")}</div>
+      {P.tarz.map(t => <div key={t.k} data-tarz={t.k} style={{ fontSize: 12, marginBottom: 3, textAlign: "left" }}>
+        <b>{t.ad}:</b> {t.yetersiz ? <span style={{ color: MUTED }}>bu tür soru az ({t.n}); ölçülemedi.</span>
+          : <>{t.acik} {t.n} sorunun {t.dogru} tanesini doğru yaptı; kendi düzeyine göre {t.etiket === "guclu" ? Alt("daha başarılı") : t.etiket === "zayif" ? Kir("daha zorlanıyor") : "benzer"}.</>}</div>)}
+    </div>
+    <div style={{ ...kutu, marginBottom: 8 }} data-testid="meslek-liste">
+      <div style={{ marginBottom: 4 }}>{B("🎯 Becerilerine en uyumlu meslekler")}</div>
+      {ilk.length ? ilk.map((m, i) => meslekKart(m, i)) : <div style={{ color: MUTED }}>Uyum hesaplamak için yeterli veri yok.</div>}
+      {(() => { const varAlan = new Set(ilk.map(m => m.alan)), diger = LGS_ALAN_TANIM.filter(a => !varAlan.has(a.key)).map(a => iyi.find(m => m.alan === a.key)).filter(Boolean);
+        return diger.length ? <div data-testid="meslek-diger-alan" style={{ fontSize: 12, margin: "2px 0 6px", textAlign: "left" }}>{B("Diğer alanlarda en uyumlu:")} {diger.map((m, i) => <React.Fragment key={m.ad}>{i ? " · " : ""}<b>{m.ad}</b> <span style={{ color: MUTED }}>({(LGS_ALAN_TANIM.find(a => a.key === m.alan) || {}).kisa}, %{m.uyum})</span></React.Fragment>)}</div> : null; })()}
+      {hedefler.length > 0 && <><div style={{ fontSize: 12, fontWeight: 700, margin: "4px 0" }}>Hedef mesleği:</div>{hedefler.map(m => m.yetersiz ? <div key={m.ad} style={{ fontSize: 12 }}>🎯 {m.ad}: denemelerle yeterince ölçülemedi.</div> : meslekKart(m, null))}</>}
+      <button data-testid="meslek-tumu" onClick={() => setTumu(v => !v)} style={{ fontSize: 11.5, color: "#4338CA", background: "none", border: "none", cursor: "pointer", padding: 0 }}>{tumu ? "▲ listeyi kapat" : `▼ bütün meslekler (${M.length})`}</button>
+      {tumu && <div style={{ marginTop: 4 }}>{M.map(m => <div key={m.ad} style={{ display: "flex", gap: 6, fontSize: 11.5, alignItems: "center", textAlign: "left" }}><span style={{ flex: 1 }}>{m.hedef ? "🎯 " : ""}{m.ad}</span>{m.yetersiz ? <span style={{ color: MUTED }}>veri yetersiz</span> : <>{cubuk(m.uyum, "#4F46E5")}<b style={{ width: 30, textAlign: "right" }}>%{m.uyum}</b></>}</div>)}</div>}
+    </div>
+    <div style={{ fontSize: 10.5, color: MUTED, lineHeight: 1.45, textAlign: "left" }}>Bu bir yönlendirme önerisidir, karar değildir. MEBİ yalnız akademik becerileri ölçer; sosyal, sanatsal ve bedensel yetenekler burada görünmez, ilgi ve eğilim testiyle birlikte değerlendirin. Meslek–beceri eşleştirmesi O*NET (ABD Çalışma Bakanlığı meslek bilgi ağı) yetenek ve beceri tanımlarından uyarlanmıştır; ağırlıklar programın yaklaşık değerleridir.</div>
+  </div>);
+}
 // ===== ÖZET: LGS ANALİZİ KUTUSU =====
 // Öğrencinin bütün LGS çalışmalarını (denemeler, beceri-konu takibi, soru otopsisi, tempo, AI koç, alan keşfi) tek kutuda,
 // ayrı bölümler hâlinde gösterir. Yalnız kaydedilmiş sonuçlar ve cihazda yapılan hesaplar görünür; AI burada hiç çalışmaz.
-const PDR_LGS_ANALIZ_BOLUM = [["deneme", "📈", "Denemeler"], ["beceri", "🧩", "Beceri ve konu"], ["otopsi", "🗣", "Soru otopsisi"], ["tempo", "⏱️", "Tempo"], ["koc", "🤖", "AI koç"], ["alan", "🧭", "Alan ve meslek"]];
+const PDR_LGS_ANALIZ_BOLUM = [["deneme", "📈", "Denemeler"], ["beceri", "🧩", "Beceri ve konu"], ["otopsi", "🗣", "Soru otopsisi"], ["tempo", "⏱️", "Tempo"], ["koc", "🤖", "AI koç"], ["alan", "🧭", "Alan ve meslek"], ["meslek", "🎯", "Meslek uyumu"]];
 function pdrLgsGit(d) { try { window.dispatchEvent(new CustomEvent("pdr-lgs-git", { detail: d })); } catch (e) {} }
 function PdrLgsAnalizKutusu({ ad, sinif, numara, liste, dersler, okulD, testKayitlari, profil, onSekme, sekme }) {
   const lgsMi = (dersler || []).some(d => d.key === "mat") && (dersler || []).some(d => d.key === "turkce");
@@ -55068,16 +55237,17 @@ function PdrLgsAnalizKutusu({ ad, sinif, numara, liste, dersler, okulD, testKayi
   const g = useMemo(() => l.length >= 2 ? pdrDenemeGidisat(l, dersler) : null, [liste, dersler]);
   if (!lgsMi || !ad) return null;
   const son = l[l.length - 1], y = g && g.yon ? PDR_DENEME_YON[g.yon] : null;
-  const var_ = { deneme: l.length > 0, beceri: !!(cz && cz.length), otopsi: !!(sz && sz.length), tempo: !!(cz && cz.length), koc: !!koc, alan: l.length > 0 };
+  const var_ = { deneme: l.length > 0, beceri: !!(cz && cz.length), otopsi: !!(sz && sz.length), tempo: !!(cz && cz.length), koc: !!koc, alan: l.length > 0, meslek: !!(cz && cz.length) };
   const aktif = bolum || PDR_LGS_ANALIZ_BOLUM.map(b => b[0]).find(k => var_[k]) || "deneme";
   const git = (k) => {
     if (k === "deneme" || k === "alan") { onSekme && onSekme("deneme"); return; }
+    if (k === "meslek") { pdrLgsGit({ ad, sinif, numara, tab: "konu_haritasi", cozdur: true, kaydir: "lgs-gecmis" }); return; }
     if (k === "koc") { pdrLgsGit({ ad, sinif, numara, tab: "deneme", planAc: true, kaydir: "lgs-plan-ai" }); return; }
     if (k === "otopsi") { pdrLgsGit({ ad, sinif, numara, tab: "net_haritasi", kaydir: "sinav-zihni" }); return; }
     pdrLgsGit({ ad, sinif, numara, tab: "konu_haritasi", cozdur: true, kaydir: "lgs-gecmis" });
   };
-  const gitAd = { deneme: "Deneme sekmesine git", alan: "Deneme sekmesine git", koc: "Çalışma programına git", beceri: "Çözdür'e git", otopsi: "Sınav Zihni'ne git", tempo: "Çözdür'e git" };
-  const yokMetin = { deneme: "Bu yıl deneme girilmemiş.", alan: "Alan keşfi için deneme neti gerekiyor.", beceri: "Henüz Çözdür ile soru soru işaretlenmiş deneme yok.", otopsi: "Henüz soru otopsisi yapılmamış.", tempo: "Henüz Çözdür kaydı yok; tempo haritası Çözdür'deki işaretlerden çıkar.", koc: "AI koç değerlendirmesi henüz yapılmamış. Çalışma programındaki \"Koç değerlendirmesi yap\" ile yapılır." };
+  const gitAd = { deneme: "Deneme sekmesine git", alan: "Deneme sekmesine git", koc: "Çalışma programına git", meslek: "Çözdür'e git (deneme ekle)", beceri: "Çözdür'e git", otopsi: "Sınav Zihni'ne git", tempo: "Çözdür'e git" };
+  const yokMetin = { deneme: "Bu yıl deneme girilmemiş.", alan: "Alan keşfi için deneme neti gerekiyor.", beceri: "Henüz Çözdür ile soru soru işaretlenmiş deneme yok.", otopsi: "Henüz soru otopsisi yapılmamış.", tempo: "Henüz Çözdür kaydı yok; tempo haritası Çözdür'deki işaretlerden çıkar.", meslek: "Meslek uyumu için Çözdür ile soru soru işaretlenmiş deneme gerekiyor (en az 20 soru). Çözdür'den deneme ekleyin.", koc: "AI koç değerlendirmesi henüz yapılmamış. Çalışma programındaki \"Koç değerlendirmesi yap\" ile yapılır." };
   // Görüşme notlarındaki görünüm: açık zemin, solda yeşil şerit, iki yana yaslı metin, altı çizili koyu başlıklar, sayılar kalın
   const kutu = { fontSize: 12.5, color: TEXT, lineHeight: 1.62, background: "#F5F8F7", border: "1px solid #E4ECE8", borderLeft: `4px solid ${ACCENT}`, borderRadius: 8, padding: "8px 10px", textAlign: "justify", hyphens: "auto", WebkitHyphens: "auto" };
   const B = (t) => <span data-not-baslik style={PDR_BASLIK_STIL}>{t}</span>, V = (t, k) => pdrVurguSatirIci(String(t == null ? "" : t), k || "v"), K = (t) => <span style={PDR_VURGU_KIRMIZI}>{t}</span>, A = (t) => <span style={PDR_VURGU_ALT}>{t}</span>;
@@ -55146,6 +55316,7 @@ function PdrLgsAnalizKutusu({ ad, sinif, numara, liste, dersler, okulD, testKayi
       {koc.danismanaNot && <div style={satir}>{B("Sana not:")} {V(koc.danismanaNot, "dn")}</div>}
       <div style={{ fontSize: 10.5, color: MUTED }}>{koc.model} · {koc.tarih} · kaydedilmiş değerlendirme</div>
     </div>; }
+    if (aktif === "meslek") return cz == null ? yukleniyor : !var_.meslek ? null : <PdrMeslekUyumBolumu cz={cz} liste={l} dersler={dersler} okulD={okulD} profil={profil} ad={ad} sinif={sinif} numara={numara} kutu={kutu} B={B} V={V} K={K} A={A} />;
     if (aktif === "alan") return !var_.alan ? null : <PdrAlanKesifPaneli ad={ad} sinif={sinif} numara={numara} liste={l} dersler={dersler} okulD={okulD} testKayitlari={testKayitlari} profil={profil} />;
     return null;
   };

@@ -55188,6 +55188,28 @@ const LGS_MESLEK_EGITIM_YOLU = {
   "Turizm / otel işletmecisi": "Meslek lisesi (Konaklama ve Seyahat Hizmetleri), önlisans ya da lisans",
   "Hemşire / ebe": "Lisans (sağlık lisesi kapanmıştır; hemşirelik lisans programıdır)",
 };
+// MYK (Mesleki Yeterlilik Kurumu) bağlantısı — myk.gov.tr ulusal meslek standartları/yeterlilikleri ve belge zorunluluğu tebliğleri
+// (son değişiklik: Resmî Gazete 23.03.2026). Zorunlu işlerde alanına/dalına uygun MEB meslek lisesi, üniversite mesleki-teknik
+// bölüm diploması ya da ustalık belgesi MYK belgesi yerine geçer. Yalnız doğrulanan meslekler yazılmıştır.
+const LGS_MESLEK_MYK = {
+  "Elektrik-elektronik teknisyeni": { std: "Elektrik Tesisatçısı (Seviye 3, 4, 5), Elektrik Pano Montajcısı, Elektronik ve Elektrikli Ürünler Servisçisi (Seviye 4)", zorunlu: "evet" },
+  "Otomotiv / makine teknisyeni": { std: "Otomotiv Mekanikçisi (Seviye 4), Otomotiv Elektrikçisi (Seviye 4), Otomotiv Elektromekanikçisi (Seviye 5)", zorunlu: "kismen", not: "hibrit ve elektrikli araç bakım-onarımı gibi işlerde belge zorunlu" },
+  "Bilgisayar programcısı / teknikeri": { std: "Yazılım Uygulama ve Destek Elemanı (Seviye 4), Bilgisayar Donanım Elemanı (Seviye 4, 5), Sistem Yöneticisi (Seviye 5)", zorunlu: "hayir" },
+  "Yapay zekâ / siber güvenlik uzmanı": { std: "Yapay Zekâ Programcısı ve Yapay Zekâ Sistem Analisti (Seviye 5)", zorunlu: "hayir" },
+  "Mekatronik mühendisi": { std: "Lise/önlisans düzeyinde: Mekatronik Sistem Operatörü (Seviye 4)", zorunlu: "hayir" },
+  "Turizm / otel işletmecisi": { std: "Kat Hizmetleri Sorumlusu (Seviye 4), Seyahat Acentası Satış Görevlisi (Seviye 4)", zorunlu: "hayir" },
+  "Tıbbi laboratuvar teknikeri": { saglik: true }, "Paramedik / acil tıp teknikeri": { saglik: true }, "Radyoloji teknikeri": { saglik: true },
+  "Pilot": { lisans: true }, "Hava trafik kontrolörü": { lisans: true }, "Gemi kaptanı / deniz ulaştırma": { lisans: true },
+};
+function lgsMeslekMykMetni(ad, sen) {
+  const m = LGS_MESLEK_MYK[ad]; if (!m) return "";
+  if (m.saglik) return "Diploma ile yapılan bir sağlık mesleğidir; MYK belgesiyle değil, ilgili okul diplomasıyla çalışılır.";
+  if (m.lisans) return "Bu meslekte çalışmak için havacılık ya da denizcilik otoritesinin verdiği lisans / yeterlilik belgesi gerekir.";
+  const z = m.zorunlu === "evet" ? `Bu işlerde MYK belgesi zorunlu; ${sen ? "alanına uygun meslek lisesi ya da meslek yüksekokulu diploman" : "alanına/dalına uygun meslek lisesi ya da meslek yüksekokulu diploması"} belge yerine geçer.`
+    : m.zorunlu === "kismen" ? `Bazı işlerde (${m.not}) MYK belgesi zorunlu; alanına uygun meslek lisesi ya da meslek yüksekokulu diploması belge yerine geçer.`
+    : "MYK belgesi isteğe bağlıdır; iş başvurusunda yetkinliği gösterir.";
+  return `MYK ulusal yeterlilikleri: ${m.std}. ${z}`;
+}
 const LGS_MESLEK_DERS_AD = { mat: "Matematik", fen: "Fen", turkce: "Türkçe", sosyal: "İnkılap Tarihi", din: "Din Kültürü", ingilizce: "İngilizce" };
 // Uyum: meslek ağırlıklarına göre öğrencinin beceri (%55), çalışma tarzı (%15) ve ders (%30) puanlarının ağırlıklı ortalaması.
 // Ölçülemeyen boyutlar hesaba girmez; ağırlıkların en az %60'ı ölçülemiyorsa meslek "veri yetersiz" sayılır.
@@ -55195,6 +55217,12 @@ function lgsMeslekUyum(P, dersPuan, hedefler) {
   if (!P) return [];
   const bec = {}, tz = {}; P.beceri.forEach(b => { bec[b.id] = b; }); P.tarz.filter(t => !t.yetersiz).forEach(t => { tz[t.k] = t; });
   const hedefAd = (hedefler || []).map(h => ksSade(h.ad || "").trim()).filter(x => x.length >= 3);
+  // Hedef–meslek eşleşmesi: sözcük örtüşmesi en yüksek meslek(ler) seçilir ("elektrik teknisyeni" mühendisi değil teknisyeni bulur)
+  const kok = (w) => w.slice(0, Math.max(4, Math.min(w.length, 6))), sozler = (t) => ksSade(t).split(/[^a-z0-9]+/).filter(w => w.length >= 3 && !["olmak", "istiyorum", "veya", "ile"].includes(w));
+  const hedefEs = new Set(); hedefAd.forEach(h => { const hs = sozler(h); if (!hs.length) return; let en = 0, l = [];
+    // tam sözcük eşleşmesi 2, ortak kök 1 puan
+    LGS_MESLEK_PROFIL.forEach(r => { const ms = sozler(r[0]), es = (m, w) => m === w || m === w + "i" || m === w + "si" || w === m + "i" || w === m + "si", n = hs.reduce((t, w) => t + (ms.some(m => es(m, w)) ? 2 : ms.some(m => kok(m).startsWith(kok(w)) || kok(w).startsWith(kok(m))) ? 1 : 0), 0); if (n > en) { en = n; l = [r[0]]; } else if (n === en && n > 0) l.push(r[0]); });
+    if (en > 0) l.forEach(x => hedefEs.add(x)); });
   return LGS_MESLEK_PROFIL.map(([ad, alan, puanTuru, ne, W]) => {
     const parca = { bec: [0, 0], tarz: [0, 0], ders: [0, 0] }; let toplamW = 0, olcW = 0; const katki = [];
     Object.entries(W).forEach(([k, w]) => { toplamW += w;
@@ -55210,7 +55238,7 @@ function lgsMeslekUyum(P, dersPuan, hedefler) {
     const guclu = katki.filter(x => x.s != null && x.s >= 60).sort((a, b) => b.w * b.s - a.w * a.s).slice(0, 3);
     const gelistir = katki.filter(x => x.s != null && x.s < 50 && x.w >= 2).sort((a, b) => b.w - a.w || a.s - b.s).slice(0, 2);
     const olcmez = katki.filter(x => x.s == null && x.w >= 2).map(x => x.ad);
-    const ms = ksSade(ad), hedef = hedefAd.some(h => ms.includes(h.split(/\s+/)[0]) || h.includes(ms.split(/\s+/)[0]));
+    const hedef = hedefEs.has(ad);
     return { ad, alan, puanTuru, ne, uyum, kapsam, yetersiz: kapsam < 0.6 || uyum == null, guclu, gelistir, olcmez, hedef };
   }).sort((a, b) => (a.yetersiz - b.yetersiz) || (b.uyum || 0) - (a.uyum || 0));
 }
@@ -55278,7 +55306,7 @@ function lgsMeslekUyumHtml({ P, M, ilgiVar, Y, kaynaklar }, ad) {
   const hedefM = M.filter(m => m.hedef && !ilk.includes(m) && !m.yetersiz);
   const alanAd = k => (LGS_ALAN_TANIM.find(a => a.key === k) || {}).kisa || k;
   const meslekKutu = (m, i) => `<div class="kutu"${m.hedef ? ' style="border-left-color:#16A34A"' : ""}><div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><b style="font-size:13.5px">${i != null ? (i + 1) + ". " : ""}${m.hedef ? "🎯 " : ""}${E(m.ad)}</b><span class="rozet" style="background:${m.uyum >= 70 ? "#16A34A" : m.uyum >= 55 ? "#2563EB" : "#64748B"}">%${m.uyum} uyum</span></div>
-    <div class="kucuk">${E(alanAd(m.alan))} · üniversitede puan türü ${E(m.puanTuru)}${m.hedef ? " · hedef mesleğim" : ""}</div><div>${E(m.ne)}</div>${LGS_MESLEK_EGITIM_YOLU[m.ad] ? `<div class="kucuk" style="color:#0F766E">🎓 Eğitim yolu: ${E(LGS_MESLEK_EGITIM_YOLU[m.ad])}</div>` : ""}
+    <div class="kucuk">${E(alanAd(m.alan))} · üniversitede puan türü ${E(m.puanTuru)}${m.hedef ? " · hedef mesleğim" : ""}</div><div>${E(m.ne)}</div>${LGS_MESLEK_EGITIM_YOLU[m.ad] ? `<div class="kucuk" style="color:#0F766E">🎓 Eğitim yolu: ${E(LGS_MESLEK_EGITIM_YOLU[m.ad])}</div>` : ""}${LGS_MESLEK_MYK[m.ad] ? `<div class="kucuk" style="color:#7C2D12">🏅 ${E(lgsMeslekMykMetni(m.ad, true))}</div>` : ""}
     ${m.guclu.length ? `<div style="margin-top:3px"><b>Neden bana uygun?</b> Güçlü olduğum <b>${m.guclu.map(x => E(x.ad)).join(", ")}</b> bu meslekte çok kullanılır.</div>` : ""}
     ${m.gelistir.length ? `<div><b>Daha da uygun olmak için:</b> <span style="color:#B91C1C">${m.gelistir.map(x => E(x.ad)).join(", ")}</span> becerimi geliştirebilirim.</div>` : ""}</div>`;
   const guclu = P.beceri.filter(b => b.etiket === "guclu" || b.skor >= 65).slice(0, 6), gel = P.beceri.filter(b => b.etiket === "zayif").slice(-4).reverse();
@@ -55294,7 +55322,7 @@ function lgsMeslekUyumHtml({ P, M, ilgiVar, Y, kaynaklar }, ad) {
     ${Y.hazir.length ? `<div style="margin-top:3px"><b>Hazır olanlar:</b> <span style="color:#15803D">${Y.hazir.map(x => E(x.ad)).join(", ")}</span></div>` : ""}
     ${Y.gelistir.length ? `<div style="margin-top:3px"><b>Çalışacaklarım:</b><ul style="margin:2px 0 0 0;padding-left:18px">${Y.gelistir.map(g => `<li><b>${E(g.ad)}</b> — ${g.tur === "tarz" ? `${E(kucukBas(g.acik))} haftada 8–10 soru çözüp nerede zorlandığımı yazacağım.` : E((g.ipucu || []).slice(0, 2).join(" "))}</li>`).join("")}</ul></div>` : ""}
     ${Y.dersH.length ? `<div style="margin-top:3px"><b>Ders hedefim:</b> okulumdaki yerimi yükseltmek istediğim dersler: ${Y.dersH.map(d => `<b>${E(d.ad)}</b>`).join(", ")}.</div>` : ""}
-    ${Y.lise ? `<div style="margin-top:3px"><b>Lise yolu:</b> ${E(Y.lise)}.</div>` : ""}
+    ${Y.lise ? `<div style="margin-top:3px"><b>Lise yolu:</b> ${E(Y.lise)}.</div>` : ""}${LGS_MESLEK_EGITIM_YOLU[Y.ad] ? `<div style="margin-top:3px"><b>Eğitim yolu:</b> ${E(LGS_MESLEK_EGITIM_YOLU[Y.ad])}.</div>` : ""}${LGS_MESLEK_MYK[Y.ad] ? `<div style="margin-top:3px"><b>Mesleki yeterlilik:</b> ${E(lgsMeslekMykMetni(Y.ad, true))}</div>` : ""}
     <div style="margin-top:6px;border-top:1px dashed #CBD5E1;padding-top:5px"><b>Bu hafta yapacağım ilk adım:</b> ______________________________________________</div></div>` : "";
   return `<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Meslek Uyum Kartı</title><style>
   @page{size:A4 portrait;margin:12mm}body{font-family:Inter,Segoe UI,Arial,sans-serif;color:#1E293B;font-size:12.5px;line-height:1.45;max-width:760px;margin:0 auto;padding:12px}
@@ -55346,6 +55374,7 @@ function PdrMeslekUyumBolumu({ cz, liste, dersler, okulD, profil, testKayitlari,
     <div style={{ fontSize: 11, color: MUTED }}>{(LGS_ALAN_TANIM.find(a => a.key === m.alan) || {}).kisa || m.alan} · puan türü {m.puanTuru}{m.hedef ? " · hedef mesleği" : ""}</div>
     <div style={{ fontSize: 12, marginTop: 2 }}>{m.ne}</div>
     {LGS_MESLEK_EGITIM_YOLU[m.ad] && <div style={{ fontSize: 11, color: "#0F766E", marginTop: 1 }}>🎓 Eğitim yolu: {LGS_MESLEK_EGITIM_YOLU[m.ad]}</div>}
+    {LGS_MESLEK_MYK[m.ad] && <div data-myk={m.ad} style={{ fontSize: 11, color: "#7C2D12", marginTop: 1, background: "#FFF7ED", borderRadius: 6, padding: "2px 6px" }}>🏅 {lgsMeslekMykMetni(m.ad)}</div>}
     {m.guclu.length > 0 && <div style={{ fontSize: 12, marginTop: 2 }}>{B("Neden uygun:")} {Alt(`Güçlü olduğu ${m.guclu.map(x => x.ad + " (" + x.s + ")").join(", ")} bu meslekte çok kullanılır.`)}</div>}
     {m.gelistir.length > 0 && <div style={{ fontSize: 12, marginTop: 2 }}>{B("Geliştirirse daha uygun olur:")} {Kir(m.gelistir.map(x => x.ad + " (" + x.s + ")").join(", "))}</div>}
     {m.olcmez.length > 0 && <div style={{ fontSize: 10.5, color: MUTED, marginTop: 2 }}>Denemelerle ölçülemeyen ama bu meslekte önemli: {m.olcmez.join(", ")}.</div>}
@@ -55410,11 +55439,13 @@ function PdrMeslekUyumBolumu({ cz, liste, dersler, okulD, profil, testKayitlari,
           {Y.dersH.length > 0 && <div style={satirY}>{B("Ders hedefi:")} {Y.dersH.map(d => `${d.ad}: okul içindeki yeri ${d.s} → hedef 60+`).join(" · ")}</div>}
           {Y.olcmez.length > 0 && <div style={{ ...satirY, color: MUTED, fontSize: 11 }}>Bu meslekte önemli ama denemelerle ölçülemeyen: {Y.olcmez.map(x => x.ad).join(", ")}. Görüşmede, ödevlerde ya da kulüp çalışmalarında gözlemleyin.</div>}
           {Y.lise && <div style={satirY}>{B("Lise yolu:")} {Y.lise}.</div>}
+          {LGS_MESLEK_EGITIM_YOLU[Y.ad] && <div style={satirY}>{B("Eğitim yolu:")} {LGS_MESLEK_EGITIM_YOLU[Y.ad]}.</div>}
+          {LGS_MESLEK_MYK[Y.ad] && <div style={satirY}>{B("Mesleki yeterlilik:")} {lgsMeslekMykMetni(Y.ad)}</div>}
           {!Y.gelistir.length && !Y.dersH.length && <div style={satirY}>{Alt("Bu meslek için denemelerle ölçülen becerilerin hepsi hazır görünüyor.")}</div>}
         </div>}
       </div>; })()}
     <button data-testid="meslek-kart-yazdir" onClick={() => ootBelgeAc(lgsMeslekUyumHtml({ P, M, ilgiVar, Y: yolY, kaynaklar: kaynakMetni }, ad), "Meslek Uyum Kartı")} style={{ width: "100%", marginBottom: 8, padding: 8, borderRadius: 9, border: "1.5px solid #4F46E5", background: "#fff", color: "#4338CA", fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}>🖨 Öğrenciye ver: Meslek Uyum Kartı{yolAd ? ` (yol haritası: ${yolAd})` : ""}</button>
-    <div style={{ fontSize: 10.5, color: MUTED, lineHeight: 1.45, textAlign: "left" }}>Bu bir yönlendirme önerisidir, karar değildir. MEBİ yalnız akademik becerileri ölçer; sosyal, sanatsal ve bedensel yetenekler burada görünmez, ilgi ve eğilim testiyle birlikte değerlendirin. Meslek–beceri eşleştirmesi O*NET (ABD Çalışma Bakanlığı meslek bilgi ağı) yetenek ve beceri tanımlarından uyarlanmıştır; ağırlıklar programın yaklaşık değerleridir.</div>
+    <div style={{ fontSize: 10.5, color: MUTED, lineHeight: 1.45, textAlign: "left" }}>Bu bir yönlendirme önerisidir, karar değildir. MEBİ yalnız akademik becerileri ölçer; sosyal, sanatsal ve bedensel yetenekler burada görünmez, ilgi ve eğilim testiyle birlikte değerlendirin. Meslek–beceri eşleştirmesi O*NET (ABD Çalışma Bakanlığı meslek bilgi ağı) yetenek ve beceri tanımlarından uyarlanmıştır; ağırlıklar programın yaklaşık değerleridir. 🏅 MYK bilgileri Mesleki Yeterlilik Kurumu ulusal yeterliliklerinden ve belge zorunluluğu tebliğinden (son değişiklik Resmî Gazete 23.03.2026) alınmıştır; güncel durum için myk.gov.tr'ye bakın.</div>
   </div>);
 }
 // ===== ÖZET: LGS ANALİZİ KUTUSU =====

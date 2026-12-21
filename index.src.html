@@ -46530,17 +46530,46 @@ async function lgsTempoAiYorum(veri) {
 }
 const lgsTempoAiAnahtar = (ogrAnahtar, k) => `pdr_tempo_ai|${ogrAnahtar}|${k.kitapcik}|${k.tarih}`;
 const lgsTempoAiImza = (k) => JSON.stringify([k.isaret, k.cozumSirasi || [], k.geriDondu || "", k.sureYetti || ""]);
+// AI bütünsel yorumu öğrencinin deneme kaydına (pdr-lgs-deneme, yedeklenen/eşitlenen depo) yazılır; cihazdaki kopya yedek olarak kalır.
+function lgsTempoAiOku(ogrAnahtar, k) { if (k && k.tempoAi && k.tempoAi.ozet) return k.tempoAi; try { return ogrAnahtar && k ? JSON.parse(localStorage.getItem(lgsTempoAiAnahtar(ogrAnahtar, k)) || "null") : null; } catch (e) { return null; } }
+async function lgsTempoAiKaydet(ogrAnahtar, k, ai) {
+  if (!ogrAnahtar || !k || !ai) return;
+  try { localStorage.setItem(lgsTempoAiAnahtar(ogrAnahtar, k), JSON.stringify(ai)); } catch (e) {}
+  try { const v = await lgsDenemeOku(); let bul = false;
+    const l = (v[ogrAnahtar] || []).map(x => !bul && x && x.kitapcik === k.kitapcik && x.tarih === k.tarih ? (bul = true, { ...x, tempoAi: ai }) : x);
+    if (bul) await lgsDenemeKaydet({ ...v, [ogrAnahtar]: l }); } catch (e) {}
+}
+// Eski (yalnız cihazda duran) yorumları kayda taşır; bir kez, tek yazmayla.
+async function lgsTempoAiTasi(ogrAnahtar) {
+  if (!ogrAnahtar) return null;
+  try { const v = await lgsDenemeOku(); let n = 0;
+    const l = (v[ogrAnahtar] || []).map(x => { if (!x || (x.tempoAi && x.tempoAi.ozet)) return x; let a = null; try { a = JSON.parse(localStorage.getItem(lgsTempoAiAnahtar(ogrAnahtar, x)) || "null"); } catch (e) {} if (!a || !a.ozet) return x; n++; return { ...x, tempoAi: a }; });
+    if (n) await lgsDenemeKaydet({ ...v, [ogrAnahtar]: l }); return n ? l : null; } catch (e) { return null; }
+}
+function LgsTempoAiSonuc({ ai, eski }) {
+  if (!ai) return null; const L = (x) => Array.isArray(x) ? x : [];
+  return <div data-testid="lgs-tempo-ai-sonuc" style={{ fontSize: 11.5, lineHeight: 1.5, marginTop: 5, textAlign: "left" }}>
+    {eski && <div style={{ color: "#B45309", fontWeight: 700 }}>⚠️ Bu yorumdan sonra kayıt değişti (işaretler ya da çözüm sırası); yenileyin.</div>}
+    <div><b>Bütünsel değerlendirme:</b> {ai.ozet}</div>
+    {L(ai.guclu).length > 0 && <div><b>Güçlü yanlar:</b> {L(ai.guclu).join(" · ")}</div>}
+    {L(ai.dersler).length > 0 && <div style={{ marginTop: 2 }}>{L(ai.dersler).map((x, i) => <div key={i}>• <b>{x.ders}:</b> {x.yorum}</div>)}</div>}
+    {L(ai.oncelik).length > 0 && <div style={{ marginTop: 2 }}><b>Öncelikler:</b><ol style={{ margin: "2px 0 0 18px", padding: 0 }}>{L(ai.oncelik).map((x, i) => <li key={i}>{x}</li>)}</ol></div>}
+    {L(ai.gorusmeSorulari).length > 0 && <div style={{ marginTop: 2 }}><b>Görüşmede sorulabilir:</b>{L(ai.gorusmeSorulari).map((x, i) => <div key={i}>❓ {x}</div>)}</div>}
+    {ai.ogrenciyeMesaj && <div style={{ marginTop: 3, background: "#fff", borderRadius: 7, padding: "4px 7px" }}>💬 <b>Öğrenciye:</b> {ai.ogrenciyeMesaj}</div>}
+    <div style={{ fontSize: 10.5, color: MUTED, marginTop: 2 }}>{ai.model} · {ai.tarih} · AI yorumudur; kural tabanlı değerlendirmeyle birlikte okuyun.</div>
+  </div>;
+}
 function LgsTempoAiYorum({ T, kayit, ogrAnahtar }) {
   const an = ogrAnahtar ? lgsTempoAiAnahtar(ogrAnahtar, kayit) : null;
-  const oku = () => { try { return an ? JSON.parse(localStorage.getItem(an) || "null") : null; } catch (e) { return null; } };
+  const oku = () => lgsTempoAiOku(ogrAnahtar, kayit);
   const [ai, setAi] = useState(oku), [durum, setDurum] = useState("");
-  useEffect(() => { setAi(oku()); setDurum(""); }, [an]);
+  useEffect(() => { const a = oku(); setAi(a); setDurum(""); if (a && !(kayit.tempoAi && kayit.tempoAi.ozet)) lgsTempoAiKaydet(ogrAnahtar, kayit, a); }, [an]);
   const eski = ai && ai.imza !== lgsTempoAiImza(kayit);
   const calistir = async () => {
     setDurum("⏳ Yorum hazırlanıyor… (yalnız sayılar gönderiliyor)");
     try { let oz = null; try { const sz = await loadSinavZihni(); oz = szOzet(((sz && sz[ogrAnahtar]) || []).filter(o => o.kitapcik === kayit.kitapcik)); } catch (e) {}
       const r = await lgsTempoAiYorum(lgsTempoAiVeri(T, kayit, oz)); const kayitli = { ...r, imza: lgsTempoAiImza(kayit) };
-      setAi(kayitli); try { if (an) localStorage.setItem(an, JSON.stringify(kayitli)); } catch (e) {} setDurum("");
+      setAi(kayitli); await lgsTempoAiKaydet(ogrAnahtar, kayit, kayitli); setDurum("");
     } catch (e) { setDurum("⚠️ " + (e && e.message ? e.message : e)); }
   };
   return (
@@ -46549,16 +46578,7 @@ function LgsTempoAiYorum({ T, kayit, ogrAnahtar }) {
       <button data-testid="lgs-tempo-ai-calistir" onClick={calistir} disabled={durum.startsWith("⏳")} style={{ width: "100%", padding: 7, borderRadius: 8, border: "none", background: "#7C3AED", color: "#fff", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>✨ {ai ? "AI yorumunu yenile" : "AI ile bütünsel yorum"}</button>
       <div style={{ fontSize: 10.5, color: MUTED, marginTop: 3 }}>🔒 Yalnız sayılar gönderilir (ders, soru no, zorluk, sonuç, konu/beceri adı, çözüm sırası). Öğrencinin adı, sınıfı, notlar ve soru metni gönderilmez.</div>
       {durum && <div style={{ fontSize: 11.5, marginTop: 4 }}>{durum}</div>}
-      {ai && <div data-testid="lgs-tempo-ai-sonuc" style={{ fontSize: 11.5, lineHeight: 1.5, marginTop: 5 }}>
-        {eski && <div style={{ color: "#B45309", fontWeight: 700 }}>⚠️ Bu yorumdan sonra kayıt değişti (işaretler ya da çözüm sırası); yenileyin.</div>}
-        <div><b>Bütünsel değerlendirme:</b> {ai.ozet}</div>
-        {ai.guclu.length > 0 && <div><b>Güçlü yanlar:</b> {ai.guclu.join(" · ")}</div>}
-        {ai.dersler.length > 0 && <div style={{ marginTop: 2 }}>{ai.dersler.map((x, i) => <div key={i}>• <b>{x.ders}:</b> {x.yorum}</div>)}</div>}
-        {ai.oncelik.length > 0 && <div style={{ marginTop: 2 }}><b>Öncelikler:</b><ol style={{ margin: "2px 0 0 18px", padding: 0 }}>{ai.oncelik.map((x, i) => <li key={i}>{x}</li>)}</ol></div>}
-        {ai.gorusmeSorulari.length > 0 && <div style={{ marginTop: 2 }}><b>Görüşmede sorulabilir:</b>{ai.gorusmeSorulari.map((x, i) => <div key={i}>❓ {x}</div>)}</div>}
-        {ai.ogrenciyeMesaj && <div style={{ marginTop: 3, background: "#fff", borderRadius: 7, padding: "4px 7px" }}>💬 <b>Öğrenciye:</b> {ai.ogrenciyeMesaj}</div>}
-        <div style={{ fontSize: 10.5, color: MUTED, marginTop: 2 }}>{ai.model} · {ai.tarih} · AI yorumudur; kural tabanlı değerlendirmeyle birlikte okuyun.</div>
-      </div>}
+      {ai && <LgsTempoAiSonuc ai={ai} eski={eski} />}
     </div>);
 }
 // ===== SORU ÜZERİNDEN DERİN YORUM (yanlış/boş) =====
@@ -55448,6 +55468,36 @@ function PdrMeslekUyumBolumu({ cz, liste, dersler, okulD, profil, testKayitlari,
     <div style={{ fontSize: 10.5, color: MUTED, lineHeight: 1.45, textAlign: "left" }}>Bu bir yönlendirme önerisidir, karar değildir. MEBİ yalnız akademik becerileri ölçer; sosyal, sanatsal ve bedensel yetenekler burada görünmez, ilgi ve eğilim testiyle birlikte değerlendirin. Meslek–beceri eşleştirmesi O*NET (ABD Çalışma Bakanlığı meslek bilgi ağı) yetenek ve beceri tanımlarından uyarlanmıştır; ağırlıklar programın yaklaşık değerleridir. 🏅 MYK bilgileri Mesleki Yeterlilik Kurumu ulusal yeterliliklerinden ve belge zorunluluğu tebliğinden (son değişiklik Resmî Gazete 23.03.2026) alınmıştır; güncel durum için myk.gov.tr'ye bakın.</div>
   </div>);
 }
+// ===== TEMPO: BİRDEN FAZLA DENEMENİN BİRLEŞİK ÖZETİ =====
+// otL: [{o, l:[kayıt…]}] eskiden yeniye. Yalnız işaretlerden hesaplanır (AI yok).
+const LGS_TEMPO_TUR_AD = { sure: "son sorular art arda boş (süre yetmiyor)", donmedi: "dersi bitirmeden geçip geri dönmeme", sonacele: "son sorularda acele/art arda yanlış", odak: "kolay/orta sorularda art arda kaçırma (odak kopması)", zorblok: "zor sorular art arda gelince takılma", toparlanma: "zor sorudan sonra toparlanamama", dusus: "dersin ilerleyen sorularında düşüş", isinma: "derse ısınmakta zorlanma", yorgunluk: "sınavın sonuna doğru yorgunluk" };
+// Sayıya iyelik eki: 2 → "2'si", 56 → "56'sı", 10 → "10'u"; bulunma: 2 → "2'sinde"
+function pdrSayiIyelik(n, bulunma) { n = Math.round(Math.abs(+n || 0)); const s = String(n), b = n % 10, o = Math.floor(n / 10) % 10;
+  const e = n === 0 ? "ı" : n % 100 === 0 ? "ü" : b ? ["", "i", "si", "ü", "ü", "i", "sı", "si", "i", "u"][b] : ["", "u", "si", "u", "ı", "si", "ı", "i", "i", "ı"][o];
+  if (!bulunma) return s + "'" + e; const ses = e[e.length - 1], k = e.length === 2 ? "s" : ""; return s + "'" + k + ses + "nda".replace("a", "ıiuü".includes(ses) && "iü".includes(ses) ? "e" : "a"); }
+function lgsTempoBirlesik(otL) {
+  const G = (otL || []).filter(g => g && g.l && g.l.length); if (G.length < 2) return null;
+  const f1 = v => (Math.round(v * 10) / 10).toFixed(1).replace(".", ","), sira = [], dn = {}, tur = {}, ort = {}, tum = { k: 0, z: 0, y: 0, b: 0 }, dersKayip = {};
+  G.forEach((g, gi) => g.l.forEach(k => { let T = null; try { T = lgsTempoAnaliz(k); } catch (e) {} if (!T) return;
+    T.dersler.forEach(d => { if (!sira.includes(d.ders)) sira.push(d.ders);
+      const y = d.l.filter(x => x.i === "y").length, b = d.l.filter(x => x.i === "b").length, dg = d.l.length - y - b;
+      (dn[d.ders] = dn[d.ders] || [])[gi] = dg - y / 3; tum.y += y; tum.b += b; dersKayip[d.ders] = (dersKayip[d.ders] || 0) + y + b;
+      d.l.forEach(x => { if (x.i) { if (x.z >= 3) tum.z++; else tum.k++; } });
+      let O = []; try { O = lgsYanlisOrtak(k.kitapcik, d.ders, k.isaret); } catch (e) {}
+      O.forEach(o => { const r = ort[o.k] = ort[o.k] || { ad: LGS_SORU_OZ_SIFAT[o.k] || o.ad, g: new Set(), d: new Set() }; r.g.add(gi); r.d.add(d.ders); }); });
+    (T.yorum || []).forEach(x => { if (!LGS_TEMPO_TUR_AD[x.tur]) return; const kk = x.tur + "|" + (x.ders || ""); const r = tur[kk] = tur[kk] || { tur: x.tur, ders: x.ders || "", g: new Set() }; r.g.add(gi); }); }));
+  const dersler = LGS_KITAPCIK_DERS_SIRA.filter(d => dn[d]).concat(sira.filter(d => !LGS_KITAPCIK_DERS_SIRA.includes(d) && dn[d])).map(ders => {
+    const v = dn[ders].map((x, i) => x == null ? null : x), var_ = v.filter(x => x != null), ilk = var_[0], son = var_[var_.length - 1];
+    return { ders, netler: v.map(x => x == null ? "–" : f1(x)), ort: f1(var_.reduce((t, x) => t + x, 0) / var_.length), yon: var_.length < 2 ? 0 : son - ilk >= 1 ? 1 : ilk - son >= 1 ? -1 : 0 };
+  });
+  const top = tum.k + tum.z, enCok = Object.entries(dersKayip).sort((a, b) => b[1] - a[1])[0];
+  const kayip = top ? `${G.length} denemede toplam ${tum.y} yanlış, ${tum.b} boş; kaçırılan soruların %${pdrSayiIyelik(Math.round(100 * tum.k / top))} kolay/orta, %${pdrSayiIyelik(Math.round(100 * tum.z / top))} zor/çok zor.${enCok && enCok[1] ? ` En çok kayıp: ${enCok[0]} (${enCok[1]} soru).` : ""}${tum.k / top >= 0.6 ? " Kayıpların çoğu kolay/orta sorularda: bilgiden çok dikkat ve okuma alışkanlığına bakılmalı." : ""}` : "";
+  const N = G.length, tekrar = [], tekSefer = [];
+  Object.values(tur).sort((a, b) => b.g.size - a.g.size).forEach(r => { const m = `${r.ders ? r.ders + ": " : ""}${LGS_TEMPO_TUR_AD[r.tur]}`; if (r.g.size >= 2) tekrar.push(`${m} — ${N} denemenin ${pdrSayiIyelik(r.g.size, true)}`); else tekSefer.push(m); });
+  const ortak = Object.values(ort).filter(r => r.g.size >= 2).sort((a, b) => b.g.size - a.g.size).map(r => `${r.ad.charAt(0).toLocaleUpperCase("tr") + r.ad.slice(1)} sorular ${N} denemenin ${pdrSayiIyelik(r.g.size, true)} yanlışların ortak özelliği (${[...r.d].join(", ")})`);
+  Object.values(ort).filter(r => r.g.size < 2).forEach(r => tekSefer.push(`${r.ad} sorularda yanlış (${[...r.d].join(", ")})`));
+  return { n: N, dersler, kayip, tekrar: tekrar.slice(0, 6), ortak: ortak.slice(0, 4), tekSefer: tekSefer.slice(0, 6) };
+}
 // ===== ÖZET: LGS ANALİZİ KUTUSU =====
 // Öğrencinin bütün LGS çalışmalarını (denemeler, beceri-konu takibi, soru otopsisi, tempo, AI koç, alan keşfi) tek kutuda,
 // ayrı bölümler hâlinde gösterir. Yalnız kaydedilmiş sonuçlar ve cihazda yapılan hesaplar görünür; AI burada hiç çalışmaz.
@@ -55460,7 +55510,7 @@ function PdrLgsAnalizKutusu({ ad, sinif, numara, liste, dersler, okulD, testKayi
   const koc = useMemo(() => ad ? lgsPlanAiOku(ad, sinif, numara) : null, [ad, sinif, numara, acik]);
   // Çözdür ve soru otopsisi kayıtları (cihazdan) — yalnız kutu açılınca okunur
   useEffect(() => { if (!acik || !an) return; let c = true;
-    lgsDenemeOku().then(v => { if (c) setCz(lgsCozdurSirala((v || {})[an] || [])); }).catch(() => { if (c) setCz([]); });
+    lgsDenemeOku().then(async v => { const t = await lgsTempoAiTasi(an); if (c) setCz(lgsCozdurSirala(t || (v || {})[an] || [])); }).catch(() => { if (c) setCz([]); });
     loadSinavZihni().then(v => { if (c) setSz((v || {})[an] || []); }).catch(() => { if (c) setSz([]); });
     pdrAkademikTakip({}, { __anahtar: an, name: ad }).then(t => { if (c) setTakip(t && t.sonuc && t.sonuc.denemeSay ? t.metin : ""); }).catch(() => { if (c) setTakip(""); });
     return () => { c = false; }; }, [acik, an, ad]);
@@ -55528,7 +55578,18 @@ function PdrLgsAnalizKutusu({ ad, sinif, numara, liste, dersler, okulD, testKayi
         {otL.slice().reverse().map(g => { const on = secO === g.o; return <button key={g.o} data-tempo-oturum={g.o} onClick={() => setTempoO(g.o)} style={{ padding: "5px 10px", borderRadius: 14, border: `1.5px solid ${on ? "#4F46E5" : "#C7D2FE"}`, background: on ? "#4F46E5" : "#fff", color: on ? "#fff" : "#3730A3", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>{otAd(g)}<span style={{ fontWeight: 400, opacity: .8 }}> · {g.l[g.l.length - 1].tarih}</span></button>; })}
         <button data-tempo-oturum="hepsi" onClick={() => setTempoO("hepsi")} style={{ padding: "5px 10px", borderRadius: 14, border: `1.5px solid ${secO === "hepsi" ? "#4F46E5" : "#C7D2FE"}`, background: secO === "hepsi" ? "#4F46E5" : "#fff", color: secO === "hepsi" ? "#fff" : "#3730A3", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Hepsi ({otL.length})</button>
       </div> : null;
-      return <div data-testid="lgs-analiz-tempo">{secici}{kl.map((k, i) => { const T = lgsTempoAnaliz(k); if (!T) return null; let ai = null; try { ai = JSON.parse(localStorage.getItem(lgsTempoAiAnahtar(an, k)) || "null"); } catch (e) {}
+      const bir = secO === "hepsi" ? lgsTempoBirlesik(otL) : null;
+      const birlesik = bir ? <div data-testid="lgs-tempo-birlesik" style={{ ...kutu, marginBottom: 8, background: "#EEF2FF", borderLeftColor: "#4F46E5" }}>
+        <div style={{ fontWeight: 800, color: "#312E81", fontSize: 13.5, marginBottom: 3, textAlign: "left" }}>🧩 Birleşik özet · {bir.n} deneme</div>
+        {bir.dersler.length > 0 && <div style={satir}>{B("Ders ders net (eskiden yeniye):")}{bir.dersler.map(d => <div key={d.ders} data-birlesik-ders={d.ders}>• <b>{d.ders}:</b> {d.netler.join(" → ")} <span style={{ color: MUTED }}>(ort. {d.ort})</span> {d.yon > 0 ? A("↗ yükseliyor") : d.yon < 0 ? K("↘ düşüyor") : <span style={{ color: MUTED }}>→ sabit</span>}</div>)}</div>}
+        {bir.kayip && <div style={satir}>{B("Kayıpların dağılımı:")} {V(bir.kayip, "bk")}</div>}
+        {bir.tekrar.length > 0 ? <div style={satir}>{B("Tekrar eden tempo sorunları:")}{bir.tekrar.map((x, j) => <div key={j} data-birlesik-tekrar>• {K(x)}</div>)}</div>
+          : <div style={satir}>{B("Tekrar eden tempo sorunları:")} {A("Birden fazla denemede tekrar eden süre ya da odak sorunu yok.")}</div>}
+        {bir.ortak.length > 0 && <div style={satir}>{B("Yanlışların kalıcı ortak özelliği:")}{bir.ortak.map((x, j) => <div key={j} data-birlesik-ortak>• {K(x)}</div>)}</div>}
+        {bir.tekSefer.length > 0 && <div style={{ ...satir, color: MUTED, fontSize: 11.5 }}>Yalnız bir denemede görülenler (henüz alışkanlık sayılmaz): {bir.tekSefer.join(" · ")}</div>}
+        <div style={{ fontSize: 10.5, color: MUTED, textAlign: "left" }}>Birden fazla denemede tekrar eden şey tesadüf değil, alışkanlıktır; görüşmede önce bunlar ele alınabilir. Hesap cihazda yapılır, AI kullanılmaz.</div>
+      </div> : null;
+      return <div data-testid="lgs-analiz-tempo">{secici}{birlesik}{kl.map((k, i) => { const T = lgsTempoAnaliz(k); if (!T) return null; const ai = lgsTempoAiOku(an, k);
         return <div key={k.kitapcik + "|" + (k.tarih || "") + "|" + i} style={{ ...kutu, marginBottom: 8 }}>
           <div style={{ fontWeight: 800, color: "#0F3D2E", fontSize: 13, marginBottom: 2, textAlign: "left" }}>{lgsKitapcikAd(k.kitapcik).replace(" Bölüm (A kitapçığı)", "")} <span style={{ fontWeight: 400, color: MUTED, fontSize: 11.5 }}>· {k.tarih}{T.sirali ? ` · çözüm sırası: ${T.girilen.join(" → ")}` : ""}</span></div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "2px 10px", fontSize: 10.5, color: MUTED, marginBottom: 4, textAlign: "left" }}>{[1, 2, 3, 4].map(z => <span key={z}><span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 9, background: LGS_ZORLUK_RENK[z], marginRight: 3 }} />{LGS_ZORLUK_AD[z]}</span>)}<span><b style={{ color: "#C0392B" }}>✕</b> yanlış</span><span>◌ boş</span><span><span style={{ background: "#E9D5FF", borderRadius: 6, padding: "0 4px" }}>lila</span> art arda kaçırma</span></div>
@@ -55542,7 +55603,8 @@ function PdrLgsAnalizKutusu({ ad, sinif, numara, liste, dersler, okulD, testKayi
             <LgsKacirilanSorular kitapcik={k.kitapcik} ders={d.ders} l={d.l} isaret={k.isaret} notStil />
           </div>)}
           {T.yorum.filter(x => x.metin && !["kolaykayip", "temelsaglam", "bosyok"].includes(x.tur)).slice(0, 4).map((x, j) => <div key={j} style={{ marginTop: 2 }}>⚑ {K(x.metin)}</div>)}
-          {ai && <div style={{ marginTop: 6, paddingTop: 5, borderTop: "1px dashed #CFE0D8" }}>{B("AI yorumu:")} {V(ai.ozet, "ai")}{(ai.oncelik || []).length ? <div style={{ marginTop: 2 }}>{B("Öncelikler:")} {ai.oncelik.map((x, j) => <React.Fragment key={j}>{j ? " · " : ""}{A(x)}</React.Fragment>)}</div> : null}<div style={{ fontSize: 10.5, color: MUTED }}>{ai.model} · {ai.tarih}{ai.imza !== lgsTempoAiImza(k) ? " · kayıt değişti, yenilenmeli" : ""}</div></div>}
+          {ai ? <div data-testid="lgs-analiz-tempo-ai" style={{ marginTop: 7, background: "#FFFBEB", border: "1px solid #FDE68A", borderRadius: 9, padding: "6px 8px" }}><div style={{ fontWeight: 800, color: "#92400E", fontSize: 12.5, textAlign: "left" }}>🤖 AI bütünsel değerlendirme</div><LgsTempoAiSonuc ai={ai} eski={ai.imza !== lgsTempoAiImza(k)} /></div>
+            : <div style={{ marginTop: 5, fontSize: 11, color: MUTED, textAlign: "left" }}>🤖 Bu deneme için AI bütünsel yorumu yapılmamış. <button onClick={() => git("tempo")} style={{ border: "none", background: "none", color: "#4F46E5", fontWeight: 700, fontSize: 11, padding: 0, cursor: "pointer", textDecoration: "underline" }}>Çözdür'de yap</button></div>}
         </div>; })}</div>; }
     if (aktif === "koc") { if (!koc) return null; return <div data-testid="lgs-analiz-koc" style={kutu}>
       <div style={satir}>{B("Değerlendirme:")} {V(koc.ozet, "ko")}</div>

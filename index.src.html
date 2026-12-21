@@ -54116,6 +54116,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
               ...(ogrRec.some(r => r.form) ? [{ key:"formlar", label:`📋 Formlar (${ogrRec.filter(r => r.form).length})` }] : []),
               { key:"deneme", label:`Deneme (${Object.keys(ogrDeneme).length})` },
               ...((dersler || []).some(d => d.key === "mat") && (dersler || []).some(d => d.key === "turkce") ? [{ key:"lgs_analiz", label:"📊 LGS Analizi" }] : []),
+              ...((dersler || []).some(d => d.key === "mat") && (dersler || []).some(d => d.key === "turkce") ? [{ key:"doruk", label:"🏔 DORUK" }] : []),
               { key:"profil", label:"Profil", sayi: (ogrP1 ? 1 : 0) + (ogrP2 ? 1 : 0) },
               { key:"bireyi_tanima", label:"🔍 Bireyi Tanıma", sayi: (bireyiTanima || []).filter(b => pdrAyniOgrenci(b.studentName, b.className, seciliOgrenci, seciliOgrenciSinif, b.numara, seciliOgrenciNumara)).length },
               { key:"bdt_analiz", label:"🧠 BDT Analiz", sayi: (bdtAnaliz || []).filter(b => pdrAyniOgrenci(b.studentName, b.className, seciliOgrenci, seciliOgrenciSinif, b.numara, seciliOgrenciNumara)).length },
@@ -54189,6 +54190,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
             />
           )}
           {/* GÖRÜŞME */}
+          {aktifSekme === "doruk" && seciliOgrenci && <PdrDorukProgrami ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} liste={denemeGirilen} sinavKaygisi={sinavKaygisi} />}
           {aktifSekme === "lgs_analiz" && seciliOgrenci && <PdrLgsAnalizKutusu sekme ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} liste={denemeGirilen} dersler={dersler} okulD={okulDenemeD} testKayitlari={testKayitlari} profil={ogrP2} onSekme={(k) => { setAktifSekme(k); try { window.scrollTo(0, 0); } catch (e) {} }} />}
           {aktifSekme === "ozet" && seciliOgrenci && <NotKanitPaneli ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} gorusmeler={ogrRec} testKayitlari={testKayitlari} zihinHaritasi={zihinHaritasi} />}
           {aktifSekme === "ozet" && seciliOgrenci && <PdrBenzerVakalar ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} ogrenciler={ogrenciler} records={records} zihinHaritasi={zihinHaritasi} mudahalePlan={mudahalePlan} />}
@@ -55482,6 +55484,404 @@ function PdrMeslekUyumBolumu({ cz, liste, dersler, okulD, profil, testKayitlari,
     <button data-testid="meslek-kart-yazdir" onClick={() => ootBelgeAc(lgsMeslekUyumHtml({ P, M, ilgiVar, Y: yolY, kaynaklar: kaynakMetni }, ad), "Meslek Uyum Kartı")} style={{ width: "100%", marginBottom: 8, padding: 8, borderRadius: 9, border: "1.5px solid #4F46E5", background: "#fff", color: "#4338CA", fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}>🖨 Öğrenciye ver: Meslek Uyum Kartı{yolAd ? ` (yol haritası: ${yolAd})` : ""}</button>
     <div style={{ fontSize: 10.5, color: MUTED, lineHeight: 1.45, textAlign: "left" }}>Bu bir yönlendirme önerisidir, karar değildir. MEBİ yalnız akademik becerileri ölçer; sosyal, sanatsal ve bedensel yetenekler burada görünmez, ilgi ve eğilim testiyle birlikte değerlendirin. Meslek–beceri eşleştirmesi O*NET (ABD Çalışma Bakanlığı meslek bilgi ağı) yetenek ve beceri tanımlarından uyarlanmıştır; ağırlıklar programın yaklaşık değerleridir. 🏅 MYK bilgileri Mesleki Yeterlilik Kurumu ulusal yeterliliklerinden ve belge zorunluluğu tebliğinden (son değişiklik Resmî Gazete 23.03.2026) alınmıştır; güncel durum için myk.gov.tr'ye bakın.</div>
   </div>);
+}
+// ===== DORUK SINAV PERFORMANS PROGRAMI =====
+// Deneme verisine dayalı, Odaklı, Rutinli, Uygulamalı, Kişiye özel: 8 oturumluk bireysel program.
+// Dayanak: sınama etkisi ve aralıklı/karışık tekrar (Adesope 2017; Yang 2023; Rohrer 2020), deneme sonrası öz değerlendirme
+// (exam wrapper), hedef-engel-plan (MCII/WOOP; Duckworth 2011, 2013), sınav tekniği (Hao 2024), stresi yeniden yorumlama
+// (Jamieson; Bosshard & Gomez 2024), BDT temelli kaygı çalışması, uyku düzeni. Her şey cihazda hesaplanır; AI kullanılmaz.
+let PDR_DORUK = null;
+async function dorukOku() { try { const r = await window.storage.get("pdr-doruk"); PDR_DORUK = (r && r.value && JSON.parse(r.value)) || {}; } catch (e) { PDR_DORUK = PDR_DORUK || {}; } return PDR_DORUK; }
+async function dorukKaydet(an, kayit) { const v = { ...(await dorukOku()) }; if (kayit) v[an] = kayit; else delete v[an]; PDR_DORUK = v; try { await window.storage.set("pdr-doruk", JSON.stringify(v)); } catch (e) {} return v; }
+const dkGun = (t) => { const m = String(t || "").match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/); return m ? new Date(+m[3], +m[2] - 1, +m[1]) : null; };
+const dkYaz = (d) => d.toLocaleDateString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric" });
+const dkEkle = (t, n) => { const d = dkGun(t) || new Date(); d.setDate(d.getDate() + n); return dkYaz(d); };
+const dkFark = (a, b) => { const x = dkGun(a), y = dkGun(b); return x && y ? Math.round((y - x) / 864e5) : 0; };
+const dkF1 = (v) => (Math.round(v * 10) / 10).toFixed(1).replace(".", ",");
+const DORUK_ARALIK = [1, 3, 7, 14, 30];
+
+// Profil alanları: kaybın nereden geldiği
+const DORUK_ALAN = {
+  bilgi: { ad: "Bilgi açığı", simge: "📚", kisa: "Bazı konular eksik; soru zorlaşınca kayıp artıyor." },
+  tempo: { ad: "Süre ve tempo", simge: "⏱", kisa: "Süre yönetimi; son sorular ya da zor bloklar kaybettiriyor." },
+  dikkat: { ad: "Dikkat ve okuma", simge: "🔎", kisa: "Bildiği kolay/orta sorularda okuma ve dikkat kaybı." },
+  kaygi: { ad: "Kaygı ve donma", simge: "🌊", kisa: "Heyecan yükselince bildiğine ulaşmakta zorlanıyor." },
+  duzen: { ad: "Düzen ve süreklilik", simge: "📅", kisa: "Netler dalgalı; çalışma ve deneme düzeni oturmamış." },
+};
+// Çözdür kayıtlarından soru düzeyinde kayıp listesi (yalnız işaretler; soru metni yok)
+function dorukKayiplar(cz) {
+  const out = [];
+  (cz || []).forEach(k => { let T = null; try { T = lgsTempoAnaliz(k); } catch (e) {} if (!T) return;
+    T.dersler.forEach(d => d.l.forEach((x, j) => { if (x.i) out.push({ kitapcik: k.kitapcik, tarih: k.tarih, ders: d.ders, no: x.no, z: x.z, i: x.i, konu: x.konu || "", sonCeyrek: j >= Math.floor(d.l.length * 0.75) }); }));
+  });
+  return out;
+}
+function dorukProfil({ cz, sz, kaygiK, liste }) {
+  const kay = dorukKayiplar(cz), N = kay.length, alan = {}, kanit = {};
+  Object.keys(DORUK_ALAN).forEach(k => { alan[k] = null; kanit[k] = []; });
+  const oz = sz && sz.length ? (() => { try { return szOzet(sz); } catch (e) { return null; } })() : null;
+  const kop = {}; ((oz && oz.kopma) || []).forEach(([k, n]) => { kop[k] = n; }); const kopT = Object.values(kop).reduce((t, n) => t + n, 0);
+  const oturumSay = new Set((cz || []).map(k => lgsOturumAnahtar(k.kitapcik) + "|" + k.tarih)).size;
+  if (N >= 5) {
+    // Bilgi: zor/çok zor sorulardaki kayıp + aynı konunun birden fazla denemede kaçması (+ otopsi "bilgi/hatırlama/yöntem")
+    const zor = kay.filter(x => x.z >= 3).length, konuDen = {};
+    kay.forEach(x => { if (!x.konu) return; const k = x.ders + "|" + x.konu; (konuDen[k] = konuDen[k] || new Set()).add(lgsOturumAnahtar(x.kitapcik)); });
+    const tekrarKonu = Object.entries(konuDen).filter(([, s]) => s.size >= 2).map(([k]) => k.split("|")[1]);
+    const tekrarPay = kay.filter(x => x.konu && konuDen[x.ders + "|" + x.konu].size >= 2).length / N;
+    let b = 100 * (0.55 * zor / N + 0.45 * tekrarPay);
+    if (kopT >= 3) b = 0.6 * b + 0.4 * 100 * ((kop.bilgi || 0) + (kop.hatirlama || 0) + (kop.yontem || 0)) / kopT;
+    alan.bilgi = Math.round(b);
+    kanit.bilgi.push(`Kaçırdığı ${N} sorunun ${zor} tanesi zor/çok zor.`);
+    if (tekrarKonu.length) kanit.bilgi.push(`Birden fazla denemede kaçan konular: ${tekrarKonu.slice(0, 5).join(", ")}.`);
+    if (oz && (oz.bilgiKonu || []).length) kanit.bilgi.push(`Otopside "konuyu bilmiyordum" dediği konular: ${oz.bilgiKonu.slice(0, 4).map(x => x.konu).join(", ")}.`);
+    // Dikkat ve okuma: kolay/orta sorulardaki kayıp + olumsuz kök/uzun metin ortak özelliği + otopsi okuma/istenen/işlem
+    const kolay = kay.filter(x => x.z <= 2 && x.i === "y").length; let ortakN = 0, odakN = 0;
+    (cz || []).forEach(k => { let T = null; try { T = lgsTempoAnaliz(k); } catch (e) {} if (!T) return;
+      T.dersler.forEach(d => { let O = []; try { O = lgsYanlisOrtak(k.kitapcik, d.ders, k.isaret); } catch (e) {} if (O.some(o => ["olumsuz", "uzun", "sozcuk", "oncul"].includes(o.k))) ortakN++; });
+      odakN += (T.yorum || []).filter(x => x.tur === "odak").length; });
+    let dk = 100 * Math.min(1, (kolay / N) * 1.15) * 0.75 + Math.min(25, ortakN * 6 + odakN * 8);
+    if (kopT >= 3) dk = 0.6 * dk + 0.4 * 100 * ((kop.okuma || 0) + (kop.istenen || 0) + (kop.islem || 0) + (kop.dikkat || 0)) / kopT;
+    alan.dikkat = Math.round(Math.min(100, dk));
+    kanit.dikkat.push(`Yanlışlarının ${kolay} tanesi kolay/orta sorularda (bilgisi olduğu hâlde kaçan sorular).`);
+    if (ortakN) kanit.dikkat.push(`${ortakN} ders-denemede yanlışların ortak özelliği olumsuz kök, uzun metin ya da öncül.`);
+    if (odakN) kanit.dikkat.push(`${odakN} yerde kolay/orta sorular art arda kaçmış (odak kopması).`);
+    // Süre ve tempo: tempo uyarıları + son çeyrekteki boşlar
+    let tur = 0; (cz || []).forEach(k => { let T = null; try { T = lgsTempoAnaliz(k); } catch (e) {} if (T) tur += (T.yorum || []).filter(x => ["sure", "donmedi", "sonacele", "zorblok", "dusus", "yorgunluk"].includes(x.tur)).length; });
+    const sonBos = kay.filter(x => x.i === "b" && x.sonCeyrek).length, sureYok = (cz || []).filter(k => k.sureYetti === "hayir").length;
+    alan.tempo = Math.round(Math.min(100, 28 * tur / Math.max(1, (cz || []).length) + 100 * sonBos / N * 1.3 + 15 * sureYok / Math.max(1, (cz || []).length)));
+    if (tur) kanit.tempo.push(`${(cz || []).length} oturumda ${tur} tempo uyarısı (son sorular boş, zor blokta takılma, ilerleyen sorularda düşüş).`);
+    if (sonBos) kanit.tempo.push(`Derslerin son çeyreğinde ${sonBos} boş soru.`);
+    if (sureYok) kanit.tempo.push(`${sureYok} oturumda "süre yetmedi" demiş.`);
+  }
+  // Kaygı: sınav kaygı ölçeği (10 madde, 0-40) + otopsideki düşünce kalıpları ve duygular
+  const kh = kaygiK && kaygiK.haftalar ? Object.entries(kaygiK.haftalar).filter(([, h]) => h && (h.cevaplar || []).some(c => c != null)).sort((a, b) => +a[0] - +b[0]) : [];
+  const kSon = kh.length ? kh[kh.length - 1][1].toplam || 0 : null;
+  const dus = oz ? (oz.dus || []).reduce((t, [, n]) => t + n, 0) : 0, panik = oz ? (oz.his || []).filter(([h]) => /panik|gergin/i.test(h)).reduce((t, [, n]) => t + n, 0) : 0;
+  if (kSon != null || oz) {
+    let kg = kSon != null ? kSon * 2.5 : 30; if (oz) kg = Math.min(100, kg + Math.min(20, dus * 3 + panik * 4));
+    alan.kaygi = Math.round(kg);
+    if (kSon != null) kanit.kaygi.push(`Sınav kaygı ölçeği son ölçüm: ${kSon}/40 (${sinavKaygiDuzeyHesapla(kSon).ad}).`);
+    else kanit.kaygi.push("Sınav kaygı ölçeği uygulanmamış; 1. oturumda uygulayın.");
+    if (dus) kanit.kaygi.push(`Soru otopsisinde ${dus} kez olumsuz düşünce kalıbı işaretlemiş.`);
+    if (panik) kanit.kaygi.push(`Hatalı sorularda ${panik} kez gergin/panik hissettiğini söylemiş.`);
+  }
+  // Düzen: deneme netlerindeki dalgalanma
+  const L = (liste || []).filter(d => d && typeof d.toplam === "number" && !isNaN(d.toplam));
+  if (L.length >= 3) { const v = L.slice(-6).map(d => d.toplam), o = v.reduce((t, x) => t + x, 0) / v.length, s = Math.sqrt(v.reduce((t, x) => t + (x - o) * (x - o), 0) / v.length);
+    let dz = Math.min(100, s * 7); const dus2 = v.slice(1).filter((x, i) => x < v[i] - 5).length; dz = Math.min(100, dz + dus2 * 8);
+    alan.duzen = Math.round(dz); kanit.duzen.push(`Son ${v.length} denemede net ortalaması ${dkF1(o)}, dalgalanma ±${dkF1(s)} net.`); if (dus2) kanit.duzen.push(`${dus2} kez bir önceki denemeye göre 5 netten fazla düşüş.`); }
+  const sira = Object.keys(alan).filter(k => alan[k] != null).sort((a, b) => alan[b] - alan[a]);
+  const oncelik = sira.filter(k => alan[k] >= 35).slice(0, 2);
+  const seviye = (p) => p == null ? "veri yok" : p >= 60 ? "yüksek" : p >= 35 ? "orta" : "düşük";
+  return { alan, kanit, sira, oncelik: oncelik.length ? oncelik : sira.slice(0, 1), seviye, kaygiYuksek: (alan.kaygi || 0) >= 50, kaygiOlcum: kSon, kaygiHaftalar: kh.map(([h, x]) => ({ hafta: +h, toplam: x.toplam || 0 })), kayipSay: N, oturumSay, veriYeterli: N >= 5, ozet: oz };
+}
+// Kişisel sınav anı kuralları (tempo verisinden)
+function dorukSinavPlani(P, cz) {
+  const k = [];
+  k.push("İki tur: 1. turda her soruyu oku; 1,5 dakikada yol bulamadığını işaretleyip geç. 2. turda işaretlilere dön.");
+  if ((P.alan.dikkat || 0) >= 35) k.push("Önce soru kökünü oku; \"değildir, yanlıştır, olamaz\" gibi olumsuz ifadeyi daire içine al. Bütün şıkları sonuna kadar oku.");
+  if ((P.alan.tempo || 0) >= 35) { const son = (cz || []).length ? cz[cz.length - 1] : null; const sira = son && (son.cozumSirasi || []).length ? son.cozumSirasi.join(" → ") : null;
+    k.push("Süreyi derslere böl ve saati yalnız ders geçişlerinde kontrol et; son 10 dakikada boş kalan kolay sorulara dön."); if (sira) k.push(`Son denemedeki çözüm sırası: ${sira}. Son kalan derste boşluk çıkıyorsa sırayı değiştirmeyi dene.`); }
+  if ((P.alan.kaygi || 0) >= 35) k.push("Sınav başında ve zihin boşaldığında: 4 saniye al, 6 saniye ver (3 kez). \"Heyecan beni hazırlıyor; şimdi sadece bu soru.\"");
+  k.push("Cevabını değiştirmek için güçlü bir neden yoksa ilk kararını koru. Kodlamayı her sayfa sonunda yap.");
+  return k;
+}
+// 8 oturum (bireysel, 30-40 dk). modul: o oturumun kişiye göre değişen kısmı
+const DORUK_OTURUM = [
+  { no: 1, ad: "Başlangıç ve hedef", sure: "35 dk",
+    amac: "Öğrencinin kendi verisini görmesi, programın mantığını anlaması ve ilk hedef-engel-plan.",
+    adim: ["Sınav Kaygısı sekmesinde 1. hafta ölçümünü yapın (ön ölçüm).", "Profili güçlü yanla başlayarak paylaşın: \"Kaybın en çok nereden geliyor?\" sorusunu birlikte cevaplayın.", "Programı 1 cümleyle anlatın: \"8 hafta, her denemeden sonra 5 dakika, her gün 10-15 dakika yanlış tekrarı.\"", "İlk WOOP: dilek, en iyi sonuç, iç engel, \"Eğer … olursa, o zaman …\" planı."],
+    odev: "7 gün yatış-kalkış saatini yaz. WOOP kartını masana as." },
+  { no: 2, ad: "Denemeyi okumak", sure: "35 dk",
+    amac: "Deneme sonrası 5 dakikalık öz değerlendirme ve yanlış tekrar sisteminin kurulması.",
+    adim: ["Son denemeyi açın: önce öğrenci kaç net beklediğini söylesin, sonra gerçek netle karşılaştırın.", "Kaybı en çok neyin getirdiğini seçsin (bilgi, okuma/dikkat, süre, heyecan, takılma, kodlama).", "Gelecek denemede değiştireceği TEK şeyi yazsın.", "Yanlış tekrarını başlatın: kaçırdığı sorular 1-3-7-14-30 gün aralıkla, dersler karışık olarak geri gelir."],
+    odev: "Her gün tekrar listesindeki soruları kitapçıktan yeniden çöz (en fazla 15 soru, 10-15 dk)." },
+  { no: 3, ad: "Sınav anı planı", sure: "35 dk",
+    amac: "Kişisel sınav kuralları: iki tur, atlama, çözüm sırası, kodlama.",
+    adim: ["Tempo haritasını birlikte inceleyin: boşlar ve art arda kaçırmalar nerede?", "Kişisel sınav planını (aşağıda) okuyun; öğrenci kendi cümleleriyle yeniden yazsın.", "Kısa bir prova: 10 soruluk bir bölümü süre tutarak iki tur yöntemiyle çözsün.", "Planı karta yazdırın; denemeye girerken yanında olsun."],
+    odev: "Bir sonraki denemeyi bu planla çöz; sonra öz değerlendirme yap." },
+  { no: 4, ad: "Hedefli çalışma", sure: "40 dk", modul: "oncelik",
+    amac: "Profilin öncelikli alanına yönelik çalışma (aşağıdaki kişisel içerik).",
+    adim: ["Önceki haftanın öz değerlendirmesine bakın: değiştireceği şeyi yaptı mı?", "Öncelikli alan için kişisel içeriği uygulayın (aşağıda).", "Haftalık çalışma planına bunu somut bir blok olarak ekleyin: gün, saat, süre."],
+    odev: "Kişisel içerikteki alıştırmayı haftada en az 3 gün uygula." },
+  { no: 5, ad: "Heyecanı yönetmek", sure: "35 dk", modul: "kaygi",
+    amac: "Heyecanı düşman değil yakıt olarak görmek; zihin boşaldığında geri dönme becerisi.",
+    adim: ["Yeniden yorumlama: \"Kalbin hızlanması bedenin beynine daha çok oksijen göndermesidir; sınavda işine yarar.\" Kısa açıklamayı birlikte okuyun.", "4-6 nefesini (4 sn al, 6 sn ver) 3 kez birlikte yapın; sınavda ne zaman kullanacağını belirleyin.", "Sınav Zihni'ndeki düşünce kalıplarından en sık olanı seçin; öğrenci kendi karşı cümlesini yazsın.", "Kaygısı yüksekse: önemli denemeden önce 8-10 dakika endişelerini kâğıda yazıp kâğıdı kapatma alıştırması (isteğe bağlı)."],
+    odev: "Bir denemede nefes ve karşı cümleyi kullan; nasıl olduğunu not et." },
+  { no: 6, ad: "Prova ve rutin", sure: "35 dk",
+    amac: "Sınav koşullarında tam prova ve sınav günü rutini; uyku düzeni.",
+    adim: ["Uyku kaydını inceleyin: süre ve hafta içi-hafta sonu farkı.", "Gerçek sınav saatinde, gerçek sırayla, süreli tam deneme provası planlayın.", "Sınav günü rutini: kalkış, kahvaltı, yanına alacakları, sınava giriş cümlesi.", "Son haftada yeni konu yerine tekrar ve uyku düzeni."],
+    odev: "Provayı yap; uyku düzenini 2 hafta koru (her gün aynı saatte yat-kalk)." },
+  { no: 7, ad: "Veli ile birlikte", sure: "30 dk",
+    amac: "Evdeki dili ve düzeni programla uyumlu hale getirmek.",
+    adim: ["Veli rehberini yazdırıp birlikte konuşun.", "Deneme sonrası evde ilk sorunun \"Kaç net?\" değil \"Nasıl geçti?\" olması.", "Uyku, ekran ve çalışma saatleri için aile içi kısa bir anlaşma.", "Sınav haftası planı: yeni yük yok, düzen korunur."],
+    odev: "Aile anlaşmasını buzdolabına as." },
+  { no: 8, ad: "Son ölçüm ve sürdürme", sure: "35 dk",
+    amac: "Başlangıçla karşılaştırma, kazanımları görme ve sınava kadar sürdürme planı.",
+    adim: ["Sınav Kaygısı sekmesinde son ölçümü yapın.", "Ölçüm bölümündeki karşılaştırmayı birlikte inceleyin (net, kaygı, tahmin isabeti, tempo, tekrar uyumu).", "Öğrenci programdan en çok işine yarayan 3 şeyi seçsin.", "Sürdürme WOOP'u ve 1 ay sonrası için izleme görüşmesi tarihi."],
+    odev: "Seçtiğin 3 yöntemi sınava kadar sürdür." },
+];
+// Öncelikli alana göre 4. oturumun kişisel içeriği
+const DORUK_ALAN_ICERIK = {
+  bilgi: ["Birden fazla denemede kaçan konuları listeleyin; her biri için 1 konu özeti + 10 soru.", "Konu çalışırken soruları karışık çözün (aynı konudan art arda değil, 2-3 konu karışık): sınavdaki gibi hangi yolu kullanacağını seçmeyi öğrenir.", "Okuyup geçmek yerine kitabı kapatıp hatırladığını yazma (kendini sınama)."],
+  dikkat: ["Okuma protokolü: (1) Soru kökünü önce oku, (2) olumsuz ifadeyi daire içine al, (3) metni/şekli oku, (4) bütün şıkları sonuna kadar oku, (5) işaretlemeden önce kökü bir kez daha oku.", "Kolay-orta yanlışlar için 'neden kaçtı?' defteri: soru no, kaçma nedeni, doğru okuma.", "Uzun metinli sorularda paragrafı bölerek okuma ve her bölümün yanına 2-3 sözcük not."],
+  tempo: ["Süreli bloklar: her ders için LGS'deki soru başı süreyle 10 soruluk setler; süre bitince bırak.", "1,5 dakika kuralını uygulama: takılınca işaretle ve geç, sonra dön.", "Ders sırası denemesi: son kalan derste boşluk varsa sırayı değiştirip iki denemede karşılaştırın."],
+  kaygi: ["Yeniden yorumlama ve 4-6 nefesi her deneme başında rutin yapın.", "Düşünce kaydı: durum → düşünce → duygu → karşı cümle (Sınav Zihni kalıplarıyla).", "Kademeli maruz bırakma: kısa süreli mini sınavlar → tam deneme; kolay alıştırma sınavları kaygıyı düşürür."],
+  duzen: ["Her gün aynı saatte başlayan kısa çalışma bloğu (25 dk + 5 dk mola).", "Haftalık plan: gün, saat ve somut iş (\"Mat 20 soru\") yazılı; WOOP'taki engel için eğer-o zaman planı.", "Deneme sıklığını sabitleyin (ör. her cumartesi) ve her denemeden sonra öz değerlendirme."],
+};
+const DORUK_NEDEN = [["bilgi", "Konuyu bilmiyordum"], ["okuma", "Okuma / dikkat"], ["sure", "Süre yetmedi"], ["heyecan", "Heyecan / zihin boşaldı"], ["takilma", "Bir soruda takıldım"], ["kodlama", "Kodlama / işaretleme"]];
+// Çözdür kayıtlarını deneme oturumlarına (sözel+sayısal) grupla; gerçek net
+function dorukDenemeler(cz) {
+  const g = []; (cz || []).forEach(k => { const o = lgsOturumAnahtar(k.kitapcik); let x = g.find(y => y.o === o); if (!x) { x = { o, l: [], tarih: k.tarih }; g.push(x); } x.l.push(k); if (dkGun(k.tarih) > dkGun(x.tarih)) x.tarih = k.tarih; });
+  g.forEach(x => { let net = 0; x.l.forEach(k => { let T = null; try { T = lgsTempoAnaliz(k); } catch (e) {} if (!T) return; T.dersler.forEach(d => { const y = d.l.filter(q => q.i === "y").length, b = d.l.filter(q => q.i === "b").length; net += d.l.length - y - b - y / 3; }); });
+    x.net = Math.round(net * 100) / 100; x.ad = lgsKitapcikAd(x.l[0].kitapcik).replace(/\s*(Sayısal|Sözel)?\s*Bölüm \(A kitapçığı\)/, "").replace(/\s+(Sayısal|Sözel)$/, ""); x.tam = x.l.length >= 2;
+    let tur = 0; x.l.forEach(k => { try { tur += (lgsTempoAnaliz(k).yorum || []).filter(y => ["sure", "donmedi", "sonacele", "zorblok", "odak"].includes(y.tur)).length; } catch (e) {} }); x.tempoSorun = tur; });
+  return g;
+}
+// Yanlış tekrarı: kayıp soruların 1-3-7-14-30 gün aralıkla, dersler karışık geri gelmesi
+const dorukSoruAnahtar = (x) => `${x.kitapcik}|${x.ders}|${x.no}`;
+function dorukTekrarDurum(cz, tekrar, bugun, bas) {
+  const kay = dorukKayiplar(cz), t = tekrar || {}, out = [];
+  // İlk tekrar: kayıttan 1 gün sonra; program başlamadan önceki kayıtlar başlangıç gününden itibaren
+  kay.forEach(x => { const a = dorukSoruAnahtar(x), ilk = dkEkle(x.tarih, DORUK_ARALIK[0]), s = t[a] || { kutu: 0, sonraki: bas && dkFark(ilk, bas) > 0 ? bas : ilk };
+    if (s.bitti) return; out.push({ ...x, a, s, gecikme: dkFark(s.sonraki, bugun) }); });
+  const bugunL = out.filter(x => x.gecikme >= 0).sort((p, q) => q.gecikme - p.gecikme || p.kitapcik.localeCompare(q.kitapcik));
+  // Dersleri karıştır: sırayla her dersten birer soru
+  const dersG = {}; bugunL.forEach(x => { (dersG[x.ders] = dersG[x.ders] || []).push(x); });
+  const karisik = []; let kaldi = true; while (kaldi && karisik.length < 15) { kaldi = false; Object.values(dersG).forEach(L => { if (L.length && karisik.length < 15) { karisik.push(L.shift()); kaldi = true; } }); }
+  const bitti = Object.values(t).filter(s => s.bitti).length, yapilan = Object.values(t).reduce((s, x) => s + (x.gecmis || []).length, 0), zamaninda = Object.values(t).reduce((s, x) => s + (x.gecmis || []).filter(g => g.gec <= 1).length, 0);
+  return { bugun: karisik, bekleyen: bugunL.length, toplam: out.length + bitti, bitti, yapilan, uyum: yapilan ? Math.round(100 * zamaninda / yapilan) : null, siradaki: out.filter(x => x.gecikme < 0).sort((p, q) => q.gecikme - p.gecikme)[0] || null };
+}
+function dorukTekrarIsle(tekrar, x, dogru, bugun) {
+  const t = { ...(tekrar || {}) }, s = { ...(t[x.a] || { kutu: 0, sonraki: bugun }) }, gec = Math.max(0, dkFark(s.sonraki, bugun));
+  s.gecmis = [...(s.gecmis || []), { tarih: bugun, dogru, gec }].slice(-8);
+  if (dogru) { s.kutu = (s.kutu || 0) + 1; if (s.kutu >= DORUK_ARALIK.length) s.bitti = true; else s.sonraki = dkEkle(bugun, DORUK_ARALIK[s.kutu]); }
+  else { s.kutu = 0; s.sonraki = dkEkle(bugun, DORUK_ARALIK[0]); }
+  t[x.a] = s; return t;
+}
+// Ölçüm: başlangıç ve şimdi
+function dorukOlcum(D, P, denemeler, tekrar) {
+  const bas = D.baslangic, once = denemeler.filter(x => dkFark(x.tarih, bas) >= 0), sonra = denemeler.filter(x => dkFark(x.tarih, bas) < 0);
+  const tam = (L) => L.filter(x => x.tam), ort = (L, f) => L.length ? L.reduce((t, x) => t + f(x), 0) / L.length : null;
+  const onNet = tam(once).slice(-2), sonNet = tam(sonra).slice(-2);
+  const dg = D.degerlendirme || {}, isabet = Object.entries(dg).filter(([, v]) => typeof v.tahmin === "number").map(([o, v]) => { const d = denemeler.find(x => x.o === o); return d ? { o, tarih: d.tarih, fark: Math.abs(d.net - v.tahmin) } : null; }).filter(Boolean).sort((a, b) => dkFark(b.tarih, a.tarih));
+  const yarim = Math.ceil(isabet.length / 2);
+  const kh = P.kaygiHaftalar || [];
+  const uyg = Object.values(dg).filter(v => v.uyguladi), uygOran = uyg.length ? Math.round(100 * uyg.filter(v => v.uyguladi === "evet").length / uyg.length) : null;
+  const woop = (D.woop || []).filter(w => w.kontrol), woopOran = woop.length ? Math.round(100 * woop.filter(w => w.kontrol === "evet").length / woop.length) : null;
+  return {
+    net: { on: ort(onNet, x => x.net), son: ort(sonNet, x => x.net), onN: onNet.length, sonN: sonNet.length },
+    kaygi: { on: kh.length ? kh[0].toplam : null, son: kh.length > 1 ? kh[kh.length - 1].toplam : null, onH: kh.length ? kh[0].hafta : null, sonH: kh.length > 1 ? kh[kh.length - 1].hafta : null },
+    isabet: { on: isabet.length >= 2 ? ort(isabet.slice(0, yarim), x => x.fark) : null, son: isabet.length >= 2 ? ort(isabet.slice(yarim), x => x.fark) : null, n: isabet.length },
+    tempo: { on: ort(once.slice(-2), x => x.tempoSorun), son: ort(sonra.slice(-2), x => x.tempoSorun) },
+    tekrarUyum: tekrar.uyum, uygOran, woopOran,
+  };
+}
+// ----- DORUK: yazdırılabilir belgeler -----
+const DORUK_BELGE_STIL = `@page{size:A4;margin:11mm}*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;color:#1C2B24;margin:0;padding:6px;font-size:11.5px;line-height:1.45}
+h1{font-size:17px;margin:0 0 2px;color:#0F3D2E}h2{font-size:13px;margin:12px 0 5px;color:#0F3D2E;border-bottom:1.5px solid #127C56;padding-bottom:2px}
+.alt{color:#5B6E64;font-size:10.5px;margin-bottom:8px}.kutu{border:1.2px solid #9FB7AA;border-radius:8px;padding:7px 9px;margin:5px 0;break-inside:avoid}
+.satir{border-bottom:1px solid #8FA79A;min-height:20px;margin:6px 0}.k{display:inline-block;width:11px;height:11px;border:1.4px solid #333;border-radius:2px;vertical-align:middle;margin-right:4px}
+table{width:100%;border-collapse:collapse}th,td{border:1px solid #8FA79A;padding:4px 5px;text-align:left;vertical-align:top}th{background:#EEF4F0;font-size:10.5px}
+ol,ul{margin:3px 0 3px 18px;padding:0}li{margin:2px 0}.vurgu{background:#F1F7F3;border-left:4px solid #127C56;padding:6px 9px;border-radius:6px}`;
+const dkE = (t) => ootEsc(t);
+function dorukKartHtml(ad, sinif, P, plan, D, tekrarL) {
+  const w = (D.woop || []).slice(-1)[0];
+  const guclu = P.sira.slice().reverse().filter(k => P.alan[k] != null && P.alan[k] < 35).map(k => DORUK_ALAN[k].ad.toLowerCase());
+  return `<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><title>DORUK Kartım</title><style>${DORUK_BELGE_STIL}</style></head><body>
+<h1>🏔 DORUK Kartım</h1><div class="alt">${dkE(ad)} · ${dkE(sinif || "")} · ${today()} · Sınav performans programı</div>
+<div class="vurgu"><b>Odaklandığım alan${P.oncelik.length > 1 ? "lar" : ""}:</b> ${P.oncelik.map(k => DORUK_ALAN[k].simge + " " + DORUK_ALAN[k].ad).join(" · ")}${guclu.length ? `<br><b>Sağlam olduğum yanlar:</b> ${dkE(guclu.join(", "))}` : ""}</div>
+<h2>Sınav anı planım</h2><ol>${plan.map(x => `<li>${dkE(x)}</li>`).join("")}</ol>
+<h2>Hedef planım (WOOP)</h2>${w ? `<div class="kutu"><b>Dileğim:</b> ${dkE(w.dilek)}<br><b>En iyi sonuç:</b> ${dkE(w.sonuc)}<br><b>Önümdeki engel:</b> ${dkE(w.engel)}<br><b>Planım:</b> ${dkE(w.plan)}</div>` : `<div class="kutu"><b>Dileğim:</b><div class="satir"></div><b>En iyi sonuç:</b><div class="satir"></div><b>Önümdeki engel (içimden gelen):</b><div class="satir"></div><b>Planım: Eğer</b><div class="satir"></div><b>o zaman</b><div class="satir"></div></div>`}
+<h2>Bugünkü yanlış tekrarım</h2>${tekrarL.length ? `<table><tr><th>Deneme</th><th>Ders</th><th>Soru</th><th>Konu</th><th>Sonuç</th></tr>${tekrarL.map(x => `<tr><td>${dkE(lgsKitapcikAd(x.kitapcik).replace(" Bölüm (A kitapçığı)", ""))}</td><td>${dkE(x.ders)}</td><td>${x.no}</td><td>${dkE(x.konu)}</td><td><span class="k"></span>doğru <span class="k"></span>yanlış</td></tr>`).join("")}</table><div class="alt">Kitapçığı aç, soruyu çözümüne bakmadan yeniden çöz. Doğruysa bir sonraki tekrar daha uzun aralıkla gelir.</div>` : `<div class="alt">Bugün tekrar edilecek soru yok.</div>`}
+<h2>Her denemeden sonra (5 dakika)</h2><ol><li>Sonucu görmeden önce: kaç net bekliyorum?</li><li>Beni en çok ne kaybettirdi? (bilgi · okuma/dikkat · süre · heyecan · takılma · kodlama)</li><li>Gelecek denemede değiştireceğim TEK şey:</li></ol>
+</body></html>`;
+}
+function dorukDegerlendirmeFormHtml(ad, sinif) {
+  const blok = (n) => `<div class="kutu"><b>${n}. deneme:</b> ________________________ Tarih: ___________<br>
+<b>Sonucu görmeden önce beklediğim net:</b> ______ &nbsp; <b>Gerçek net:</b> ______ &nbsp; <b>Fark:</b> ______<br>
+<b>Nasıl hazırlandım?</b> <span class="k"></span>düzenli çalıştım <span class="k"></span>son günlere bıraktım <span class="k"></span>az çalıştım<br>
+<b>Beni en çok kaybettiren:</b> ${DORUK_NEDEN.map(([, a]) => `<span class="k"></span>${a}`).join(" &nbsp;")}<br>
+<b>Geçen sefer değiştireceğim dediğim şeyi yaptım mı?</b> <span class="k"></span>evet <span class="k"></span>kısmen <span class="k"></span>hayır<br>
+<b>Gelecek denemede değiştireceğim TEK şey:</b><div class="satir"></div></div>`;
+  return `<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><title>Deneme Sonrası Öz Değerlendirme</title><style>${DORUK_BELGE_STIL}</style></head><body>
+<h1>📝 Deneme Sonrası Öz Değerlendirme</h1><div class="alt">${dkE(ad || "")} · ${dkE(sinif || "")} · DORUK programı · Her denemeden sonra 5 dakika</div>${[1, 2, 3, 4].map(blok).join("")}</body></html>`;
+}
+function dorukVeliHtml(ad, sinif) {
+  return `<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><title>DORUK Veli Rehberi</title><style>${DORUK_BELGE_STIL}</style></head><body>
+<h1>🏔 DORUK: Veli Rehberi</h1><div class="alt">${dkE(ad || "")} · ${dkE(sinif || "")} · Sınav performans programı</div>
+<div class="vurgu">Çocuğunuz 8 haftalık bir sınav performans programına katılıyor. Programda her denemeden sonra 5 dakikalık bir öz değerlendirme yapıyor, kaçırdığı soruları belirli aralıklarla yeniden çözüyor ve sınav anı için kişisel bir plan kullanıyor. Evdeki tutumunuz bu çalışmanın en güçlü destekçisi.</div>
+<h2>Deneme sonrası</h2><ul><li>İlk soru "Kaç net?" değil, "Nasıl geçti, yoruldun mu?" olsun.</li><li>Netini değil emeğini ve düzenini konuşun: "Bu hafta tekrarlarını her gün yaptın."</li><li>Başka çocuklarla değil, yalnızca kendi önceki denemesiyle karşılaştırın.</li><li>Kötü bir sonuçta çözüm arayışını ona bırakın: "Sence gelecek denemede neyi değiştirmek işe yarar?"</li></ul>
+<h2>Günlük düzen</h2><ul><li>Uyku: 13-18 yaş için önerilen 8-10 saat. Her gün aynı saatte yatıp kalkmak, sınavdan önceki tek gecenin uykusundan daha önemlidir.</li><li>Her gün kısa ve aynı saatte başlayan çalışma, uzun ama düzensiz çalışmadan daha etkilidir.</li><li>Çalışma süresince telefon ortak alanda kalsın; yatmadan bir saat önce ekran kapansın.</li><li>Dinlenme, hareket ve arkadaş zamanı çalışmanın parçasıdır; ceza olarak kısmayın.</li></ul>
+<h2>Heyecan konusunda</h2><ul><li>"Heyecanlanma" demek işe yaramaz. "Heyecan, bedenin seni hazırlaması; nefesini kullan" deyin.</li><li>Sınavın hayatını belirleyeceğini söylemeyin; sonuçtan bağımsız sevildiğini açıkça söyleyin.</li><li>Sınav haftası yeni yük eklemeyin; düzen ve uyku korunsun.</li></ul>
+<h2>Aile anlaşmamız</h2><div class="kutu">Yatış saati: ________ Kalkış: ________ Ekran kapanış: ________<br>Çalışma saati: ________ Deneme günü: ________<br>Deneme sonrası konuşma kuralımız:<div class="satir"></div>İmzalar: ______________________</div>
+</body></html>`;
+}
+function dorukUykuHtml(ad, sinif) {
+  const gun = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
+  return `<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><title>Uyku ve Rutin Çizelgesi</title><style>${DORUK_BELGE_STIL}</style></head><body>
+<h1>🌙 Uyku ve Rutin Çizelgem</h1><div class="alt">${dkE(ad || "")} · ${dkE(sinif || "")} · 2 hafta · Hedef: her gün aynı saatte yat-kalk, 8-10 saat uyku</div>
+${[1, 2].map(h => `<h2>${h}. hafta</h2><table><tr><th>Gün</th><th>Yattım</th><th>Kalktım</th><th>Ekranı kapattım</th><th>Çalıştım (dk)</th><th>Tekrar yaptım</th></tr>${gun.map(g => `<tr><td>${g}</td><td></td><td></td><td></td><td></td><td><span class="k"></span></td></tr>`).join("")}</table>`).join("")}
+</body></html>`;
+}
+// ----- DORUK: arayüz -----
+const DORUK_BOLUM = [["profil", "🧭 Profil"], ["oturum", "🗓 Oturumlar"], ["deneme", "📝 Deneme sonrası"], ["woop", "🎯 Hedef planı"], ["tekrar", "🔁 Yanlış tekrarı"], ["uyku", "🌙 Uyku"], ["olcum", "📈 Ölçüm"], ["yazdir", "🖨 Yazdır"]];
+function PdrDorukProgrami({ ad, sinif, numara, liste, sinavKaygisi }) {
+  const an = ad ? pdrOgrAnahtar(ad, sinif, numara) : null;
+  const [D, setD] = useState(undefined), [cz, setCz] = useState(null), [sz, setSz] = useState(null), [bolum, setBolum] = useState("profil"), [acikOt, setAcikOt] = useState(null), [form, setForm] = useState({}), [secDen, setSecDen] = useState(null);
+  const zaman = useRef(null);
+  useEffect(() => { if (!an) return; let c = true;
+    dorukOku().then(v => { if (c) setD((v || {})[an] || null); }).catch(() => { if (c) setD(null); });
+    lgsDenemeOku().then(v => { if (c) setCz(lgsCozdurSirala((v || {})[an] || [])); }).catch(() => { if (c) setCz([]); });
+    loadSinavZihni().then(v => { if (c) setSz((v || {})[an] || []); }).catch(() => { if (c) setSz([]); });
+    return () => { c = false; }; }, [an]);
+  const kaygiK = (sinavKaygisi || {})[an] || null;
+  const P = useMemo(() => cz ? dorukProfil({ cz, sz, kaygiK, liste }) : null, [cz, sz, kaygiK, liste]);
+  const denemeler = useMemo(() => dorukDenemeler(cz || []), [cz]);
+  const bugun = today();
+  const tekrar = useMemo(() => D && cz ? dorukTekrarDurum(cz, D.tekrar, bugun, D.baslangic) : null, [D, cz, bugun]);
+  if (!an) return null;
+  const kaydet = (n, hemen) => { setD(n); if (zaman.current) clearTimeout(zaman.current); const y = () => dorukKaydet(an, n); if (hemen) y(); else zaman.current = setTimeout(y, 700); };
+  const g = (f) => kaydet({ ...D, ...f });
+  const kutu = { background: "#F5F8F7", borderLeft: `4px solid ${ACCENT}`, borderRadius: 10, padding: "8px 10px", textAlign: "justify", fontSize: 12.5, lineHeight: 1.55, marginBottom: 8 };
+  const B = (t) => <span style={PDR_BASLIK_STIL}>{t}</span>;
+  const btn = (on) => ({ padding: "6px 10px", borderRadius: 10, border: `1.5px solid ${on ? ACCENT : "#CFE0D8"}`, background: on ? ACCENT : "#fff", color: on ? "#fff" : "#0F3D2E", fontSize: 12, fontWeight: 700, cursor: "pointer" });
+  const giris = { width: "100%", padding: "7px 9px", border: `1px solid ${BORDER}`, borderRadius: 8, fontSize: 12.5, boxSizing: "border-box", marginTop: 3 };
+  const anaBtn = { padding: "8px 12px", borderRadius: 9, border: "none", background: ACCENT, color: "#fff", fontSize: 12.5, fontWeight: 800, cursor: "pointer" };
+  const yukleniyor = <div style={{ fontSize: 12, color: MUTED }}>Yükleniyor…</div>;
+  if (D === undefined || cz == null || sz == null) return yukleniyor;
+  // Başlangıç ekranı
+  if (!D) return <div data-testid="doruk" style={kutu}>
+    <div style={{ fontSize: 15, fontWeight: 800, color: "#0F3D2E", marginBottom: 4, textAlign: "left" }}>🏔 DORUK Sınav Performans Programı</div>
+    <div style={{ marginBottom: 6 }}><b>D</b>eneme verisine dayalı, <b>O</b>daklı, <b>R</b>utinli, <b>U</b>ygulamalı, <b>K</b>işiye özel. 8 bireysel oturum (30-40 dk). Öğrencinin kendi deneme, tempo ve otopsi verisinden kaybın nereden geldiğini çıkarır ve ona göre çalışır.</div>
+    <div style={{ marginBottom: 6 }}>{B("Bileşenler:")} kişisel profil · deneme sonrası 5 dakikalık öz değerlendirme · hedef-engel-plan (WOOP) · 1-3-7-14-30 gün aralıklı, karışık yanlış tekrarı · kişisel sınav anı planı · heyecan yönetimi · uyku ve rutin · veli rehberi · başlangıç-son ölçüm.</div>
+    <div style={{ fontSize: 11.5, color: MUTED, marginBottom: 8 }}>Dayanak: sınama etkisi ve aralıklı-karışık tekrar, deneme sonrası öz değerlendirme, hedef-engel-plan (MCII), sınav tekniği öğretimi, stresi yeniden yorumlama, BDT temelli kaygı çalışması ve uyku düzeni üzerine araştırmalar. Hesaplar cihazda yapılır, AI kullanılmaz.</div>
+    {!P || !P.veriYeterli ? <div style={{ color: "#B45309", fontSize: 12, marginBottom: 8 }}>⚠️ Profil için Çözdür'de soru soru işaretlenmiş en az bir deneme gerekiyor (en az 5 kaçırılan soru). Program yine başlatılabilir; profil veri geldikçe dolar.</div> : null}
+    <button data-testid="doruk-baslat" onClick={() => kaydet({ baslangic: bugun, profilBas: P ? { alan: P.alan, tarih: bugun } : null, oturum: {}, degerlendirme: {}, woop: [], tekrar: {}, uyku: [] }, true)} style={anaBtn}>Programı başlat</button>
+  </div>;
+  const hafta = Math.min(8, Math.floor(dkFark(D.baslangic, bugun) / 7) + 1), bitenOt = Object.values(D.oturum || {}).filter(o => o.tamam).length;
+  const plan = P ? dorukSinavPlani(P, cz) : [];
+  const ust = <div style={{ ...kutu, background: "#EEF6F1" }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+      <div style={{ fontSize: 14.5, fontWeight: 800, color: "#0F3D2E" }}>🏔 DORUK</div>
+      <div style={{ fontSize: 11.5, color: MUTED }}>başlangıç {D.baslangic} · {hafta}. hafta · {bitenOt}/8 oturum{tekrar && tekrar.bekleyen ? ` · bugün ${Math.min(15, tekrar.bekleyen)} tekrar` : ""}</div>
+    </div>
+    <div style={{ height: 6, background: "#D6E6DD", borderRadius: 6, marginTop: 5, overflow: "hidden" }}><div style={{ width: `${100 * bitenOt / 8}%`, height: "100%", background: ACCENT }} /></div>
+  </div>;
+  const sekmeler = <div data-testid="doruk-bolumler" style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 8 }}>{DORUK_BOLUM.map(([k, a]) => <button key={k} data-doruk-bolum={k} onClick={() => setBolum(k)} style={btn(bolum === k)}>{a}</button>)}</div>;
+  const icerik = () => {
+    if (bolum === "profil") { if (!P || !P.veriYeterli) return <div style={kutu}>Profil için Çözdür'de soru soru işaretlenmiş deneme gerekiyor (en az 5 kaçırılan soru). Şu an {P ? P.kayipSay : 0} soru var.</div>;
+      return <div data-testid="doruk-profil">
+        <div style={kutu}>{B("Kayıp nereden geliyor?")} <span style={{ color: MUTED, fontSize: 11.5 }}>({P.oturumSay} oturum, {P.kayipSay} kaçırılan soru{P.ozet ? `, ${P.ozet.otopsi} otopsi` : ""})</span>
+          {P.sira.map(k => { const p = P.alan[k], r = p >= 60 ? "#C0392B" : p >= 35 ? "#D97706" : "#127C56"; return <div key={k} data-doruk-alan={k} style={{ marginTop: 6 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}><b style={{ minWidth: 150 }}>{DORUK_ALAN[k].simge} {DORUK_ALAN[k].ad}</b><div style={{ flex: 1, height: 8, background: "#E5EDE8", borderRadius: 5, overflow: "hidden" }}><div style={{ width: `${p}%`, height: "100%", background: r }} /></div><span style={{ fontSize: 11.5, color: r, fontWeight: 700, minWidth: 56, textAlign: "right" }}>{P.seviye(p)}</span></div>
+            <div style={{ fontSize: 11.5, color: "#334155" }}>{P.kanit[k].join(" ")}</div></div>; })}
+          {Object.keys(DORUK_ALAN).filter(k => P.alan[k] == null).length ? <div style={{ fontSize: 11, color: MUTED, marginTop: 5 }}>Veri yok: {Object.keys(DORUK_ALAN).filter(k => P.alan[k] == null).map(k => DORUK_ALAN[k].ad).join(", ")}{P.alan.kaygi == null ? " (Sınav Kaygısı ölçeğini uygulayın)" : ""}{P.alan.duzen == null ? " (en az 3 deneme neti gerekli)" : ""}.</div> : null}
+        </div>
+        <div style={kutu}>{B("Öncelik:")} {P.oncelik.map(k => <b key={k} style={{ color: "#0F3D2E" }}>{DORUK_ALAN[k].simge} {DORUK_ALAN[k].ad} </b>)}<div style={{ marginTop: 3 }}>{P.oncelik.map(k => DORUK_ALAN[k].kisa).join(" ")}</div>
+          <div style={{ marginTop: 3 }}>{B("Kaygı modülü:")} {P.kaygiYuksek ? <span style={PDR_VURGU_KIRMIZI}>açık (kaygı yüksek; 5. oturum tam uygulanır)</span> : "kısa sürüm (kaygı belirgin değil)"}</div></div>
+        <div style={kutu}>{B("Kişisel sınav anı planı:")}<ol style={{ margin: "3px 0 0 18px", padding: 0 }}>{plan.map((x, i) => <li key={i}>{x}</li>)}</ol></div>
+        <div style={{ fontSize: 11, color: MUTED }}>Bu, verilerden çıkan bir ön değerlendirmedir; görüşmede öğrenciyle doğrulayın.</div>
+      </div>; }
+    if (bolum === "oturum") return <div data-testid="doruk-oturumlar">{DORUK_OTURUM.map(o => { const s = (D.oturum || {})[o.no] || {}, ac = acikOt === o.no;
+      return <div key={o.no} data-doruk-oturum={o.no} style={{ ...kutu, borderLeftColor: s.tamam ? ACCENT : "#CBD5E1", padding: 0, overflow: "hidden" }}>
+        <button onClick={() => setAcikOt(ac ? null : o.no)} style={{ width: "100%", display: "flex", alignItems: "center", gap: 6, padding: "8px 10px", border: "none", background: "transparent", cursor: "pointer", textAlign: "left" }}>
+          <span style={{ fontSize: 14 }}>{s.tamam ? "✅" : "⬜"}</span><b style={{ color: "#0F3D2E", fontSize: 13 }}>{o.no}. {o.ad}</b><span style={{ fontSize: 11, color: MUTED }}>{o.sure}{s.tarih ? " · " + s.tarih : ""}</span><span style={{ marginLeft: "auto", fontSize: 11, color: MUTED }}>{ac ? "▴" : "▾"}</span></button>
+        {ac && <div style={{ padding: "0 10px 9px" }}>
+          <div>{B("Amaç:")} {o.amac}</div>
+          <div style={{ marginTop: 3 }}>{B("Adımlar:")}<ol style={{ margin: "2px 0 0 18px", padding: 0 }}>{o.adim.map((x, i) => <li key={i}>{x}</li>)}</ol></div>
+          {o.modul === "oncelik" && P && P.veriYeterli && <div style={{ marginTop: 4, background: "#fff", borderRadius: 8, padding: "6px 8px" }}>{B("Bu öğrenci için:")} {P.oncelik.map(k => <div key={k} style={{ marginTop: 2 }}><b>{DORUK_ALAN[k].simge} {DORUK_ALAN[k].ad}</b><ul style={{ margin: "2px 0 0 18px", padding: 0 }}>{DORUK_ALAN_ICERIK[k].map((x, i) => <li key={i}>{x}</li>)}</ul></div>)}</div>}
+          {o.modul === "kaygi" && P && <div style={{ marginTop: 4, background: "#fff", borderRadius: 8, padding: "6px 8px" }}>{B("Bu öğrenci için:")} {P.kaygiYuksek ? <>Kaygı yüksek: bütün adımları uygulayın; endişe yazma alıştırmasını önemli denemeden önce deneyin. Belirtiler sınav dışına da yayılıyorsa (uyku, iştah, okula gitmeme) uzman desteği düşünün.</> : <>Kaygı belirgin değil: yeniden yorumlama ve nefesi kısa tutun, kalan süreyi {P.oncelik.map(k => DORUK_ALAN[k].ad.toLowerCase()).join(" ve ")} çalışmasına ayırın.</>}{P.ozet && (P.ozet.dus || []).length ? <div style={{ marginTop: 2 }}>En sık düşünce kalıbı: <b>{(SZ_DUSUNCE.find(x => x[0] === P.ozet.dus[0][0]) || [, P.ozet.dus[0][0]])[1]}</b>{(SZ_DUSUNCE.find(x => x[0] === P.ozet.dus[0][0]) || [])[3] ? <> → <i>{SZ_DUSUNCE.find(x => x[0] === P.ozet.dus[0][0])[3]}</i></> : null}</div> : null}</div>}
+          {o.no === 3 && <div style={{ marginTop: 4, background: "#fff", borderRadius: 8, padding: "6px 8px" }}>{B("Kişisel sınav planı:")}<ol style={{ margin: "2px 0 0 18px", padding: 0 }}>{plan.map((x, i) => <li key={i}>{x}</li>)}</ol></div>}
+          <div style={{ marginTop: 3 }}>{B("Öğrenciye ödev:")} {o.odev}</div>
+          <textarea data-doruk-not={o.no} value={s.not || ""} onChange={e => g({ oturum: { ...D.oturum, [o.no]: { ...s, not: e.target.value } } })} placeholder="Oturum notu (yalnız bu cihazda ve yedeğinizde kalır)" rows={2} style={{ ...giris, resize: "vertical" }} />
+          <button data-doruk-tamam={o.no} onClick={() => kaydet({ ...D, oturum: { ...D.oturum, [o.no]: { ...s, tamam: !s.tamam, tarih: s.tamam ? s.tarih : bugun } } }, true)} style={{ ...anaBtn, marginTop: 5, background: s.tamam ? "#64748B" : ACCENT }}>{s.tamam ? "Tamamlandı işaretini kaldır" : "Oturumu tamamlandı işaretle"}</button>
+        </div>}
+      </div>; })}</div>;
+    if (bolum === "deneme") { if (!denemeler.length) return <div style={kutu}>Çözdür'de deneme kaydı yok. Deneme eklenince her biri için öz değerlendirme burada açılır.</div>;
+      const L = denemeler.slice().reverse(), sec = secDen && denemeler.some(x => x.o === secDen) ? secDen : L[0].o, d = denemeler.find(x => x.o === sec), v = (D.degerlendirme || {})[sec] || {}, idx = denemeler.indexOf(d), onceki = idx > 0 ? (D.degerlendirme || {})[denemeler[idx - 1].o] : null;
+      const set = (f) => g({ degerlendirme: { ...D.degerlendirme, [sec]: { ...v, ...f, tarih: v.tarih || bugun } } });
+      const oneriler = P ? [...new Set(P.oncelik.flatMap(k => ({ bilgi: ["Kaçan konudan 10 soru + konu özeti"], dikkat: ["Olumsuz kökü daire içine almak", "Bütün şıkları sonuna kadar okumak"], tempo: ["1,5 dakika kuralı: takılınca işaretleyip geçmek", "İki tur yöntemi"], kaygi: ["Sınav başında 4-6 nefesi", "Zihin boşalınca karşı cümlemi söylemek"], duzen: ["Denemeden önceki hafta her gün tekrar yapmak"] })[k] || []))] : [];
+      return <div data-testid="doruk-deneme">
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 8 }}>{L.map(x => { const dv = (D.degerlendirme || {})[x.o]; return <button key={x.o} data-doruk-deneme={x.o} onClick={() => setSecDen(x.o)} style={btn(sec === x.o)}>{dv && typeof dv.tahmin === "number" ? "✓ " : ""}{x.ad.replace(/\s*\((Ocak|Şubat|Mart|Nisan|Mayıs|Haziran|Temmuz|Ağustos|Eylül|Ekim|Kasım|Aralık)\s+\d{4}\)/, "")}</button>; })}</div>
+        <div style={{ ...kutu, textAlign: "left" }}>
+          <div style={{ fontWeight: 800, color: "#0F3D2E", textAlign: "left" }}>{d.ad} <span style={{ fontWeight: 400, fontSize: 11.5, color: MUTED }}>· {d.tarih}{d.tam ? "" : " · tek oturum girilmiş"}</span></div>
+          <div style={{ marginTop: 5 }}>{B("1. Sonucu görmeden önce beklediği net:")}<input data-doruk-tahmin type="number" inputMode="decimal" value={v.tahmin ?? ""} onChange={e => set({ tahmin: e.target.value === "" ? undefined : +String(e.target.value).replace(",", ".") })} style={{ ...giris, width: 110 }} />
+            {typeof v.tahmin === "number" ? <span data-doruk-fark style={{ marginLeft: 8, fontSize: 12.5 }}>Gerçek: <b>{dkF1(d.net)}</b> · fark <b style={{ color: Math.abs(d.net - v.tahmin) >= 8 ? "#C0392B" : "#127C56" }}>{d.net - v.tahmin >= 0 ? "+" : "−"}{dkF1(Math.abs(d.net - v.tahmin))}</b>{Math.abs(d.net - v.tahmin) >= 8 ? (v.tahmin > d.net ? " (kendini olduğundan iyi görüyor)" : " (kendini olduğundan düşük görüyor)") : " (isabetli)"}</span> : null}</div>
+          <div style={{ marginTop: 6 }}>{B("2. Nasıl hazırlandı?")}<div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 3 }}>{[["duzenli", "Düzenli çalıştım"], ["son", "Son günlere bıraktım"], ["az", "Az çalıştım"]].map(([k, a]) => <button key={k} onClick={() => set({ hazirlik: k })} style={btn(v.hazirlik === k)}>{a}</button>)}</div></div>
+          <div style={{ marginTop: 6 }}>{B("3. En çok kaybettiren (birden fazla seçilebilir):")}<div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 3 }}>{DORUK_NEDEN.map(([k, a]) => { const on = (v.neden || []).includes(k); return <button key={k} data-doruk-neden={k} onClick={() => set({ neden: on ? v.neden.filter(x => x !== k) : [...(v.neden || []), k] })} style={btn(on)}>{a}</button>; })}</div></div>
+          {onceki && onceki.degisiklik ? <div style={{ marginTop: 6 }}>{B("4. Geçen sefer değiştireceğini söylediği:")} <i>"{onceki.degisiklik}"</i> · yaptı mı?<div style={{ display: "flex", gap: 4, marginTop: 3 }}>{[["evet", "Evet"], ["kismen", "Kısmen"], ["hayir", "Hayır"]].map(([k, a]) => <button key={k} data-doruk-uyguladi={k} onClick={() => set({ uyguladi: k })} style={btn(v.uyguladi === k)}>{a}</button>)}</div></div> : null}
+          <div style={{ marginTop: 6 }}>{B(`${onceki && onceki.degisiklik ? 5 : 4}. Gelecek denemede değiştireceği TEK şey:`)}<input data-doruk-degisiklik value={v.degisiklik || ""} onChange={e => set({ degisiklik: e.target.value })} placeholder="ör. Olumsuz kökü daire içine almak" style={giris} />
+            {oneriler.length ? <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 4 }}>{oneriler.map(x => <button key={x} onClick={() => set({ degisiklik: x })} style={{ ...btn(false), fontWeight: 500, fontSize: 11.5 }}>+ {x}</button>)}</div> : null}</div>
+        </div>
+        <div style={{ fontSize: 11, color: MUTED }}>Tahmin ile gerçek arasındaki fark küçüldükçe öğrenci kendini daha doğru değerlendiriyor demektir; bu, çalışmasını doğru yere yöneltmesini kolaylaştırır.</div>
+      </div>; }
+    if (bolum === "woop") { const W = D.woop || [], f = form.woop || {}, setF = (x) => setForm({ ...form, woop: { ...f, ...x } });
+      const engelOneri = P && P.veriYeterli ? P.oncelik.map(k => ({ bilgi: "Zor konudan kaçıp bildiğim konuyu çalışmak", dikkat: "Soruyu hızlıca okuyup ilk mantıklı şıkkı işaretlemek", tempo: "Bir soruda takılıp geçememek", kaygi: "Sınavda zihnim boşalınca panikleyip sonraki sorulara odaklanamamak", duzen: "Akşam telefona bakınca çalışmaya başlayamamak" })[k]) : [];
+      return <div data-testid="doruk-woop">
+        <div style={{ ...kutu, textAlign: "left" }}>{B("Yeni hedef planı (WOOP)")}<div style={{ fontSize: 11.5, color: MUTED }}>Önce istenen geleceği hayal etmek, sonra önündeki iç engeli düşünmek ve "eğer-o zaman" planı yapmak; yalnız olumlu düşünmekten daha etkilidir.</div>
+          {[["dilek", "Dilek (bu hafta / bu ay, ulaşılabilir):", "ör. Matematikte 15 nete çıkmak"], ["sonuc", "En iyi sonuç (gerçekleşince ne hissedeceksin?):", "ör. Kendime güvenim artar"], ["engel", "Engel (içinden gelen, senin elinde olan):", "ör. Telefon"], ["planE", "Plan: Eğer …", "ör. akşam telefona bakmak istersem"], ["planO", "o zaman …", "ör. telefonu salona bırakıp 25 dakika çalışacağım"]].map(([k, a, ph]) => <div key={k} style={{ marginTop: 5 }}><b style={{ fontSize: 12 }}>{a}</b><input data-doruk-woop={k} value={f[k] || ""} onChange={e => setF({ [k]: e.target.value })} placeholder={ph} style={giris} />
+            {k === "engel" && engelOneri.length ? <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 3 }}>{engelOneri.map(x => <button key={x} onClick={() => setF({ engel: x })} style={{ ...btn(false), fontWeight: 500, fontSize: 11.5 }}>+ {x}</button>)}</div> : null}</div>)}
+          <button data-doruk-woop-kaydet onClick={() => { if (!f.dilek || !f.engel || !f.planE || !f.planO) return; kaydet({ ...D, woop: [...W, { tarih: bugun, dilek: f.dilek, sonuc: f.sonuc || "", engel: f.engel, plan: `Eğer ${f.planE}, o zaman ${f.planO}.` }] }, true); setForm({ ...form, woop: {} }); }} disabled={!f.dilek || !f.engel || !f.planE || !f.planO} style={{ ...anaBtn, marginTop: 7, opacity: !f.dilek || !f.engel || !f.planE || !f.planO ? 0.5 : 1 }}>Planı kaydet</button>
+        </div>
+        {W.slice().reverse().map((w, j) => { const i = W.length - 1 - j; return <div key={i} data-doruk-woop-kayit style={kutu}>
+          <div style={{ fontSize: 11, color: MUTED }}>{w.tarih}</div>
+          <div>{B("Dilek:")} {w.dilek}</div>{w.sonuc ? <div>{B("Sonuç:")} {w.sonuc}</div> : null}<div>{B("Engel:")} {w.engel}</div><div>{B("Plan:")} <span style={PDR_VURGU_ALT}>{w.plan}</span></div>
+          <div style={{ marginTop: 4, display: "flex", gap: 4, alignItems: "center", flexWrap: "wrap" }}><span style={{ fontSize: 12 }}>Bir hafta sonra: planı uyguladı mı?</span>{[["evet", "Evet"], ["kismen", "Kısmen"], ["hayir", "Hayır"]].map(([k, a]) => <button key={k} onClick={() => kaydet({ ...D, woop: W.map((x, n) => n === i ? { ...x, kontrol: k } : x) }, true)} style={btn(w.kontrol === k)}>{a}</button>)}</div>
+        </div>; })}
+      </div>; }
+    if (bolum === "tekrar") { if (!tekrar || !tekrar.toplam) return <div style={kutu}>Tekrar edilecek soru yok. Çözdür'de kaçırılan sorular burada aralıklı tekrar listesine girer.</div>;
+      return <div data-testid="doruk-tekrar">
+        <div style={kutu}>{B("Bugün:")} {tekrar.bugun.length ? `${tekrar.bugun.length} soru` : "tekrar yok"}{tekrar.bekleyen > tekrar.bugun.length ? <span style={{ color: MUTED }}> (bekleyen {tekrar.bekleyen}; günde en fazla 15)</span> : null} · {B("Tamamlanan:")} {tekrar.bitti}/{tekrar.toplam}{tekrar.uyum != null ? <> · {B("Zamanında yapma:")} %{tekrar.uyum}</> : null}
+          {!tekrar.bugun.length && tekrar.siradaki ? <div style={{ fontSize: 11.5, color: MUTED }}>Sıradaki tekrar: {tekrar.siradaki.s.sonraki}</div> : null}
+          <div style={{ fontSize: 11, color: MUTED, marginTop: 2 }}>Öğrenci kitapçığı açıp soruyu çözüme bakmadan yeniden çözer. Doğruysa soru daha uzun aralıkla (1 → 3 → 7 → 14 → 30 gün) gelir; yanlışsa ertesi gün yeniden gelir. Dersler karışık sıralanır.</div></div>
+        {tekrar.bugun.map(x => <div key={x.a} data-doruk-tekrar={x.a} style={{ ...kutu, padding: "6px 9px", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <span style={{ display: "inline-block", width: 9, height: 9, borderRadius: 9, background: LGS_ZORLUK_RENK[x.z] || "#94A3B8" }} />
+          <div style={{ flex: 1, minWidth: 160, textAlign: "left" }}><b>{x.ders} {x.no}</b> <span style={{ fontSize: 11.5, color: MUTED }}>· {lgsKitapcikAd(x.kitapcik).replace(" Bölüm (A kitapçığı)", "").replace(/\s*\((Ocak|Şubat|Mart|Nisan|Mayıs|Haziran|Temmuz|Ağustos|Eylül|Ekim|Kasım|Aralık)\s+\d{4}\)/, "")}{x.konu ? " · " + x.konu : ""} · {x.s.kutu ? `${x.s.kutu}. tekrar` : "ilk tekrar"}{x.gecikme > 1 ? ` · ${x.gecikme} gün gecikti` : ""}</span></div>
+          <button data-doruk-dogru onClick={() => kaydet({ ...D, tekrar: dorukTekrarIsle(D.tekrar, x, true, bugun) }, true)} style={{ ...btn(false), borderColor: "#127C56", color: "#127C56" }}>✓ Doğru</button>
+          <button data-doruk-yanlis onClick={() => kaydet({ ...D, tekrar: dorukTekrarIsle(D.tekrar, x, false, bugun) }, true)} style={{ ...btn(false), borderColor: "#C0392B", color: "#C0392B" }}>✗ Yine yanlış</button>
+        </div>)}
+        {tekrar.bugun.length ? <button onClick={() => ootBelgeAc(dorukKartHtml(ad, sinif, P || { sira: [], alan: {}, oncelik: [] }, plan, D, tekrar.bugun), "DORUK Kartım")} style={{ ...anaBtn, background: "#fff", color: ACCENT, border: `1.5px solid ${ACCENT}` }}>🖨 Bugünkü listeyi öğrenci kartıyla yazdır</button> : null}
+      </div>; }
+    if (bolum === "uyku") { const U = D.uyku || [], f = form.uyku || {}, setF = (x) => setForm({ ...form, uyku: { ...f, ...x } });
+      const sure = (y, k) => { const p = (t) => { const m = String(t || "").match(/^(\d{1,2})[:.](\d{2})$/); return m ? +m[1] * 60 + +m[2] : null; }; const a = p(y), b = p(k); if (a == null || b == null) return null; let d = b - a; if (d <= 0) d += 1440; return d / 60; };
+      return <div data-testid="doruk-uyku">
+        <div style={{ ...kutu, textAlign: "left" }}>{B("Haftalık uyku kaydı")}<div style={{ fontSize: 11.5, color: MUTED }}>13-18 yaş için önerilen uyku 8-10 saat. Sınav başarısı için tek gecelik iyi uykudan çok, haftalar boyunca düzenli uyku önemli. Öğrencinin yazdığı çizelgeden haftalık ortalamayı girin.</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 5 }}>
+            <label style={{ fontSize: 12 }}>Ort. yatış<input data-doruk-yatis value={f.yatis || ""} onChange={e => setF({ yatis: e.target.value })} placeholder="23:00" style={{ ...giris, width: 80 }} /></label>
+            <label style={{ fontSize: 12 }}>Ort. kalkış<input data-doruk-kalkis value={f.kalkis || ""} onChange={e => setF({ kalkis: e.target.value })} placeholder="07:00" style={{ ...giris, width: 80 }} /></label>
+            <label style={{ fontSize: 12 }}>Hafta sonu kayması<select value={f.kayma || ""} onChange={e => setF({ kayma: e.target.value })} style={{ ...giris, width: 120 }}><option value="">seç</option><option value="az">1 saatten az</option><option value="orta">1-2 saat</option><option value="cok">2 saatten çok</option></select></label>
+          </div>
+          <button data-doruk-uyku-kaydet onClick={() => { const s = sure(f.yatis, f.kalkis); if (s == null) return; kaydet({ ...D, uyku: [...U, { tarih: bugun, yatis: f.yatis, kalkis: f.kalkis, kayma: f.kayma || "", saat: Math.round(s * 10) / 10 }] }, true); setForm({ ...form, uyku: {} }); }} style={{ ...anaBtn, marginTop: 6 }}>Haftayı kaydet</button>
+        </div>
+        {U.slice().reverse().map((u, i) => <div key={i} data-doruk-uyku-kayit style={{ ...kutu, padding: "6px 9px" }}>{u.tarih}: {u.yatis} → {u.kalkis} · <b style={{ color: u.saat < 8 ? "#C0392B" : "#127C56" }}>{dkF1(u.saat)} saat</b>{u.saat < 8 ? " (önerinin altında)" : ""}{u.kayma === "cok" ? <span style={PDR_VURGU_KIRMIZI}> · hafta sonu 2 saatten çok kayıyor</span> : u.kayma === "orta" ? " · hafta sonu 1-2 saat kayıyor" : ""}</div>)}
+      </div>; }
+    if (bolum === "olcum") { const O = dorukOlcum(D, P || { kaygiHaftalar: [] }, denemeler, tekrar || {});
+      const satir = (ad, on, son, iyi, bic, not) => { const v = on != null && son != null, fark = v ? son - on : null, olumlu = v ? (iyi === "artis" ? fark > 0 : fark < 0) : null;
+        return <tr key={ad} data-doruk-olcum={ad}><td style={{ padding: "4px 5px", fontWeight: 700 }}>{ad}</td><td style={{ padding: "4px 5px" }}>{on != null ? bic(on) : "–"}</td><td style={{ padding: "4px 5px" }}>{son != null ? bic(son) : "–"}</td><td style={{ padding: "4px 5px", color: !v || fark === 0 ? MUTED : olumlu ? "#127C56" : "#C0392B", fontWeight: 700 }}>{v ? (fark === 0 ? "→ aynı" : (fark > 0 ? "↗ +" : "↘ −") + bic(Math.abs(fark)) + (olumlu ? " iyi" : " dikkat")) : not || "veri bekleniyor"}</td></tr>; };
+      return <div data-testid="doruk-olcum">
+        <div style={kutu}>{B("Başlangıç ve şimdi")}<table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, marginTop: 4 }}><thead><tr style={{ background: "#E5EFE9" }}><th style={{ textAlign: "left", padding: "4px 5px" }}>Ölçüt</th><th style={{ textAlign: "left", padding: "4px 5px" }}>Başta</th><th style={{ textAlign: "left", padding: "4px 5px" }}>Şimdi</th><th style={{ textAlign: "left", padding: "4px 5px" }}>Değişim</th></tr></thead><tbody>
+          {satir("Toplam net (son 2 tam deneme)", O.net.on, O.net.son, "artis", dkF1, O.net.onN ? "program sonrası deneme bekleniyor" : "program öncesi tam deneme yok")}
+          {satir("Sınav kaygısı (0-40)", O.kaygi.on, O.kaygi.son, "azalis", x => String(Math.round(x)), O.kaygi.on != null ? "son ölçüm bekleniyor" : "ölçek uygulanmamış")}
+          {satir("Tahmin hatası (net)", O.isabet.on, O.isabet.son, "azalis", dkF1, `${O.isabet.n} öz değerlendirme; en az 2 gerekli`)}
+          {satir("Tempo sorunu (deneme başına)", O.tempo.on, O.tempo.son, "azalis", dkF1)}
+        </tbody></table>
+          <div style={{ marginTop: 6 }}>{B("Uyum:")} yanlış tekrarını zamanında yapma {O.tekrarUyum != null ? "%" + O.tekrarUyum : "–"} · denemede söz verdiği değişikliği yapma {O.uygOran != null ? "%" + O.uygOran : "–"} · WOOP planını uygulama {O.woopOran != null ? "%" + O.woopOran : "–"}</div>
+          {D.profilBas && P && P.veriYeterli ? <div style={{ marginTop: 5 }}>{B("Profil değişimi:")} {Object.keys(DORUK_ALAN).filter(k => D.profilBas.alan[k] != null && P.alan[k] != null).map(k => { const f = P.alan[k] - D.profilBas.alan[k]; return <span key={k} style={{ marginRight: 10, whiteSpace: "nowrap", display: "inline-block" }}>{DORUK_ALAN[k].simge} {DORUK_ALAN[k].ad}: {D.profilBas.alan[k]} → {P.alan[k]}{f <= -5 ? " ↘" : f >= 5 ? " ↗" : ""}</span>; })}<div style={{ fontSize: 11, color: MUTED }}>Profil puanı ihtiyaç düzeyidir; düşmesi iyiye işarettir.</div></div> : null}
+        </div>
+        <div style={{ fontSize: 11, color: MUTED }}>Kaygı ön ölçümü Sınav Kaygısı sekmesindeki ilk hafta, son ölçüm en son hafta. Net karşılaştırması programın başlangıç tarihinden önceki ve sonraki tam denemelere göre yapılır.</div>
+      </div>; }
+    if (bolum === "yazdir") return <div data-testid="doruk-yazdir" style={kutu}>{B("Öğrenciye ve veliye verilecekler")}
+      <div style={{ display: "grid", gap: 6, marginTop: 6 }}>
+        <button data-doruk-yazdir="kart" onClick={() => ootBelgeAc(dorukKartHtml(ad, sinif, P || { sira: [], alan: {}, oncelik: [] }, plan, D, tekrar ? tekrar.bugun : []), "DORUK Kartım")} style={anaBtn}>🏔 DORUK kartı (profil, sınav planı, WOOP, bugünkü tekrar)</button>
+        <button data-doruk-yazdir="form" onClick={() => ootBelgeAc(dorukDegerlendirmeFormHtml(ad, sinif), "Deneme Sonrası Öz Değerlendirme")} style={anaBtn}>📝 Deneme sonrası öz değerlendirme formu (4 deneme)</button>
+        <button data-doruk-yazdir="uyku" onClick={() => ootBelgeAc(dorukUykuHtml(ad, sinif), "Uyku ve Rutin Çizelgesi")} style={anaBtn}>🌙 Uyku ve rutin çizelgesi (2 hafta)</button>
+        <button data-doruk-yazdir="veli" onClick={() => ootBelgeAc(dorukVeliHtml(ad, sinif), "DORUK Veli Rehberi")} style={anaBtn}>👪 Veli rehberi ve aile anlaşması</button>
+      </div>
+    </div>;
+    return null;
+  };
+  return <div data-testid="doruk">{ust}{sekmeler}{icerik()}</div>;
 }
 // ===== TEMPO: BİRDEN FAZLA DENEMENİN BİRLEŞİK ÖZETİ =====
 // otL: [{o, l:[kayıt…]}] eskiden yeniye. Yalnız işaretlerden hesaplanır (AI yok).
@@ -67133,6 +67533,7 @@ export default function App() {
       "pdr-onkosul": () => onkosulOku(),
       "pdr-lgs-tahmin": () => { PDR_LGS_TAHMIN = null; return lgsTahminOku(); },
       "pdr-lgs-deneme": () => lgsDenemeOku(),
+      "pdr-doruk": () => dorukOku(),
       "pdr-cozum-yolu": () => { PDR_COZUM_YOLU = null; return pdrCozumOku(); },
       "pdr-gorsel-algi-norm": () => pdrGorselNormYukle(),
       "pdr-sinav-kaygisi": () => loadSinavKaygisi().then(setSinavKaygisi),
@@ -67155,7 +67556,7 @@ export default function App() {
       "pdr-risk-haritasi": "Sınıf risk haritası",
       "pdr-records": "Görüşme notları", "pdr-profiles": "Profil (P1)", "pdr-profiles2": "Profil (P2)",
       "pdr-net-haritasi": "Net haritası", "pdr-konu-haritasi": "Konu haritası", "pdr-test-kayitlari": "Test kayıtları",
-      "pdr-sevkler": "Sevk kayıtları", "pdr-veli-mektuplari": "Veli mektupları", "pdr-sinav-zihni": "Sınav zihni", "pdr-zihin-haritasi": "Zihin haritası",
+      "pdr-sevkler": "Sevk kayıtları", "pdr-veli-mektuplari": "Veli mektupları", "pdr-sinav-zihni": "Sınav zihni", "pdr-zihin-haritasi": "Zihin haritası", "pdr-doruk": "DORUK programı",
     };
 
     let ilkAnlikGoruntu = true;

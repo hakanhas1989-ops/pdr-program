@@ -55920,7 +55920,7 @@ const KAYGI_ISARET = {
   otopsi: { ad: "Soru otopsisinde gergin/panik ya da olumsuz düşünce", kaygi: "Öğrencinin o soruda yaşadığını kendi anlatması", baska: "Tek bir soruya özgü sıkışma", soru: "O soruda aklından geçen cümle neydi? Bir arkadaşın öyle dese ona ne derdin?", oz: 1 },
   basla: { ad: "İlk sorularda kolay kayıplar, sonra düzelme", kaygi: "Başlangıç heyecanı", baska: "Isınamama, acele başlama", soru: "Sınavın ilk beş dakikasında aklından ne geçiyordu?" },
   zorsonra: { ad: "Zor sorudan sonra kolayların da kaçması", kaygi: "Moral bozulması, donma", baska: "Süre telaşı", soru: "Zor bir soruyu yapamayınca sonraki soruya nasıl geçiyorsun?" },
-  lila: { ad: "Kolay ya da orta soruların da olduğu art arda kayıp", kaygi: "Zihnin boşalması", baska: "O konuyu bilmeme, yorgunluk", soru: "Bu bölümde peş peşe kaçmış. Orada ne oldu?" },
+  lila: { ad: "Kolay ya da orta soruların da olduğu art arda kayıp", kaygi: "Zihnin boşalması", baska: "O konuyu bilmeme, yorgunluk", soru: "Peş peşe kaçırdığın soruların olduğu yerde ne oldu?" },
   hizli: { ad: "Canlı nabızda hızlı ve yanlış", kaygi: "Bir an önce bitirme isteği", baska: "Dikkatsizlik", soru: "Bu soruları hızlı geçmişsin. Acele ettiren bir şey var mıydı?" },
   guven: { ad: "Doğru yaptığı kolay ya da orta soruya \"zor\" demesi", kaygi: "Kendine güvensizlik", baska: "Gerçekten zorlanma, uzun sürede çözme", soru: "Bu soruyu doğru yapmışsın ama zor demişsin. Emin olamadığın yer neydi?" },
   sakin: { ad: "Sakinken yaptığını denemede kaçırma", kaygi: "Sorun bilgi değil, sınav anı olabilir", baska: "Farklı konular, deneme yorgunluğu", soru: "Benimle çözerken ile denemede çözerken arasında sence ne fark var?" },
@@ -55945,6 +55945,12 @@ function kaygiKayitIsaret(k, sz) {
   const gv = H.nokta.filter(x => !x.i && kolay(x) && (k.zorlanmaOgr || {})[x.ders + "|" + x.no] >= 4); if (gv.length >= 2) out.push({ t: "guven", m: gv.map(x => `${lgsKisaDers(x.ders)} ${x.no}`).join(", ") });
   return out;
 }
+// Nabızda lila görünen ama kaygı işareti sayılmayan diziler ve nedeni
+function kaygiSayilmayanDizi(k) {
+  let H = null; try { H = lgsNabizHesap(k, []); } catch (e) {} if (!H) return []; const out = []; let s = [];
+  const kapat = () => { if (s.length >= 3) { const q = s.filter(x => !x.sureBos), kol = q.filter(x => x.z && x.z <= 2).length; if (q.length < 3) out.push({ m: `${s[0].ders} ${s[0].no}–${s[s.length - 1].no}`, n: "dersin sonunda boş kalmış; önce süreye bakın" }); else if (kol < 2) out.push({ m: `${s[0].ders} ${s[0].no}–${s[s.length - 1].no}`, n: "çoğu zor soru; önce konu bilgisine bakın" }); } s = []; };
+  H.nokta.forEach((x, i) => { if (i && H.nokta[i - 1].ders !== x.ders) kapat(); if (x.i) s.push(x); else kapat(); }); kapat(); return out;
+}
 // Aynı ders ve zorluk düzeyinde: canlı nabız (sakin) ile gerçek deneme başarısı
 function kaygiSakinSinav(cz, canli) {
   const g = {}, ekle = (ders, z, yer, dogru) => { if (!z) return; const a = ders + (z <= 2 ? "|k" : "|z"), r = g[a] = g[a] || { c: [0, 0], s: [0, 0] }; r[yer][1]++; if (dogru) r[yer][0]++; };
@@ -55954,13 +55960,13 @@ function kaygiSakinSinav(cz, canli) {
   const c = G.reduce((t, r) => t + r.c[0], 0) / n, s = G.reduce((t, r) => t + r.c[1] * r.s[0] / r.s[1], 0) / n; return { n, yeter: true, sakin: c, sinav: s, fark: c - s };
 }
 function kaygiIsaretTopla({ cz, sz, canli, kaygiK }) {
-  const den = {}, B = {}, ekle = (t, o, m) => { const r = B[t] = B[t] || { t, o: new Set(), m: [] }; r.o.add(o); r.m.push(m); };
-  (cz || []).forEach(k => { const o = lgsOturumAnahtar(k.kitapcik) + "|" + (k.kitapcik[0] === "y" ? k.kitapcik : ""); den[o] = 1; kaygiKayitIsaret(k, sz).forEach(x => ekle(x.t, o, `${kaygiDenAd(k)}: ${x.m}`)); });
+  const den = {}, B = {}, ekle = (t, o, m, kim) => { const r = B[t] = B[t] || { t, o: new Set(), m: [], kim: [] }; r.o.add(o); r.m.push(m); r.kim.push(kim || "canli"); };
+  (cz || []).forEach(k => { const o = lgsOturumAnahtar(k.kitapcik) + "|" + (k.kitapcik[0] === "y" ? k.kitapcik : ""); den[o] = 1; kaygiKayitIsaret(k, sz).forEach(x => ekle(x.t, o, `${kaygiDenAd(k)}: ${x.m}`, k.kitapcik + "|" + k.tarih)); });
   const C = (canli || []).filter(Boolean), hz = [], gv = [];
   C.forEach(r => { const o = nabizCanliOzet(r); if (o) (r.adim || []).filter(x => x.i === "y" && o.hizli(x)).forEach(x => hz.push(`${lgsKisaDers(r.ders)} ${x.no}`)); nabizCanliPuanla(r).filter(x => !x.i && x.z && x.z <= 2 && x.zor >= 4).forEach(x => gv.push(`${lgsKisaDers(r.ders)} ${x.no}`)); });
   if (hz.length >= 2) ekle("hizli", "canli", `Canlı ölçüm: ${hz.join(", ")}`); if (gv.length >= 2) ekle("guven", "canli", `Canlı ölçüm: ${gv.join(", ")}`);
   const S = kaygiSakinSinav(cz, C); if (S.yeter && S.fark >= 0.2) ekle("sakin", "canli", `yanında %${Math.round(100 * S.sakin)}, denemelerde %${Math.round(100 * S.sinav)} doğru (${S.n} soru)`);
-  const L = Object.keys(KAYGI_ISARET).filter(t => B[t]).map(t => ({ ...KAYGI_ISARET[t], t, say: [...B[t].o].filter(o => o !== "canli").length, m: B[t].m }));
+  const L = Object.keys(KAYGI_ISARET).filter(t => B[t]).map(t => ({ ...KAYGI_ISARET[t], t, say: [...B[t].o].filter(o => o !== "canli").length, m: B[t].m, kim: B[t].kim }));
   const h = Object.entries((kaygiK || {}).haftalar || {}).filter(([, x]) => x && (x.cevaplar || []).filter(c => c != null).length === 10).sort((a, b) => +b[0] - +a[0])[0], olcek = h ? { hafta: +h[0], toplam: h[1].toplam || 0, ...sinavKaygiDuzeyHesapla(h[1].toplam || 0) } : null;
   const N = Object.keys(den).length, oz = L.some(x => x.oz), dav = new Set(L.filter(x => !x.oz).map(x => x.t === "zorsonra" ? "lila" : x.t)).size, tekrar = L.some(x => x.say >= 2), belirgin = oz || dav >= 2 || tekrar || L.some(x => x.t === "sakin"); // zor sonrası ve art arda kayıp aynı diziden doğabilir: tek sayılır
   const kendi = !!olcek || (cz || []).some(k => k.heyecan && Object.values(k.heyecan).some(v => v !== "" && v != null)) || (sz || []).length > 0;
@@ -55968,7 +55974,7 @@ function kaygiIsaretTopla({ cz, sz, canli, kaygiK }) {
   if (olcek && olcek.toplam > 20) karar = ["ele", "Görüşmede ele alın", `Ölçek ${olcek.toplam}/40 (${olcek.ad}).${L.length ? " Aşağıdaki işaretler nereden başlayacağınızı gösterebilir." : " Nabızda belirgin bir işaret yok; kaygı sınav sonucuna yansımıyor olabilir."}`, "#B91C1C"];
   else if (belirgin && !olcek) karar = ["olcek", "Sınav kaygısı ölçeğini uygulayın", "İşaretler var ama tam doldurulmuş ölçek yok. Bu işaretler tek başına kaygıyı göstermez.", "#B45309"];
   else if (belirgin) karar = ["sor", "Görüşmede sorun", `Ölçek ${olcek.toplam}/40 (${olcek.ad}), ama bazı işaretler var. Önce diğer açıklamaları da düşünün.`, "#B45309"];
-  else if (L.length) karar = ["izle", "Şimdilik izleyin", "Yalnız bir kez görülmüş bir işaret var; alışkanlık sayılmaz. Sonraki denemede yeniden bakın.", "#475569"];
+  else if (L.length) karar = ["izle", "Şimdilik izleyin", "İşaretler yalnız bir denemede görülmüş; alışkanlık sayılmaz. Sonraki denemede yeniden bakın.", "#475569"];
   else karar = ["yok", "Belirgin işaret yok", kendi ? "Bu, kaygı olmadığını kanıtlamaz; öğrenci söylerse ona güvenin." : "Ama öğrencinin kendi söylediği bir bilgi de yok. Denemede heyecan sorularını ya da ölçeği doldurun.", "#127C56"];
   return { L, N, S, olcek, karar, veri: N > 0 || C.length > 0 };
 }
@@ -55976,16 +55982,21 @@ function KaygiIsaretKarti({ an, cz, sz, canli, kaygiK, k, onHeyecan, olcekGit, k
   const [acik, setAcik] = useState(!kisa), [rehber, setRehber] = useState(false);
   const R = useMemo(() => { try { return kaygiIsaretTopla({ cz, sz, canli, kaygiK }); } catch (e) { return null; } }, [cz, sz, canli, kaygiK]);
   if (!R || (kisa && !R.veri)) return null; const h = (k && k.heyecan) || {};
+  const buK = k ? k.kitapcik + "|" + k.tarih : null, buL = R.L.filter(x => x.kim.includes(buK)), digerL = R.L.filter(x => x.kim.some(q => q !== buK) && !x.kim.includes(buK));
+  const isaret = (x, bu) => { const m1 = x.m.filter((_, i) => x.kim[i] === buK), m2 = x.m.filter((_, i) => x.kim[i] !== buK); return <div key={x.t} data-kaygi-isaret={x.t} style={{ borderTop: "1px dashed #E4ECE8", marginTop: 5, paddingTop: 5 }}>{satir(x, <> {x.say ? <span style={{ fontSize: 11, fontWeight: 700, borderRadius: 8, padding: "1px 7px", background: x.say >= 2 ? "#FEE2E2" : "#F1F5F9", color: x.say >= 2 ? "#B91C1C" : "#475569", whiteSpace: "nowrap" }}>{R.N} denemenin {pdrSayiIyelik(x.say, true)}</span> : null}</>)}<div style={{ fontSize: 11, color: MUTED }}>📍 {(bu ? m1 : x.m).join(" · ")}{bu && m2.length ? <div>↻ Başka yerde de: {m2.join(" · ")}</div> : null}</div></div>; };
   const satir = (x, ek) => <><b>{x.ad}</b>{ek}<div style={{ fontSize: 11.5 }}><span style={{ color: "#6D28D9", fontWeight: 700 }}>Kaygı olabilir:</span> {x.kaygi}. <span style={{ color: "#0F766E", fontWeight: 700 }}>Başka ne olabilir:</span> {x.baska}.</div></>;
   return <div data-testid="kaygi-isaret" style={nbKart}>
     <button data-kaygi-ac onClick={() => setAcik(v => !v)} style={{ width: "100%", border: "none", background: "none", padding: 0, textAlign: "left", cursor: "pointer", color: TEXT, fontSize: 12.5 }}><b style={{ color: "#0F3D2E", fontSize: 13 }}>🌊 Kaygı işaretleri</b>{kisa ? <span style={{ color: MUTED }}> (nabız ve tempodan)</span> : null} · <b data-kaygi-karar={R.karar[0]} style={{ color: R.karar[3] }}>{R.karar[1]}</b> <span style={{ color: MUTED }}>{acik ? "▴" : "▾"}</span></button>
-    {acik && <><div style={{ marginTop: 3 }}>{R.karar[2]}{olcekGit && (R.karar[0] === "olcek" || R.karar[0] === "yok") && !R.olcek ? <> <button data-kaygi-olcek onClick={olcekGit} style={{ border: "none", background: "none", padding: 0, color: "#4F46E5", fontWeight: 700, fontSize: 12.5, textDecoration: "underline", cursor: "pointer" }}>Ölçeğe git</button></> : null}</div>
+    {acik && <><div style={{ marginTop: 3 }}>{R.N > 1 ? <b>Bütün denemelere göre: </b> : null}{R.karar[2]}{olcekGit && (R.karar[0] === "olcek" || R.karar[0] === "yok") && !R.olcek ? <> <button data-kaygi-olcek onClick={olcekGit} style={{ border: "none", background: "none", padding: 0, color: "#4F46E5", fontWeight: 700, fontSize: 12.5, textDecoration: "underline", cursor: "pointer" }}>Ölçeğe git</button></> : null}</div>
       {k && onHeyecan && <div data-testid="kaygi-heyecan" style={{ background: "#F5F3FF", borderRadius: 9, padding: "7px 9px", marginTop: 6 }}><b>Bu denemede heyecanın 0-10 kaçtı?</b> <span style={{ fontSize: 11, color: MUTED }}>({kaygiDenAd(k)})</span>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>{[["once", "Başlamadan önce"], ["sira", "Sınav sırasında"], ["sonra", "Bitince"]].map(([a, b]) => <label key={a} style={{ fontSize: 11.5 }}>{b}<select data-heyecan={a} value={h[a] ?? ""} onChange={e => onHeyecan({ ...h, [a]: e.target.value === "" ? "" : +e.target.value })} style={{ display: "block", padding: "6px 8px", border: "1px solid #C4B5FD", borderRadius: 7, fontSize: 13, background: "#fff", minWidth: 74 }}><option value="">–</option>{Array.from({ length: 11 }, (_, i) => <option key={i} value={i}>{i}</option>)}</select></label>)}</div>
         <div style={{ fontSize: 11, color: MUTED, marginTop: 3 }}>0 hiç heyecan yok, 10 dayanılmaz. Cevaplar nabız çizgisinde mor kesik çizgi olarak görünür. Az heyecan zararlı değildir.</div></div>}
-      {R.L.map(x => <div key={x.t} data-kaygi-isaret={x.t} style={{ borderTop: "1px dashed #E4ECE8", marginTop: 6, paddingTop: 5 }}>{satir(x, <> {x.say ? <span style={{ fontSize: 11, fontWeight: 700, borderRadius: 8, padding: "1px 7px", background: x.say >= 2 ? "#FEE2E2" : "#F1F5F9", color: x.say >= 2 ? "#B91C1C" : "#475569", whiteSpace: "nowrap" }}>{R.N} denemenin {pdrSayiIyelik(x.say, true)}</span> : null}</>)}<div style={{ fontSize: 11, color: MUTED }}>📍 {x.m.join(" · ")}</div></div>)}
+      {k ? <><div data-testid="kaygi-bu" style={{ marginTop: 8, fontWeight: 800, color: "#5B21B6" }}>Bu denemede ({kaygiDenAd(k)})</div>
+        {buL.length ? buL.map(x => isaret(x, true)) : <div data-testid="kaygi-bu-yok" style={{ color: MUTED }}>Kaygı işareti yok.</div>}
+        {kaygiSayilmayanDizi(k).map(x => <div key={x.m} data-kaygi-sayilmayan style={{ fontSize: 11.5, color: MUTED }}>ℹ️ {x.m} art arda kaçmış ama işaret sayılmadı: {x.n}.</div>)}
+        {digerL.length > 0 && <><div data-testid="kaygi-diger" style={{ marginTop: 9, fontWeight: 800, color: "#475569" }}>Diğer denemelerde{digerL.some(x => x.kim.includes("canli")) ? " ve canlı ölçümde" : ""}</div>{digerL.map(x => isaret(x, false))}</>}</> : R.L.map(x => isaret(x, null))}
       <div data-testid="kaygi-sakin" style={{ borderTop: "1px dashed #E4ECE8", marginTop: 6, paddingTop: 5 }}><b>Sakinken ve sınavda:</b> {R.S.yeter ? <>yanında çözerken <b>%{Math.round(100 * R.S.sakin)}</b>, denemelerde aynı ders ve zorlukta <b>%{Math.round(100 * R.S.sinav)}</b> doğru{R.S.fark >= 0.2 ? "." : R.S.fark <= -0.2 ? "; denemede daha iyi." : "; belirgin fark yok."} <span style={{ color: MUTED }}>({R.S.n} canlı soru; az veridir)</span></> : <span style={{ color: MUTED }}>karşılaştırma için canlı nabızda, çözmediği bir kitapçıktan en az 8 soru gerekiyor (şu an {R.S.n}).</span>}</div>
-      {R.L.length > 0 && <div data-testid="kaygi-soru" style={{ background: "#F1F9F5", borderRadius: 9, padding: "7px 9px", marginTop: 6 }}><b>Görüşmede sorabileceklerin:</b>{R.L.slice(0, 3).map(x => <div key={x.t}>• {x.soru}</div>)}</div>}
+      {R.L.length > 0 && <div data-testid="kaygi-soru" style={{ background: "#F1F9F5", borderRadius: 9, padding: "7px 9px", marginTop: 6 }}><b>Görüşmede sorabileceklerin:</b>{[...buL, ...R.L.filter(x => !buL.includes(x))].slice(0, 3).map(x => <div key={x.t}>• {x.soru}</div>)}</div>}
       <button data-kaygi-rehber onClick={() => setRehber(v => !v)} style={{ border: "none", background: "none", padding: 0, marginTop: 6, color: "#4F46E5", fontWeight: 700, fontSize: 12, cursor: "pointer" }}>Program hangi işaretlere bakıyor? {rehber ? "▴" : "▾"}</button>
       {rehber && <div data-testid="kaygi-rehber">{Object.entries(KAYGI_ISARET).map(([t, x]) => <div key={t} style={{ borderTop: "1px dashed #E4ECE8", padding: "4px 0" }}>{satir(x, null)}</div>)}</div>}
       <div style={{ fontSize: 11, color: MUTED, marginTop: 5 }}>Tempo ve nabız kaygıyı ölçmez; bu kart tanı koymaz. Kaygı uykuya, iştaha ya da okula gitmeye de yansıyorsa uzman desteği düşünün.</div></>}

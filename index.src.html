@@ -55590,6 +55590,17 @@ function lgsNedenHarita(k, sz) {
   Object.entries(k.neden || {}).forEach(([a, v]) => { if (v) m[a] = v; });
   return m;
 }
+// Zorlanma puanının parçaları: [ad, puan, açıklama]. Puan yalnız bunların toplamıdır; süre katılmaz.
+function lgsZorlanmaPay(x, seri) {
+  const p = [["Başlangıç", 68, "Her soru buradan başlar. Kolay bir soruyu doğru yapan öğrencinin puanıdır; tek başına zorlanma göstermez."]], z = x.z || 0;
+  if (z >= 2) p.push([["", "", "Orta soru", "Zor soru", "Çok zor soru"][z], [0, 0, 8, 22, 34][z], ["", "", "Soru biraz düşünme ister.", "Soru daha çok işlem, okuma ya da yorum ister.", "Denemenin en zorlayıcı soruları; doğru yapan öğrenci bile burada çaba harcar."][z]]);
+  if (x.i === "y") p.push(["Yanlış", 26, "Soruyla uğraşmış ama doğru sonuca ulaşamamış. Boştan yüksektir, çünkü emek harcanmıştır."]);
+  if (x.i === "b") p.push(["Boş", 18, "Soruyu geçmiş ya da yetişememiş. Yanlıştan düşüktür, çünkü genellikle daha az uğraşılmıştır."]);
+  if (x.i && z && z <= 2) p.push(["Beklenmedik kayıp", 6, "Kolay ya da orta soru kaçmış. Bu düzeyde kayıp, o anda dikkatin ya da odağın düştüğünü düşündürür."]);
+  if (seri >= 2) p.push([`Art arda ${seri}. kayıp`, Math.min(36, (seri - 1) * 12), "Peş peşe kaçırılan sorularda moral ve odak düşebilir. İkinci kayıptan başlayarak her kayıp 12 puan ekler, en fazla 36."]);
+  return p;
+}
+const lgsZorlanmaDuzey = (n) => n >= 140 ? ["çok yüksek", "#B91C1C"] : n >= 115 ? ["yüksek", "#C2410C"] : n >= 90 ? ["orta", "#B45309"] : ["düşük", "#127C56"];
 function lgsNabizHesap(k, sz) {
   const T = lgsTempoAnaliz(k); if (!T) return null;
   const neden = lgsNedenHarita(k, sz), sureDk = k.sureDk || {}, sayi = T.dersler.reduce((t, d) => t + d.l.length, 0);
@@ -55608,12 +55619,12 @@ function lgsNabizHesap(k, sz) {
   const girilen = D.filter(d => d.dk != null), tamSure = girilen.length === D.length, girTop = girilen.reduce((t, d) => t + d.dk, 0);
   const kalan = Math.max(0, toplam - girTop), bekKalan = D.filter(d => d.dk == null).reduce((t, d) => t + d.bek, 0);
   D.forEach(d => { d.dkT = d.dk != null ? d.dk : bekKalan ? Math.max(1, kalan * d.bek / bekKalan) : d.bek; });
-  // Zaman çizelgesi ve nabız puanı (60 sakin … 180 çok zorlanma)
+  // Zaman çizelgesi ve zorlanma puanı (68 … 164)
   let t = 0, seri = 0; const nokta = [];
   D.forEach(d => { const wg = d.l.reduce((a, x) => a + x.wGer, 0) || 1; seri = 0; d.bas = t;
     d.l.forEach(x => { const dk = d.dkT * x.wGer / wg; seri = x.i ? seri + 1 : 0;
-      const p = Math.min(180, 68 + [0, 0, 8, 22, 34][x.z || 0] + (x.i === "y" ? 26 : x.i === "b" ? 18 : 0) + (seri >= 2 ? Math.min(36, (seri - 1) * 12) : 0) + (x.i && x.z && x.z <= 2 ? 6 : 0));
-      nokta.push({ ...x, t0: t, dk, t: t + dk / 2, seri, nabiz: Math.round(p) }); t += dk; });
+      const pay = lgsZorlanmaPay(x, seri);
+      nokta.push({ ...x, t0: t, dk, t: t + dk / 2, seri, pay, nabiz: pay.reduce((a, q) => a + q[1], 0) }); t += dk; });
     d.son = t; });
   // En zorlandığı bölüm: 5 ardışık soruluk pencere (aynı ders)
   let tepe = null; D.forEach(d => { const N = nokta.filter(x => x.ders === d.ders); for (let j = 0; j + 5 <= N.length; j++) { const s = N.slice(j, j + 5), o = s.reduce((a, x) => a + x.nabiz, 0) / 5, kac = s.filter(x => x.i).length; if (kac >= 2 && (!tepe || o > tepe.o)) tepe = { ders: d.ders, ilk: s[0].no, son: s[4].no, t0: s[0].t0, t1: s[4].t0 + s[4].dk, o, kac }; } });
@@ -55722,7 +55733,7 @@ function LgsSureGiris({ k, onGuncelle }) {
 }
 // Nabız çizgisi: sınavı dakika dakika oynatır
 function LgsNabizCizgi({ H, onNeden }) {
-  const [t, setT] = useState(null), [oynat, setOynat] = useState(false), [hiz, setHiz] = useState(1);
+  const [t, setT] = useState(null), [oynat, setOynat] = useState(false), [hiz, setHiz] = useState(1), [dokum, setDokum] = useState(false);
   const son = H.bitis, bas = useRef({ z: 0, t: 0 });
   useEffect(() => { if (!oynat) return; let id = 0; bas.current.z = performance.now();
     const adim = (z) => { const yeni = bas.current.t + (z - bas.current.z) / 1000 * (son / 30) * hiz; if (yeni >= son) { setT(son); setOynat(false); return; } setT(yeni); id = requestAnimationFrame(adim); };
@@ -55755,7 +55766,14 @@ function LgsNabizCizgi({ H, onNeden }) {
     </div>
     {an_ && <div data-testid="lgs-nabiz-kart" style={{ marginTop: 6, border: `1.5px solid ${an_.i ? "#FCA5A5" : "#BBE3D0"}`, background: an_.i ? "#FEF2F2" : "#F1F9F5", borderRadius: 9, padding: "6px 8px", minHeight: 58 }}>
       <div><b>{Math.floor(g)}. dakika · {an_.ders} {an_.no}</b> <span style={{ color: LGS_ZORLUK_RENK[an_.z], fontWeight: 700 }}>{LGS_ZORLUK_AD[an_.z]}</span> · <b style={{ color: an_.i ? "#C0392B" : "#127C56" }}>{an_.i === "y" ? "✕ yanlış" : an_.i === "b" ? "○ boş" : "✓ doğru"}</b></div>
-      <div style={{ fontSize: 11.5, color: "#334155" }}><NabizKalp boy={14} /> zorlanma {an_.nabiz} · tahminî {nbSn(an_.dk * 60)}{an_.seri >= 2 ? ` · art arda ${an_.seri}. kayıp` : ""}{an_.konu ? ` · ${an_.konu}` : ""}{nd ? <> · neden: <b>{nd[1]}</b></> : null}</div>
+      <div style={{ fontSize: 11.5, color: "#334155" }}><button data-zorlanma-ac aria-expanded={dokum} onClick={() => { if (oynat) { setOynat(false); bas.current.t = t || 0; } setDokum(v => !v); }} style={{ border: "1.5px solid #C4B5FD", background: dokum ? "#EDE9FE" : "#fff", borderRadius: 9, padding: "2px 8px", fontSize: 11.5, fontWeight: 800, color: "#5B21B6", cursor: "pointer" }}><NabizKalp boy={14} /> zorlanma {an_.nabiz} {dokum ? "▴" : "▾"}</button> tahminî {nbSn(an_.dk * 60)}{an_.seri >= 2 ? ` · art arda ${an_.seri}. kayıp` : ""}{an_.konu ? ` · ${an_.konu}` : ""}{nd ? <> · neden: <b>{nd[1]}</b></> : null}</div>
+      {dokum && !oynat && <div data-testid="zorlanma-dokum" style={{ background: "#fff", border: "1px solid #DDD6FE", borderRadius: 9, padding: "7px 9px", margin: "6px 0", fontSize: 12, lineHeight: 1.45 }}>
+        <div style={{ fontWeight: 800, color: "#5B21B6" }}>Zorlanma puanı nasıl {an_.nabiz} oldu?</div>
+        {an_.pay.map(([a, n, m], i) => <div key={a} data-zorlanma-pay={n} style={{ display: "flex", gap: 8, padding: "4px 0", borderTop: i ? "1px dashed #EDE9FE" : "none" }}><b style={{ minWidth: 32, textAlign: "right", color: "#5B21B6" }}>{i ? "+" : ""}{n}</b><div><b>{a}</b><div style={{ fontSize: 11.5, color: "#475569" }}>{m}</div></div></div>)}
+        <div style={{ borderTop: "1.5px solid #C4B5FD", paddingTop: 4, display: "flex", gap: 8 }}><b style={{ minWidth: 32, textAlign: "right" }}>{an_.nabiz}</b><div><b>Toplam:</b> <b style={{ color: lgsZorlanmaDuzey(an_.nabiz)[1] }}>{lgsZorlanmaDuzey(an_.nabiz)[0]}</b> <span style={{ color: MUTED }}>(en az 68, en çok 164)</span><div style={{ fontSize: 11, color: MUTED }}>90'dan az düşük · 90-114 orta · 115-139 yüksek · 140 ve üstü çok yüksek</div></div></div>
+        <div style={{ marginTop: 6, paddingTop: 5, borderTop: "1px dashed #EDE9FE" }}><b>⏱ Tahminî {nbSn(an_.dk * 60)} nereden?</b><div style={{ fontSize: 11.5, color: "#475569" }}>{an_.ders} için {(H.D.find(d => d.ders === an_.ders) || {}).dk != null ? "girilen" : "varsayılan"} {nbF1((H.D.find(d => d.ders === an_.ders) || {}).dkT || 0)} dakika, sorulara zorluklarına ve metin uzunluklarına göre paylaştırıldı{an_.i === "b" ? "; boş sorulara daha az süre ayrıldı" : ""}. Süre puana katılmaz: kısa sürede geçilen bir sorunun puanı da yüksek olabilir.</div></div>
+        <div style={{ fontSize: 11, color: MUTED, marginTop: 5 }}>Bu puan ölçüm değil, programın tahminidir; ağırlıkları program belirler. Gerçekte ne yaşadığını öğrenciye sorun. Gerçek süre yalnız Canlı nabızda ölçülür.</div>
+      </div>}
       {an_.i && !oynat && onNeden && <div data-testid="lgs-neden-sec" style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 4 }}>{LGS_NEDEN.filter(x => an_.i === "b" ? x[0] !== "kontrol" : !["atladim", "unuttum"].includes(x[0])).map(([kod, a, gr]) => <button key={kod} data-neden={kod} onClick={() => onNeden(an_, an_.neden === kod ? "" : kod)} style={{ ...nbDugme(an_.neden === kod, LGS_NEDEN_GRUP[gr][2]), padding: "3px 8px", fontSize: 11 }}>{a}</button>)}</div>}
     </div>}
   </div>;
@@ -55839,7 +55857,7 @@ function PdrSinavNabziBolumu({ an, cz, sz, onKayit, otopsiGit }) {
       {L.length > 1 && <select data-nabiz-deneme aria-label="Deneme seç" value={anh(k)} onChange={e => setSec(e.target.value)} style={{ width: "100%", padding: "8px 9px", borderRadius: 9, border: "1.5px solid #C7D2FE", fontSize: 13, fontWeight: 700, color: "#3730A3", marginBottom: 8, background: "#fff" }}>{L.map(x => <option key={anh(x)} value={anh(x)}>{ad(x)} · {x.tarih}</option>)}</select>}
       <div style={nbKart}>{nbBaslik(<><NabizKalp boy={18} /> Nabız çizgisi{L.length > 1 ? "" : " · " + ad(k)}</>)}
         <LgsNabizCizgi key={anh(k)} H={H} onNeden={(x, kod) => { const n = { ...(k.neden || {}) }, a = x.ders + "|" + x.no; if (kod) n[a] = kod; else n[a] = ""; guncelle({ neden: n }); }} />
-        <div style={{ fontSize: 10.5, color: MUTED, marginTop: 4 }}><b style={{ color: "#127C56" }}>Yeşil</b> doğru, <b style={{ color: "#C0392B" }}>kırmızı</b> yanlış/boş, <span style={{ background: "#E9D5FF", borderRadius: 5, padding: "0 4px" }}>lila</span> art arda en az 3 kayıp. Yükseklik zorlanma puanıdır (zorluk + kayıp + art arda kayıp), gerçek kalp atışı değildir. {H.tamSure ? "Ders süreleri gerçek; soru süreleri zorluğa ve uzunluğa göre tahmindir." : "Süre girilmeyen derslerde dakikalar varsayımdır."}{H.T.sirali ? "" : " Çözüm sırası girilmediği için kitapçık sırası kullanıldı."}</div>
+        <div style={{ fontSize: 10.5, color: MUTED, marginTop: 4 }}><b style={{ color: "#127C56" }}>Yeşil</b> doğru, <b style={{ color: "#C0392B" }}>kırmızı</b> yanlış/boş, <span style={{ background: "#E9D5FF", borderRadius: 5, padding: "0 4px" }}>lila</span> art arda en az 3 kayıp. Yükseklik zorlanma puanıdır, gerçek kalp atışı değildir; soruya gelip "zorlanma"ya dokununca dökümü açılır. {H.tamSure ? "Ders süreleri gerçek; soru süreleri zorluğa ve uzunluğa göre tahmindir." : "Süre girilmeyen derslerde dakikalar varsayımdır."}{H.T.sirali ? "" : " Çözüm sırası girilmediği için kitapçık sırası kullanıldı."}</div>
         {H.tepe && <div data-testid="nabiz-tepe" style={{ marginTop: 5 }}>📍 <b>En zorlandığı bölüm:</b> {H.tepe.ders} {H.tepe.ilk}–{H.tepe.son} (≈ {Math.round(H.tepe.t0)}–{Math.round(H.tepe.t1)}. dakika), 5 sorunun {H.tepe.kac} tanesi kaçmış.</div>}
       </div>
       <div style={nbKart}>{nbBaslik("⏱ Ders süreleri")}

@@ -55732,7 +55732,7 @@ function LgsSureGiris({ k, onGuncelle }) {
   </div>;
 }
 // Nabız çizgisi: sınavı dakika dakika oynatır
-function LgsNabizCizgi({ H, onNeden }) {
+function LgsNabizCizgi({ H, onNeden, puanlar, onPuan }) {
   const [t, setT] = useState(null), [oynat, setOynat] = useState(false), [hiz, setHiz] = useState(1), [dokum, setDokum] = useState(false);
   const son = H.bitis, bas = useRef({ z: 0, t: 0 });
   useEffect(() => { if (!oynat) return; let id = 0; bas.current.z = performance.now();
@@ -55774,6 +55774,7 @@ function LgsNabizCizgi({ H, onNeden }) {
         <div style={{ marginTop: 6, paddingTop: 5, borderTop: "1px dashed #EDE9FE" }}><b>⏱ Tahminî {nbSn(an_.dk * 60)} nereden?</b><div style={{ fontSize: 11.5, color: "#475569" }}>{an_.ders} için {(H.D.find(d => d.ders === an_.ders) || {}).dk != null ? "girilen" : "varsayılan"} {nbF1((H.D.find(d => d.ders === an_.ders) || {}).dkT || 0)} dakika, sorulara zorluklarına ve metin uzunluklarına göre paylaştırıldı{an_.i === "b" ? "; boş sorulara daha az süre ayrıldı" : ""}. Süre puana katılmaz: kısa sürede geçilen bir sorunun puanı da yüksek olabilir.</div></div>
         <div style={{ fontSize: 11, color: MUTED, marginTop: 5 }}>Bu puan ölçüm değil, programın tahminidir; ağırlıkları program belirler. Gerçekte ne yaşadığını öğrenciye sorun. Gerçek süre yalnız Canlı nabızda ölçülür.</div>
       </div>}
+      {!oynat && onPuan && <div data-testid="lgs-zor5" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, margin: "5px 0" }}><span style={{ fontSize: 11.5, fontWeight: 700 }}>Öğrenci: ne kadar zorlandı?</span><NbZor5 deger={(puanlar || {})[an_.ders + "|" + an_.no] || 0} onSec={n => onPuan(an_, n)} /></div>}
       {an_.i && !oynat && onNeden && <div data-testid="lgs-neden-sec" style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 4 }}>{LGS_NEDEN.filter(x => an_.i === "b" ? x[0] !== "kontrol" : !["atladim", "unuttum"].includes(x[0])).map(([kod, a, gr]) => <button key={kod} data-neden={kod} onClick={() => onNeden(an_, an_.neden === kod ? "" : kod)} style={{ ...nbDugme(an_.neden === kod, LGS_NEDEN_GRUP[gr][2]), padding: "3px 8px", fontSize: 11 }}>{a}</button>)}</div>}
     </div>}
   </div>;
@@ -55798,20 +55799,66 @@ function LgsYaSoylePanel({ H }) {
     {!H.tamSure ? <div style={{ fontSize: 11.5, color: "#B45309", marginTop: 4 }}>⚠️ Ders süreleri tam girilmedi; başlangıç dakikaları varsayım. Süreleri girince sonuç anlamlı olur.</div> : <div style={{ fontSize: 11, color: MUTED, marginTop: 4 }}>Tek denemeye dayanan kaba bir tahmindir; öğrenciye söz değil, denenecek bir plan olarak sunun.</div>}
   </div>;
 }
+// ----- Zorlanma puanı öğrencinin söylediğiyle uyuşuyor mu? (1-5) -----
+const NB_ZOR5 = ["", "çok kolay", "kolay", "orta", "zor", "çok zor"], NB_ZOR5_RENK = ["", "#1A8C5B", "#65A30D", "#D97706", "#EA580C", "#B91C1C"];
+function NbZor5({ deger, onSec, ek }) {
+  return <span style={{ display: "inline-flex", gap: 4 }}>{[1, 2, 3, 4, 5].map(n => <button key={n} data-zor5={n} {...(ek || {})} aria-label={`${n}: ${NB_ZOR5[n]}`} onClick={() => onSec(deger === n ? 0 : n)} style={{ width: 34, height: 32, borderRadius: 9, border: `1.5px solid ${deger === n ? NB_ZOR5_RENK[n] : "#CBD5E1"}`, background: deger === n ? NB_ZOR5_RENK[n] : "#fff", color: deger === n ? "#fff" : TEXT, fontWeight: 800, fontSize: 13, cursor: "pointer", padding: 0 }}>{n}</button>)}</span>;
+}
+// Canlı ölçümdeki sorulara kitapçıktan zorluk ve programın zorlanma puanı
+function nabizCanliPuanla(r) {
+  if (!r || !r.kitapcik) return []; let seri = 0, once = null;
+  return (r.adim || []).map(x => { const q = lgsSoruBul(r.kitapcik + ":" + x.no, r.ders)[0]; seri = x.i ? (once != null && x.no === once + 1 ? seri + 1 : 1) : 0; once = x.no;
+    if (!q) return null; const pay = lgsZorlanmaPay({ z: q.zorluk || 0, i: x.i }, seri); return { ...x, z: q.zorluk || 0, seri, p: pay.reduce((t, a) => t + a[1], 0) }; }).filter(Boolean);
+}
+function nbSpearman(A, B) {
+  const n = A.length; if (n < 3) return null;
+  const sira = (v) => { const s = v.map((x, i) => [x, i]).sort((a, b) => a[0] - b[0]), o = Array(n); for (let i = 0; i < n;) { let j = i; while (j + 1 < n && s[j + 1][0] === s[i][0]) j++; for (let k = i; k <= j; k++) o[s[k][1]] = (i + j) / 2; i = j + 1; } return o; };
+  const a = sira(A), b = sira(B), m = (n - 1) / 2; let ab = 0, aa = 0, bb = 0; for (let i = 0; i < n; i++) { ab += (a[i] - m) * (b[i] - m); aa += (a[i] - m) ** 2; bb += (b[i] - m) ** 2; }
+  return aa && bb ? ab / Math.sqrt(aa * bb) : null;
+}
+function nabizUyum(nabiz, deneme) {
+  const S = { canli: [], sonra: [] };
+  Object.entries(nabiz || {}).forEach(([an, l]) => (l || []).filter(r => r && !r.tekrar).forEach(r => nabizCanliPuanla(r).forEach(x => { if (x.zor) S.canli.push({ an, p: x.p, r: x.zor, z: x.z, i: x.i, seri: x.seri, sn: x.sn / (r.hedefSn || 90) }); })));
+  Object.entries(deneme || {}).forEach(([an, l]) => (Array.isArray(l) ? l : []).forEach(k => { if (!k || !Object.values(k.zorlanmaOgr || {}).some(Boolean)) return; let H = null; try { H = lgsNabizHesap(k, []); } catch (e) {} if (!H) return;
+    H.nokta.forEach(x => { const r = (k.zorlanmaOgr || {})[x.ders + "|" + x.no]; if (r) S.sonra.push({ an, p: x.nabiz, r, z: x.z, i: x.i, seri: x.seri }); }); }));
+  const oz = (L) => { const n = L.length, ort = (f) => { const y = L.filter(f); return y.length >= 5 ? { n: y.length, o: y.reduce((t, x) => t + x.r, 0) / y.length } : null; };
+    return { n, ogr: new Set(L.map(x => x.an)).size, uyum: n >= 30 ? nbSpearman(L.map(x => x.p), L.map(x => x.r)) : null, sure: n >= 30 && L[0].sn != null ? nbSpearman(L.map(x => x.sn), L.map(x => x.r)) : null,
+      parca: [["Kolay", x => x.z === 1], ["Orta", x => x.z === 2], ["Zor", x => x.z === 3], ["Çok zor", x => x.z === 4], ["Doğru", x => !x.i], ["Yanlış", x => x.i === "y"], ["Boş", x => x.i === "b"], ["Tek kayıp", x => x.i && x.seri === 1], ["Art arda kayıp", x => x.i && x.seri >= 2]].map(([a, f]) => [a, ort(f)]).filter(x => x[1]) }; };
+  return { canli: oz(S.canli), sonra: oz(S.sonra) };
+}
+function NabizUyumKarti({ yenile }) {
+  const [acik, setAcik] = useState(false), [U, setU] = useState(null);
+  useEffect(() => { let a = true; Promise.all([nabizOku(), lgsDenemeOku()]).then(([n, d]) => { if (a) setU(nabizUyum(n, d)); }).catch(() => {}); return () => { a = false; }; }, [yenile]);
+  if (!U || !(U.canli.n + U.sonra.n)) return null;
+  const HEDEF = 100, yorum = (u) => u >= 0.5 ? ["iyi: puan öğrencilerin söylediğiyle büyük ölçüde aynı yönde", "#127C56"] : u >= 0.3 ? ["orta: yön doğru ama ağırlıklar düzeltilmeli", "#B45309"] : ["zayıf: puan öğrencilerin söylediğini yansıtmıyor, ağırlıklar değişmeli", "#B91C1C"];
+  const blok = (ad, x, m) => !x.n ? null : <div data-uyum-blok={ad} style={{ marginTop: 6, borderTop: "1px dashed #E4ECE8", paddingTop: 5 }}><b>{ad}</b> · {x.n} soru, {x.ogr} öğrenci <div style={{ fontSize: 11, color: MUTED }}>{m}</div>
+    {x.uyum != null ? <div>Uyum: <b style={{ color: yorum(x.uyum)[1] }}>{x.uyum.toFixed(2).replace(".", ",")}</b> <span style={{ color: MUTED }}>(−1 ile 1 arası)</span> · {yorum(x.uyum)[0]}.{x.n < HEDEF ? " Veri az, sonuç değişebilir." : ""}</div> : <div style={{ color: MUTED }}>Uyum hesabı için en az 30 soru gerekiyor ({30 - x.n > 0 ? `${30 - x.n} soru daha` : "cevaplar hep aynı"}).</div>}
+    {x.sure != null && <div>Gerçek süre ile uyum: <b>{x.sure.toFixed(2).replace(".", ",")}</b></div>}
+    {x.parca.length > 1 && <div style={{ fontSize: 11.5 }}>Öğrencilerin verdiği ortalama: {x.parca.map(([a, v]) => `${a} ${nbF1(v.o)}`).join(" · ")}</div>}</div>;
+  const top = U.canli.n;
+  return <div data-testid="nabiz-uyum" style={nbKart}><button data-uyum-ac onClick={() => setAcik(v => !v)} style={{ width: "100%", border: "none", background: "none", padding: 0, textAlign: "left", cursor: "pointer", color: TEXT, fontSize: 12.5 }}><b style={{ color: "#0F3D2E", fontSize: 13 }}>📐 Puan tutuyor mu?</b> <span style={{ color: MUTED }}>bütün öğrenciler · canlı {top}/{HEDEF} soru {acik ? "▴" : "▾"}</span></button>
+    <div style={{ height: 6, background: "#E5EDE8", borderRadius: 6, overflow: "hidden", marginTop: 5 }}><div style={{ width: `${Math.min(100, 100 * top / HEDEF)}%`, height: "100%", background: "linear-gradient(90deg, #10B981, #A855F7)" }} /></div>
+    {acik && <div style={{ marginTop: 5 }}><div style={{ fontSize: 11.5, color: MUTED }}>Programın zorlanma puanı, öğrencilerin 1-5 cevabıyla karşılaştırılır. Ağırlıklar kendiliğinden değişmez; yeterli veri birikince birlikte düzeltilir.</div>
+      {blok("Canlı nabız", U.canli, "Cevap, sonuç öğrenilmeden hemen sonra alındı: en güvenilir veri.")}{blok("Sonradan sorulan", U.sonra, "Deneme bittikten sonra hatırlanarak verildi, sonuç da biliniyordu: destekleyici veri.")}</div>}
+  </div>;
+}
 // Canlı nabız: öğrenci yanında çözerken gerçek soru süresi
-function PdrCanliNabiz({ an }) {
-  const [gec, setGec] = useState(null), [ay, setAy] = useState({ ders: "Matematik", say: 10, ilk: 1, sn: 120 }), [c, setC] = useState(null), [simdi, setSimdi] = useState(0), [acikId, setAcikId] = useState(null), [hata, setHata] = useState("");
+function PdrCanliNabiz({ an, cozdukleri, onKaydedildi }) {
+  const [gec, setGec] = useState(null), [ay, setAy] = useState({ ders: "Matematik", kit: "", say: 10, ilk: 1, sn: 120 }), [c, setC] = useState(null), [simdi, setSimdi] = useState(0), [acikId, setAcikId] = useState(null), [hata, setHata] = useState("");
   const kilit = useRef(null);
+  // Seçilen dersi içeren kitapçıklar: önce MEBİ denemeleri, sonra çıkmış LGS ve örnek sorular
+  const kitler = useMemo(() => { const v = {}; lgsSorular().forEach(q => { if (q.ders === ay.ders && /^(m|o|\d)/.test(q.kitapcik)) v[q.kitapcik] = Math.max(v[q.kitapcik] || 0, q.no); }); const l = lgsKitapciklar().filter(k => v[k]); return { v, g: [["MEBİ denemeleri", l.filter(k => k[0] === "m")], ["Çıkmış LGS", l.filter(k => /^\d/.test(k))], ["MEB örnek soruları", l.filter(k => k[0] === "o")]].filter(x => x[1].length) }; }, [ay.ders]);
+  const kitAd = (k) => lgsKitapcikAd(k).replace(" Bölüm (A kitapçığı)", "").replace(/ (Sayısal|Sözel)$/, ""), cozmus = !!ay.kit && (cozdukleri || []).includes(ay.kit);
   useEffect(() => { let a = true; setC(null); nabizOku().then(v => { if (a) setGec((v || {})[an] || []); }); return () => { a = false; }; }, [an]);
   const calis = !!(c && c.asama === "coz" && !c.dur);
   useEffect(() => { if (!calis) return; const id = setInterval(() => setSimdi(Date.now()), 250);
     try { if (navigator.wakeLock) navigator.wakeLock.request("screen").then(k => { kilit.current = k; }).catch(() => {}); } catch (e) {}
     return () => { clearInterval(id); try { if (kilit.current) kilit.current.release(); } catch (e) {} kilit.current = null; }; }, [calis]);
   const gecen = c && c.asama === "coz" ? (c.birik + (c.dur ? 0 : Math.max(0, simdi - c.basla))) / 1000 : 0;
-  const basla = () => { const z = Date.now(); setHata(""); setSimdi(z); setC({ asama: "coz", ders: ay.ders, hedefSn: Math.max(20, +ay.sn || 90), ilk: Math.max(1, +ay.ilk || 1), say: Math.max(3, Math.min(50, +ay.say || 10)), adim: [], basla: z, birik: 0, dur: false, tk: false }); };
+  const basla = () => { const z = Date.now(); setHata(""); setSimdi(z); const kit = kitler.v[ay.kit] ? ay.kit : ""; if (kit && +ay.ilk > kitler.v[kit]) { setHata(`Bu kitapçıkta ${ay.ders} ${kitler.v[kit]} soru; ilk soruyu düzeltin.`); return; } setC({ asama: "coz", kit, tekrar: kit && (cozdukleri || []).includes(kit) || undefined, ders: ay.ders, hedefSn: Math.max(20, +ay.sn || 90), ilk: Math.max(1, +ay.ilk || 1), say: Math.max(1, Math.min(kit ? kitler.v[kit] - Math.max(1, +ay.ilk || 1) + 1 : 50, Math.max(3, +ay.say || 10))), adim: [], basla: z, birik: 0, dur: false, tk: false }); };
   const ileri = (bos) => { const z = Date.now(), sn = Math.round((c.birik + (c.dur ? 0 : z - c.basla)) / 100) / 10; if (sn < 0.5) return; const adim = [...c.adim, { no: c.ilk + c.adim.length, sn, i: bos ? "b" : null, takildi: c.tk || undefined }];
-    setSimdi(z); setC({ ...c, adim, basla: z, birik: 0, dur: false, tk: false, asama: adim.length >= c.say ? "sonuc" : "coz" }); };
-  const kaydet = async () => { const r = { id: "nb_" + Date.now().toString(36), tarih: today(), ders: c.ders, hedefSn: c.hedefSn, adim: c.adim.map(x => ({ ...x, i: x.i == null ? "" : x.i })) }; try { const l = await nabizEkle(an, r); setGec(l); setC(null); setAcikId(r.id); } catch (e) { setHata("Kaydedilemedi; tekrar dene."); } };
+    setSimdi(z); setC({ ...c, adim, basla: z, birik: 0, dur: false, tk: false, asama: adim.length >= c.say ? "zorluk" : "coz" }); };
+  const kaydet = async () => { const r = { id: "nb_" + Date.now().toString(36), tarih: today(), ders: c.ders, ...(c.kit ? { kitapcik: c.kit } : {}), ...(c.tekrar ? { tekrar: true } : {}), hedefSn: c.hedefSn, adim: c.adim.map(x => ({ ...x, i: x.i == null ? "" : x.i })) }; try { const l = await nabizEkle(an, r); setGec(l); setC(null); setAcikId(r.id); if (onKaydedildi) onKaydedildi(); } catch (e) { setHata("Kaydedilemedi; tekrar dene."); } };
   const grafik = (r) => { const o = nabizCanliOzet(r); if (!o) return null; const W = 340, n = r.adim.length, mx = Math.max(r.hedefSn * 1.2, ...r.adim.map(x => x.sn)), X = (i) => 8 + (i + 0.5) * (W - 16) / n, Y = (s) => 92 - s / mx * 76, bw = (W - 16) / n;
     const d = r.adim.map((x, i) => `${i ? "L" : "M"}${(X(i) - bw * 0.3).toFixed(1)},92 L${X(i).toFixed(1)},${Y(x.sn).toFixed(1)} L${(X(i) + bw * 0.22).toFixed(1)},97 L${(X(i) + bw * 0.36).toFixed(1)},92`).join(" ");
     return <><svg data-testid="canli-grafik" viewBox={`0 0 ${W} 112`} style={{ width: "100%", height: "auto", display: "block", background: "#FBFDFC", borderRadius: 8 }}>
@@ -55819,15 +55866,19 @@ function PdrCanliNabiz({ an }) {
       <defs><linearGradient id={"nbc" + r.id} x1="0" y1="0" x2={W} y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" stopColor="#10B981" /><stop offset="1" stopColor="#A855F7" /></linearGradient></defs><path d={d} fill="none" stroke={`url(#nbc${r.id})`} strokeWidth="2" strokeLinejoin="round" />
       {r.adim.map((x, i) => <g key={i}><circle cx={X(i)} cy={Y(x.sn)} r="3.4" fill={x.i === "y" ? "#C0392B" : x.i === "b" ? "#fff" : x.i === "" ? "#127C56" : "#94A3B8"} stroke={x.i === "b" ? "#64748B" : "#fff"} strokeWidth="1.2" />{n <= 25 || i % 5 === 0 ? <text x={X(i)} y="108" textAnchor="middle" fontSize="8" fill="#64748B">{x.no}</text> : null}</g>)}</svg>
       <div style={{ fontSize: 10.5, color: MUTED }}><b style={{ color: "#127C56" }}>●</b> doğru <b style={{ color: "#C0392B" }}>●</b> yanlış ○ boş · yükseklik gerçek süre</div>
-      {o.metin.map((m, i) => <div key={i} data-canli-yorum>• {m}</div>)}</>; };
+      {o.metin.map((m, i) => <div key={i} data-canli-yorum>• {m}</div>)}
+      {(() => { const P = nabizCanliPuanla(r), z = r.adim.filter(x => x.zor); if (!z.length) return null; return <div data-testid="canli-zor-ozet" style={{ marginTop: 5 }}><b>Öğrencinin zorlanma cevabı:</b> <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 3 }}>{z.map(x => { const p = P.find(y => y.no === x.no); return <span key={x.no} style={{ border: `1.5px solid ${NB_ZOR5_RENK[x.zor]}`, borderRadius: 9, padding: "2px 7px", fontSize: 11.5 }}><b>{x.no}</b>: {x.zor}{p ? <span style={{ color: MUTED }}> · program {p.p}</span> : null}</span>; })}</div>
+        {!r.kitapcik && <div style={{ fontSize: 11, color: MUTED }}>Kitapçık seçilmediği için program puanı hesaplanamadı.</div>}</div>; })()}</>; };
   const gir = { padding: "6px 7px", border: `1px solid ${BORDER}`, borderRadius: 7, fontSize: 13, width: 66, display: "block" };
   if (gec == null) return <div style={{ fontSize: 12, color: MUTED }}>Yükleniyor…</div>;
   return <div data-testid="canli-nabiz" style={nbKart}>{nbBaslik(<><NabizKalp boy={18} /> Canlı nabız: gerçek soru süresi</>)}
     {!c && <><div style={{ fontSize: 11.5, color: MUTED, marginBottom: 5 }}>Öğrenci yanında kitapçıktan çözer, her soru bitince ekrana dokunur. Süre ölçülür, tahmin edilmez.</div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 7, alignItems: "flex-end" }}>
         <label style={{ fontSize: 11.5 }}>Ders<select data-canli-ders value={ay.ders} onChange={e => setAy({ ...ay, ders: e.target.value, sn: lgsSayisalMi(e.target.value) ? 120 : 90 })} style={{ ...gir, width: 130 }}>{LGS_KITAPCIK_DERS_SIRA.map(d => <option key={d}>{d}</option>)}</select></label>
+        <label style={{ fontSize: 11.5, flex: "1 1 180px" }}>Kitapçık<select data-canli-kit value={kitler.v[ay.kit] ? ay.kit : ""} onChange={e => setAy({ ...ay, kit: e.target.value })} style={{ ...gir, width: "100%" }}><option value="">Başka kaynak (puan hesaplanmaz)</option>{kitler.g.map(([a, l]) => <optgroup key={a} label={a}>{l.map(k => <option key={k} value={k}>{kitAd(k)}{(cozdukleri || []).includes(k) ? " · çözmüş" : ""}</option>)}</optgroup>)}</select></label>
         {[["ilk", "İlk soru"], ["say", "Kaç soru"], ["sn", "Hedef (sn)"]].map(([a, b]) => <label key={a} style={{ fontSize: 11.5 }}>{b}<input data-canli={a} type="number" inputMode="numeric" value={ay[a]} onChange={e => setAy({ ...ay, [a]: e.target.value })} style={gir} /></label>)}
-        <button data-canli-basla onClick={basla} style={{ ...nbDugme(true, "#8B5CF6"), border: "none", background: "linear-gradient(100deg, #10B981, #A855F7)", padding: "9px 15px" }}>Başlat</button></div></>}
+        <button data-canli-basla onClick={basla} style={{ ...nbDugme(true, "#8B5CF6"), border: "none", background: "linear-gradient(100deg, #10B981, #A855F7)", padding: "9px 15px" }}>Başlat</button></div>
+      {cozmus && <div data-testid="canli-cozmus" style={{ fontSize: 11.5, color: "#B45309", marginTop: 5 }}>⚠️ Öğrenci bu denemeyi daha önce çözmüş. Soruları hatırlayacağı için süre kısa çıkar; bu ölçüm "Puan tutuyor mu?" hesabına katılmaz. Çözmediği bir MEBİ denemesi seçin.</div>}</>}
     {c && c.asama === "coz" && <div data-testid="canli-ekran" style={{ textAlign: "center" }}>
       <div style={{ fontSize: 12, color: MUTED }}>{c.ders} · {c.adim.length + 1}/{c.say}</div>
       <div style={{ fontSize: 15, fontWeight: 800 }}>Soru {c.ilk + c.adim.length}</div>
@@ -55835,28 +55886,31 @@ function PdrCanliNabiz({ an }) {
       <div style={{ height: 6, background: "#E5EDE8", borderRadius: 6, overflow: "hidden", margin: "4px 0 8px" }}><div style={{ width: `${Math.min(100, 100 * gecen / c.hedefSn)}%`, height: "100%", background: gecen > c.hedefSn ? "#D97706" : "#127C56" }} /></div>
       <button data-canli-coz onClick={() => ileri(false)} style={{ width: "100%", padding: "20px 0", borderRadius: 14, border: "none", background: ACCENT, color: "#fff", fontSize: 18, fontWeight: 800, cursor: "pointer" }}>✓ Çözdüm, sonraki</button>
       <div style={{ display: "flex", gap: 6, marginTop: 6 }}><button data-canli-bos onClick={() => ileri(true)} style={{ ...nbDugme(false), flex: 1, padding: "11px 0" }}>Boş geçtim</button><button data-canli-takildi onClick={() => setC({ ...c, tk: !c.tk })} style={{ ...nbDugme(c.tk, "#D97706"), flex: 1, padding: "11px 0" }}>Takıldım</button><button data-canli-dur onClick={() => { const z = Date.now(); setSimdi(z); setC(c.dur ? { ...c, dur: false, basla: z } : { ...c, dur: true, birik: c.birik + z - c.basla }); }} style={{ ...nbDugme(false), flex: 1, padding: "11px 0" }}>{c.dur ? "Devam" : "Duraklat"}</button></div>
-      <div style={{ marginTop: 7 }}>{c.adim.length >= 3 && <button data-canli-bitir onClick={() => setC({ ...c, asama: "sonuc" })} style={{ ...nbDugme(false), border: "none", color: "#4F46E5" }}>Burada bitir</button>}<button onClick={() => { if (!c.adim.length || window.confirm("Ölçüm kaydedilmeden bırakılsın mı?")) setC(null); }} style={{ ...nbDugme(false), border: "none", color: MUTED }}>Vazgeç</button></div>
+      <div style={{ marginTop: 7 }}>{c.adim.length >= 3 && <button data-canli-bitir onClick={() => setC({ ...c, asama: "zorluk" })} style={{ ...nbDugme(false), border: "none", color: "#4F46E5" }}>Burada bitir</button>}<button onClick={() => { if (!c.adim.length || window.confirm("Ölçüm kaydedilmeden bırakılsın mı?")) setC(null); }} style={{ ...nbDugme(false), border: "none", color: MUTED }}>Vazgeç</button></div>
     </div>}
+    {c && c.asama === "zorluk" && <div data-testid="canli-zorluk"><b>Her soruda ne kadar zorlandın?</b> <div style={{ fontSize: 11.5, color: MUTED }}>1 çok kolay · 2 kolay · 3 orta · 4 zor · 5 çok zor. Cevapları kontrol etmeden önce doldurun; sonucu bilmek cevabı değiştirir.</div>
+      {c.adim.map((x, i) => <div key={i} data-canli-zor-satir={x.no} style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 0", borderTop: i ? "1px dashed #E4ECE8" : "none" }}><b style={{ minWidth: 48 }}>Soru {x.no}</b><NbZor5 deger={x.zor || 0} onSec={n => setC({ ...c, adim: c.adim.map((y, j) => j === i ? { ...y, zor: n || undefined } : y) })} /></div>)}
+      <button data-canli-zor-devam onClick={() => setC({ ...c, asama: "sonuc" })} style={{ ...nbDugme(true), padding: "9px 14px", marginTop: 5 }}>{c.adim.every(x => x.zor) ? "Devam: cevapları kontrol et" : c.adim.some(x => x.zor) ? `Devam (${c.adim.filter(x => !x.zor).length} soru boş)` : "Atla, cevaplara geç"}</button></div>}
     {c && c.asama === "sonuc" && <div data-testid="canli-sonuc"><b>Cevapları birlikte kontrol edin:</b> <span style={{ fontSize: 11.5, color: MUTED }}>dokundukça doğru → yanlış → boş değişir</span>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 5, margin: "5px 0" }}>{c.adim.map((x, i) => { const v = x.i == null ? "" : x.i; return <button key={i} data-canli-soru={x.no} onClick={() => setC({ ...c, adim: c.adim.map((y, j) => j === i ? { ...y, i: v === "" ? "y" : v === "y" ? "b" : "" } : y) })} style={nbDugme(v !== "b", v === "y" ? "#C0392B" : "#127C56")}>{x.no} {v === "" ? "✓" : v === "y" ? "✕" : "○"} <span style={{ fontWeight: 400 }}>{nbSn(x.sn)}</span></button>; })}</div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 5, margin: "5px 0" }}>{c.adim.map((x, i) => { const v = x.i == null ? "" : x.i; return <button key={i} data-canli-soru={x.no} onClick={() => setC({ ...c, adim: c.adim.map((y, j) => j === i ? { ...y, i: v === "" ? "y" : v === "y" ? "b" : "" } : y) })} style={nbDugme(v !== "b", v === "y" ? "#C0392B" : "#127C56")}>{x.no} {v === "" ? "✓" : v === "y" ? "✕" : "○"} <span style={{ fontWeight: 400 }}>{nbSn(x.sn)}{c.kit && lgsCevapAnahtari(c.kit, c.ders)[x.no - 1] ? ` · cevap ${lgsCevapAnahtari(c.kit, c.ders)[x.no - 1]}` : ""}</span></button>; })}</div>
       <button data-canli-kaydet onClick={kaydet} style={{ ...nbDugme(true), padding: "9px 14px" }}>Kaydet ve sonucu gör</button> <button onClick={() => { if (window.confirm("Ölçüm kaydedilmeden bırakılsın mı?")) setC(null); }} style={{ ...nbDugme(false), border: "none", color: MUTED }}>Vazgeç</button></div>}
     {hata && <div style={{ color: "#C0392B" }}>{hata}</div>}
     {!c && gec.length > 0 && <div style={{ marginTop: 8 }}><b>Ölçümler</b>{gec.slice().reverse().map(r => { const o = nabizCanliOzet(r), ac = acikId === r.id; if (!o) return null; return <div key={r.id} data-canli-kayit style={{ borderTop: "1px solid #E4ECE8", padding: "5px 0" }}>
-      <button onClick={() => setAcikId(ac ? null : r.id)} style={{ width: "100%", border: "none", background: "none", textAlign: "left", cursor: "pointer", padding: 0, fontSize: 12.5, color: TEXT }}><b>{r.ders}</b> · {r.tarih} · {r.adim.length} soru · ort. {nbSn(o.ort)} · {o.D} doğru {o.Y} yanlış {o.B} boş <span style={{ color: MUTED }}>{ac ? "▴" : "▾"}</span></button>{ac && <div style={{ marginTop: 4 }}>{grafik(r)}</div>}</div>; })}</div>}
+      <button onClick={() => setAcikId(ac ? null : r.id)} style={{ width: "100%", border: "none", background: "none", textAlign: "left", cursor: "pointer", padding: 0, fontSize: 12.5, color: TEXT }}><b>{r.ders}</b>{r.kitapcik ? " · " + kitAd(r.kitapcik) : ""} · {r.tarih} · {r.adim.length} soru · ort. {nbSn(o.ort)} · {o.D} doğru {o.Y} yanlış {o.B} boş <span style={{ color: MUTED }}>{ac ? "▴" : "▾"}</span></button>{ac && <div style={{ marginTop: 4 }}>{grafik(r)}</div>}</div>; })}</div>}
   </div>;
 }
 function PdrSinavNabziBolumu({ an, cz, sz, onKayit, otopsiGit }) {
-  const [sec, setSec] = useState(null);
+  const [sec, setSec] = useState(null), [sayac, setSayac] = useState(0);
   const L = (cz || []).slice().reverse(), anh = (k) => k.kitapcik + "|" + k.tarih, k = L.find(x => anh(x) === sec) || L[0];
   const H = useMemo(() => { try { return k ? lgsNabizHesap(k, sz) : null; } catch (e) { return null; } }, [k, sz]);
   const Y = useMemo(() => H ? lgsSureYorum(H, k) : null, [H, k]), Nz = useMemo(() => H ? lgsNedenOzet(H) : null, [H]);
-  const guncelle = async (ek) => { const l = await lgsDenemeKayitGuncelle(an, k, ek); onKayit(l); };
+  const guncelle = async (ek) => { const l = await lgsDenemeKayitGuncelle(an, k, ek); onKayit(l); if (ek.zorlanmaOgr) setSayac(v => v + 1); };
   const ad = (x) => lgsKitapcikAd(x.kitapcik).replace(" Bölüm (A kitapçığı)", "").replace(/\s*\((Ocak|Şubat|Mart|Nisan|Mayıs|Haziran|Temmuz|Ağustos|Eylül|Ekim|Kasım|Aralık)\s+\d{4}\)/, "");
   return <div data-testid="sinav-nabzi">
     {H && <>
       {L.length > 1 && <select data-nabiz-deneme aria-label="Deneme seç" value={anh(k)} onChange={e => setSec(e.target.value)} style={{ width: "100%", padding: "8px 9px", borderRadius: 9, border: "1.5px solid #C7D2FE", fontSize: 13, fontWeight: 700, color: "#3730A3", marginBottom: 8, background: "#fff" }}>{L.map(x => <option key={anh(x)} value={anh(x)}>{ad(x)} · {x.tarih}</option>)}</select>}
       <div style={nbKart}>{nbBaslik(<><NabizKalp boy={18} /> Nabız çizgisi{L.length > 1 ? "" : " · " + ad(k)}</>)}
-        <LgsNabizCizgi key={anh(k)} H={H} onNeden={(x, kod) => { const n = { ...(k.neden || {}) }, a = x.ders + "|" + x.no; if (kod) n[a] = kod; else n[a] = ""; guncelle({ neden: n }); }} />
+        <LgsNabizCizgi key={anh(k)} H={H} onNeden={(x, kod) => { const n = { ...(k.neden || {}) }, a = x.ders + "|" + x.no; if (kod) n[a] = kod; else n[a] = ""; guncelle({ neden: n }); }} puanlar={k.zorlanmaOgr} onPuan={(x, n) => { const y = { ...(k.zorlanmaOgr || {}) }, a = x.ders + "|" + x.no; if (n) y[a] = n; else delete y[a]; guncelle({ zorlanmaOgr: y }); }} />
         <div style={{ fontSize: 10.5, color: MUTED, marginTop: 4 }}><b style={{ color: "#127C56" }}>Yeşil</b> doğru, <b style={{ color: "#C0392B" }}>kırmızı</b> yanlış/boş, <span style={{ background: "#E9D5FF", borderRadius: 5, padding: "0 4px" }}>lila</span> art arda en az 3 kayıp. Yükseklik zorlanma puanıdır, gerçek kalp atışı değildir; soruya gelip "zorlanma"ya dokununca dökümü açılır. {H.tamSure ? "Ders süreleri gerçek; soru süreleri zorluğa ve uzunluğa göre tahmindir." : "Süre girilmeyen derslerde dakikalar varsayımdır."}{H.T.sirali ? "" : " Çözüm sırası girilmediği için kitapçık sırası kullanıldı."}</div>
         {H.tepe && <div data-testid="nabiz-tepe" style={{ marginTop: 5 }}>📍 <b>En zorlandığı bölüm:</b> {H.tepe.ders} {H.tepe.ilk}–{H.tepe.son} (≈ {Math.round(H.tepe.t0)}–{Math.round(H.tepe.t1)}. dakika), 5 sorunun {H.tepe.kac} tanesi kaçmış.</div>}
       </div>
@@ -55876,7 +55930,8 @@ function PdrSinavNabziBolumu({ an, cz, sz, onKayit, otopsiGit }) {
       </div>
       <LgsYaSoylePanel H={H} />
     </>}
-    <PdrCanliNabiz an={an} />
+    <PdrCanliNabiz an={an} cozdukleri={L.map(x => x.kitapcik)} onKaydedildi={() => setSayac(v => v + 1)} />
+    <NabizUyumKarti yenile={sayac} />
   </div>;
 }
 // ===== DORUK SINAV PERFORMANS PROGRAMI =====

@@ -26488,19 +26488,89 @@ function pdrHedefEkle(ogr, okul, alan, kaynak) {
   return { ...ogr, hedefOkullar: [...eski, { okul: s.okul, alan: s.alan, ilce: s.ilce, tarih: today(), kaynak: kaynak || "elle" }].slice(-PDR_HEDEF_OKUL_EN_FAZLA) };
 }
 
+// Notta okul adı yerine yalnız TÜR geçerse ("denizcilik lisesi", "fen lisesi") hangi okul olduğu danışmana sorulur
+const PDR_LISE_TUR = [
+  ["fen", "Fen lisesi", /\bfen lise/, x => x.tur === "fen"],
+  ["sosyal", "Sosyal bilimler lisesi", /\bsosyal bilimler lise/, x => x.tur === "sosyal"],
+  ["spor", "Spor lisesi", /\bspor lise/, x => x.tur === "spor"],
+  ["gsl", "Güzel sanatlar lisesi", /\bguzel sanatlar\b/, x => x.tur === "gsl"],
+  ["aihl", "Anadolu imam hatip lisesi", /\bimam hatip/, x => x.tur === "aihl" || x.tur === "aihlp"],
+  ["anadolu", "Anadolu lisesi", /\banadolu lise/, x => x.tur === "anadolu"],
+  ...[["denizcilik", "Denizcilik", "denizcilik"], ["saglik", "Sağlık", "saglik"], ["bilisim", "Bilişim / yazılım", "bilisim|yazilim|bilgisayar"], ["elektrik", "Elektrik-elektronik", "elektrik|elektronik"], ["cocuk", "Çocuk gelişimi", "cocuk gelisimi"], ["adalet", "Adalet", "adalet"], ["asci", "Yiyecek içecek / aşçılık", "ascilik|gastronomi|yiyecek"], ["turizm", "Turizm / otelcilik", "turizm|otelcilik|konaklama"], ["grafik", "Grafik ve fotoğraf", "grafik|fotograf"], ["moda", "Moda tasarım", "moda"], ["motor", "Motorlu araçlar", "motor|otomotiv"], ["kimya", "Kimya teknolojisi", "kimya"], ["insaat", "İnşaat / harita", "insaat|harita"], ["radyo", "Radyo-televizyon", "radyo|televizyon"], ["siber", "Siber güvenlik", "siber"], ["yapay", "Yapay zekâ", "yapay zeka"], ["muhasebe", "Muhasebe ve finansman", "muhasebe"], ["ulastirma", "Ulaştırma", "ulastirma|lojistik"]]
+    .map(([k, ad, r]) => ["m_" + k, ad + " (meslek lisesi)", new RegExp(`\\b(?:${r})\\p{L}*(?: \\p{L}+){0,3} (?:lise|mtal)`, "u"), x => x.tur === "mtal" && new RegExp(({ saglik: "saglik|biyomedikal", asci: "yiyecek", turizm: "konaklama", bilisim: "bilisim" })[k] || r).test(ksSade(x.alan))]),
+  ["mtal", "Meslek lisesi", /\b(?:meslek lise|mesleki ve teknik|mtal\b)/, x => x.tur === "mtal"],
+];
+function pdrTurSecenek(k) { const t = PDR_LISE_TUR.find(x => x[0] === k); return t ? pdrTabanListesi().filter(t[3]).sort((a, b) => (b.taban || 0) - (a.taban || 0)) : []; }
+function pdrNottakiTurler(metin) {
+  const out = [];
+  pdrCumleler(String(metin || "").replace(/🎯 Hedef okul farkı[\s\S]*$/, "")).forEach(c => {
+    const s = ksSade(c).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    if (!/\b(hedef|iste(r|di|mek|yor|gi)|istiyor|gitmek|girmek|okumak|kazanmak|dusunuyor|planliyor|hayal|tercih)/.test(s)) return;
+    if (/istemiyor|istemedi|hedeflemiyor|dusunmuyor|vazgec/.test(s) || /\b(abla|abi|agabey|kuzen|kardes)/.test(s)) return;
+    const liste = pdrTabanListesi(), okulTur = new Set(pdrNottakiOkullar(c).map(o => (liste.find(x => x.okul === o) || {}).tur));
+    const bul = PDR_LISE_TUR.filter(([k, , re, f]) => {
+      const m = re.exec(s); if (!m || [...okulTur].some(t => f({ tur: t, alan: "" }) || (k[0] === "m" && t === "mtal"))) return false;
+      // "Sabancı Anadolu Lisesi" gibi listede olmayan özel bir ad geçiyorsa tür sayılmaz
+      if (["fen", "anadolu", "aihl", "sosyal", "spor"].includes(k)) { const g = c.match(/(\S+)\s+([A-ZÇĞİÖŞÜa-zçğıöşü]\S*)\s+([A-ZÇĞİÖŞÜ][a-zçğıöşü]+)\s+(?:Anadolu\s+)?(?:Fen|Anadolu|İmam|Sosyal|Spor)\s/); if (g && /^[A-ZÇĞİÖŞÜ]/.test(g[3]) && !/^(Anadolu|Fen|Bir|Hedefi?)$/.test(g[3])) return false; }
+      return true; });
+    const ozel = bul.some(([k]) => k.startsWith("m_"));
+    bul.filter(([k]) => !(k === "mtal" && ozel) && !(k === "anadolu" && /mesleki ve teknik anadolu|imam hatip/.test(s))).forEach(([k, ad]) => { if (!out.some(x => x.k === k)) out.push({ k, ad }); });
+  });
+  return out;
+}
+// Öğrencinin hedeflerinde o türden okul zaten varsa ya da "hedef değil" denmişse sorulmaz
+function pdrTurKalan(turler, hedefler, gizle) {
+  const l = pdrTabanListesi();
+  return (turler || []).filter(t => { if ((gizle || []).includes(t.k)) return false; const f = (PDR_LISE_TUR.find(x => x[0] === t.k) || [])[3]; return f && !(hedefler || []).some(h => l.some(x => x.okul === h.okul && (!h.alan || x.alan === h.alan) && f(x))); });
+}
+function pdrKayitlardanTurler(kayitlar, ad) {
+  const out = [];
+  (kayitlar || []).forEach(r => { let m = String(r.summary || r.raw || ""); const dig = r.grupKatilimcilari || []; if (dig.length) { try { m = pdrGrupNotBol(m, ad, dig).kendi || ""; } catch (e) { return; } }
+    pdrNottakiTurler(m).forEach(t => { if (!out.some(x => x.k === t.k)) out.push({ ...t, tarih: r.date || "" }); }); });
+  return out.slice(0, 3);
+}
+function PdrLiseTurSec({ tur, onSec, onDegil }) {
+  const [hepsi, setHepsi] = useState(false), [ara, setAra] = useState("");
+  const L = useMemo(() => pdrTurSecenek(tur.k), [tur.k]), F = ara.trim() ? L.filter(x => ksSade(x.okul + " " + x.ilce + " " + x.alan).includes(ksSade(ara.trim()))) : L, G = hepsi || ara.trim() ? F : F.slice(0, 6);
+  return <div data-testid="lise-tur-sec" data-tur={tur.k} style={{ background: "#fff", border: "1.5px solid #F1D9A0", borderRadius: 10, padding: "8px 10px", marginTop: 6 }}>
+    <div style={{ fontSize: 12.5, lineHeight: 1.45 }}>📝 Notta <b>{tur.ad}</b> hedefi geçiyor{tur.tarih ? <span style={{ color: MUTED }}> ({tur.tarih})</span> : null}. Hangi okul?</div>
+    {L.length > 6 && <input data-testid="lise-tur-ara" value={ara} onChange={e => setAra(e.target.value)} placeholder="Okul ya da ilçe yaz" style={{ width: "100%", padding: "7px 9px", border: `1px solid ${BORDER}`, borderRadius: 8, fontSize: 12.5, boxSizing: "border-box", marginTop: 5 }} />}
+    {G.map((s, i) => <button key={i} data-testid="lise-tur-okul" onClick={() => onSec(s)} style={{ display: "block", width: "100%", textAlign: "left", marginTop: 4, padding: "6px 9px", borderRadius: 8, border: `1px solid ${BORDER}`, background: "#FFFDF7", cursor: "pointer", fontSize: 12.5, color: TEXT }}><b>{s.okul}</b> · {s.alan} <span style={{ color: MUTED }}>({s.ilce}, {s.ozel ? "🎭 yetenek sınavı" : s.taban != null ? String(s.taban.toFixed(1)).replace(".", ",") : "?"})</span></button>)}
+    {!G.length && <div style={{ fontSize: 12, color: MUTED, marginTop: 4 }}>Programdaki listede uygun okul yok.</div>}
+    <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 6 }}>
+      {F.length > G.length && <button data-testid="lise-tur-hepsi" onClick={() => setHepsi(true)} style={{ border: "none", background: "none", color: "#B45309", fontWeight: 700, fontSize: 12, padding: 0, cursor: "pointer" }}>Tümünü göster ({F.length})</button>}
+      <button data-testid="lise-tur-degil" onClick={onDegil} style={{ border: "none", background: "none", color: MUTED, fontWeight: 600, fontSize: 12, padding: 0, cursor: "pointer" }}>Bu bir hedef değil</button></div>
+    <div style={{ fontSize: 10.5, color: MUTED, marginTop: 3 }}>Liste İstanbul'un tamamını kapsamaz; aradığınız okul yoksa e-Okul tercih kılavuzuna bakın.</div>
+  </div>;
+}
+// Öğrenci kartı › Özet: önceki görüşmelerde eksik kalan, sonraki görüşmede sorulacak maddeler
+function PdrSorulacaklarKarti({ kayitlar, onIsaret }) {
+  const [bitti, setBitti] = useState([]);
+  const l = []; (kayitlar || []).forEach(r => (Array.isArray(r.acikSorular) ? r.acikSorular : []).forEach(a => { if (a && a.metin && (!a.tamam || bitti.includes(a.id))) l.push({ ...a, tarih: r.date || "" }); }));
+  if (!l.length) return null;
+  const say = l.filter(a => !a.tamam).length;
+  return <div data-testid="sorulacaklar" style={{ background: "#E8F6EE", border: "1px solid #86EFAC", borderRadius: 12, padding: "10px 12px", marginBottom: 12 }}>
+    <div style={{ fontSize: 12.5, fontWeight: 800, color: "#166534", marginBottom: 5 }}>🧭 Sonraki görüşmede sor{say ? ` (${say})` : ""}</div>
+    {l.map(a => <label key={a.id} data-testid="sorulacak" style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, lineHeight: 1.45, marginBottom: 5, cursor: "pointer", color: a.tamam ? MUTED : TEXT, textDecoration: a.tamam ? "line-through" : "none" }}>
+      <input type="checkbox" checked={!!a.tamam} onChange={() => { if (!a.tamam) setBitti(b => [...b, a.id]); onIsaret(a.id, !a.tamam); }} style={{ marginTop: 2 }} /><span>{a.metin}{a.tarih ? <span style={{ fontSize: 11, color: MUTED }}> · {a.tarih}</span> : null}</span></label>)}
+    <div style={{ fontSize: 11, color: "#166534" }}>Öğrendiğini işaretle; listeden kalkar. Yanlış işaretlersen yeniden dokun.</div>
+  </div>;
+}
 // Öğrenci özet kartı: 🎯 Hedef okul
-function PdrHedefOkulKarti({ hedefler, denemeGirilen, notNetleri, onKaydet }) {
+function PdrHedefOkulKarti({ hedefler, denemeGirilen, notNetleri, onKaydet, kayitlar, ad, turGizle }) {
   const [acik, setAcik] = useState(false), [ara, setAra] = useState("");
   const a = pdrHedefOkulAnaliz(hedefler, denemeGirilen, notNetleri);
   const sonuc = ara.trim().length >= 2 ? pdrOkulBul(ara).slice(0, 12) : [];
   const v = (x) => String(x).replace(".", ",");
+  const notTur = useMemo(() => { try { return pdrKayitlardanTurler(kayitlar, ad); } catch (e) { return []; } }, [kayitlar, ad]), turler = pdrTurKalan(notTur, hedefler, turGizle);
   return (
     <div data-testid="hedef-okul-karti" style={{ background: "#FFF8E6", border: "1px solid #F1D9A0", borderRadius: 12, padding: "12px 14px", marginBottom: 12 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
         <div style={{ fontSize: 11, color: MUTED, fontWeight: 600, letterSpacing: 0.3 }}>🎯 HEDEF OKUL{a.guncel ? ` · şu an ${v(a.guncel.ort)} net${a.guncel.kaynak === "not" ? " (nottan)" : ""}` : ""}</div>
         <button data-testid="hedef-ekle" onClick={() => setAcik(x => !x)} style={{ background: "#B45309", color: "#fff", border: "none", borderRadius: 12, padding: "5px 11px", fontSize: 11, fontWeight: 600, cursor: "pointer" }}>{acik ? "Kapat" : "+ Ekle"}</button>
       </div>
-      {!hedefler.length && !acik && <div style={{ fontSize: 12.5, color: MUTED, marginTop: 6 }}>Hedef okul yok. Görüşme notunda okul adı geçerse kaydederken sorulur.</div>}
+      {!hedefler.length && !acik && !turler.length && <div style={{ fontSize: 12.5, color: MUTED, marginTop: 6 }}>Hedef okul yok. Görüşme notunda okul adı ya da türü (fen lisesi, denizcilik lisesi…) geçerse sorulur.</div>}
+      {turler.map(t => <PdrLiseTurSec key={t.k} tur={t} onSec={s => onKaydet(pdrHedefEkle({ hedefOkullar: hedefler }, s.okul, s.alan, "not").hedefOkullar)} onDegil={() => onKaydet(hedefler, { hedefTurGizle: [...(turGizle || []), t.k] })} />)}
       {a.satirlar.map((x, i) => (
         <div key={i} data-testid="hedef-satir" style={{ borderTop: i ? "1px dashed #F1D9A0" : "none", paddingTop: i ? 6 : 0, marginTop: 6 }}>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
@@ -28876,6 +28946,9 @@ function pdrHatirlatmaBlokParcala(blok) {
   if (!temiz || /^yok/i.test(temiz)) return null;
   const tarihMatch = temiz.match(/TAR[İI]H:\s*(\d{1,2}\.\d{1,2}\.\d{4})/i);
   const metinMatch = temiz.match(/MET[İI]N:\s*(.+)/i);
+  // "METİN: Yok", "- Yok", "(Yok)", "TARİH: Yok" gibi yanıtlar da "hatırlatma yok" demektir
+  const govde = (metinMatch ? metinMatch[1] : temiz.replace(/TAR[İI]H:.*/i, "").replace(/MET[İI]N:/i, "")).replace(/[^\p{L}\p{N} ]+/gu, " ").replace(/\s+/g, " ").trim();
+  if (!govde || /^(yok|yoktur|bulunmuyor|belirtilmemiş|belirtilmedi|hatırlatma yok|hatirlatma yok)$/i.test(govde)) return null;
   return {
     tarih: tarihMatch ? tarihMatch[1] : today(),
     metin: metinMatch ? metinMatch[1].trim() : temiz,
@@ -50242,7 +50315,7 @@ function YilSecimEkrani({ yillar, setYillar, aktifYil, setAktifYil, ogrenciler, 
 }
 
 // ── Özet Kartı Bileşeni (Seans Öncesi Hazırlık) ─────────────────────────────
-function OzetKarti({ ogrenci, ogrenciSinif, ogrRec, ogrP1, ogrP2, ogrRisk, denemeGirilen, denemeAvg, mudahalePlan, hazirlikNotlari, setHazirlikNotlari, ilerlemeNotlari, setIlerlemeNotlari, setTab, devamsizlikGecmisi, onDevamsizlikGuncelle, kademe, olayKayitlari, onOlayEkle, hedefOkullar, notNetleri, onHedefKaydet, ogrNumara, testKayitlari, setTestKayitlari, profiles2, setProfiles2, bireyiTanima, setBireyiTanima, kaynastirma, icHaritaAi, onIcHaritaKaydet }) {
+function OzetKarti({ ogrenci, ogrenciSinif, ogrRec, ogrP1, ogrP2, ogrRisk, denemeGirilen, denemeAvg, mudahalePlan, hazirlikNotlari, setHazirlikNotlari, ilerlemeNotlari, setIlerlemeNotlari, setTab, devamsizlikGecmisi, onDevamsizlikGuncelle, kademe, olayKayitlari, onOlayEkle, hedefOkullar, hedefTurGizle, onSoruIsaret, notNetleri, onHedefKaydet, ogrNumara, testKayitlari, setTestKayitlari, profiles2, setProfiles2, bireyiTanima, setBireyiTanima, kaynastirma, icHaritaAi, onIcHaritaKaydet }) {
   const [hazirlikAiLoading, setHazirlikAiLoading] = useState(false);
   const [ucretsizEtkinlikAlan, setUcretsizEtkinlikAlan] = useState(null);
   const [ucretsizEtkinlikArama, setUcretsizEtkinlikArama] = useState("");
@@ -50405,6 +50478,7 @@ Kısa ve pratik yaz, Markdown kullanma.`}]
       {/* ── ÖZET PANELİ ─────────────────────────────────────── */}
       {aktifPanel === "ozet" && (
         <div>
+          {onSoruIsaret && <PdrSorulacaklarKarti key={ogrenci + "|" + ogrenciSinif + "|" + ogrNumara} kayitlar={ogrRec} onIsaret={onSoruIsaret} />}
           {/* İstatistik kartları */}
           <div style={{display:"grid", gridTemplateColumns:"1fr 1fr", gap:8, marginBottom:12}}>
             {[
@@ -50519,7 +50593,7 @@ Kısa ve pratik yaz, Markdown kullanma.`}]
           )}
 
           {/* 🎯 Hedef okul (LGS) ve 🌙 yaşam düzeni uyarısı */}
-          {kademe === "ortaokul" && onHedefKaydet && <PdrHedefOkulKarti hedefler={hedefOkullar || []} denemeGirilen={denemeGirilen} notNetleri={notNetleri || []} onKaydet={onHedefKaydet} />}
+          {kademe === "ortaokul" && onHedefKaydet && <PdrHedefOkulKarti hedefler={hedefOkullar || []} denemeGirilen={denemeGirilen} notNetleri={notNetleri || []} onKaydet={onHedefKaydet} kayitlar={ogrRec} ad={ogrenci} turGizle={hedefTurGizle} />}
           <PdrOlcumKarti kayitlar={ogrRec} />
           <PdrIcHaritaKarti kayitlar={ogrRec} kayitli={icHaritaAi} onKaydet={onIcHaritaKaydet} />
           {kademe === "ortaokul" && setTestKayitlari && <LgsOnFormKarti ogrAd={ogrenci} ogrSinif={ogrenciSinif} ogrNumara={ogrNumara} testKayitlari={testKayitlari || {}} setTestKayitlari={setTestKayitlari} hedefOkullar={hedefOkullar || []} onHedefKaydet={onHedefKaydet} profiles2={profiles2} setProfiles2={setProfiles2} />}
@@ -54170,8 +54244,13 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
               hedefOkullar={pdrSeciliOgr(tumOgrenciler, seciliOgrenci, aktifOgrenci, "studentName")?.hedefOkullar || []}
               notNetleri={pdrSeciliOgr(tumOgrenciler, seciliOgrenci, aktifOgrenci, "studentName")?.notNetleri || []}
               ogrNumara={seciliOgrenciNumara} testKayitlari={testKayitlari} setTestKayitlari={setTestKayitlari} profiles2={profiles2} setProfiles2={setProfiles2}
-              onHedefKaydet={async (liste) => {
-                const updated = ogrenciler.map(o => pdrAyniOgrenci(o.studentName, o.className, seciliOgrenci, seciliOgrenciSinif, o.numara, seciliOgrenciNumara) ? { ...o, hedefOkullar: liste } : o);
+              hedefTurGizle={pdrSeciliOgr(tumOgrenciler, seciliOgrenci, aktifOgrenci, "studentName")?.hedefTurGizle || []}
+              onSoruIsaret={async (id, tamam) => {
+                const guncel = records.map(r => Array.isArray(r.acikSorular) && r.acikSorular.some(a => a && a.id === id) ? { ...r, acikSorular: r.acikSorular.map(a => a && a.id === id ? { ...a, tamam, kapanisTarih: tamam ? today() : "" } : a) } : r);
+                setRecords(guncel); await saveRecords(guncel);
+              }}
+              onHedefKaydet={async (liste, ek) => {
+                const updated = ogrenciler.map(o => pdrAyniOgrenci(o.studentName, o.className, seciliOgrenci, seciliOgrenciSinif, o.numara, seciliOgrenciNumara) ? { ...o, hedefOkullar: liste, ...(ek || {}) } : o);
                 setOgrenciler(updated);
                 await saveOgrenciler(updated);
               }}
@@ -67514,6 +67593,7 @@ export default function App() {
   const [onerilenBireyiTanima, setOnerilenBireyiTanima] = useState(null); // [{kategori,metin,secili}] | null
   const [onerilenUyum, setOnerilenUyum] = useState(null); // [{kod,dayanak}] | null — Uyum İzleme önerisi
   const [onerilenGecmisYil, setOnerilenGecmisYil] = useState(null); // [{sinif,ortalama}] | null — Profil 2 geçmiş yıl önerisi
+  const [liseTurSor, setLiseTurSor] = useState([]); // [{k:öğrenci, t:lise türü}] — notta okul adı yerine tür geçince sorulur
   const [onerilenEksik, setOnerilenEksik] = useState(null); // [{metin,secili}] | null — "sonraki görüşmede sor" (kayıtla birlikte saklanır)
   const [rehberDurum, setRehberDurum] = useState({}); // görüşme rehberi: { basliklar: {ad:"ok"|"?"}, sorulan: [acikSoruId] }
   const [onerilenBdt, setOnerilenBdt] = useState(null); // [{kategori,ifade,secili}] | null
@@ -68213,6 +68293,12 @@ export default function App() {
         yeniOgr = yeniOgr.map(x => { const t = netli.find(t => pdrAyniOgrenci(x.studentName, x.className, t.k.name, t.k.className, x.numara, t.k.numara)); return t ? { ...x, notNetleri: [...(x.notNetleri || []), { tarih: formTarihi || today(), net: t.net, kaynak: "not" }].slice(-10) } : x; }); degisti = true;
       }
       if (degisti) { setOgrenciler(yeniOgr); await saveOgrenciler(yeniOgr); }
+      // Okul adı değil yalnız türü geçiyorsa ("denizcilik lisesi") hangi okul olduğu pencerede sorulur
+      const temizNot = String(ortakOzet || "").replace(/🎯 Hedef okul farkı[\s\S]*$/, "");
+      const sorulacak = kademe !== "ortaokul" ? [] : tumKatilimcilar.flatMap(k => { const o = yeniOgr.find(x => pdrAyniOgrenci(x.studentName, x.className, k.name, k.className, x.numara, k.numara)); if (!o) return [];
+        const parca = tumKatilimcilar.length > 1 ? pdrGrupNotBol(temizNot, k.name, tumKatilimcilar.filter(x => x !== k).map(x => x.name)).kendi : temizNot;
+        return pdrTurKalan(pdrNottakiTurler(parca), o.hedefOkullar, o.hedefTurGizle).map(t => ({ k, t })); });
+      if (sorulacak.length) setLiseTurSor(sorulacak);
     } catch (e) {}
     // Formun risk bölümünde işaret varsa Risk Listesi'ne kayıt ÖNERİLİR; onay danışmanda
     if (formSab) {
@@ -69332,6 +69418,15 @@ function pdrBaslangicSekmesi() {
 
       <RaporModal rapor={raporVerisi} onKapat={() => setRaporVerisi(null)} />
       {rehberGoster && <BaslarkenRehberi onKapat={async () => { setRehberGoster(false); await saveRehberGorunduMu(); }} onTumOzellikler={() => { setRehberGoster(false); setOzellikRehberiGoster(true); }} />}
+      {liseTurSor.length > 0 && <div data-testid="lise-tur-pencere" style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", padding: 14 }}>
+        <div style={{ background: "#FFF8E6", borderRadius: 16, maxWidth: 460, width: "100%", maxHeight: "86vh", overflowY: "auto", padding: 14 }}>
+          <div style={{ fontSize: 14.5, fontWeight: 800, color: TEXT }}>🎯 Lise hedefi{liseTurSor.length > 1 ? ` (1/${liseTurSor.length})` : ""}</div>
+          <div style={{ fontSize: 12.5, color: MUTED }}>{liseTurSor[0].k.name} · {liseTurSor[0].k.className}</div>
+          <PdrLiseTurSec key={liseTurSor[0].k.name + liseTurSor[0].k.className + liseTurSor[0].t.k} tur={liseTurSor[0].t}
+            onSec={async s => { const { k } = liseTurSor[0]; const y = ogrenciler.map(x => pdrAyniOgrenci(x.studentName, x.className, k.name, k.className, x.numara, k.numara) ? pdrHedefEkle(x, s.okul, s.alan, "not") : x); setLiseTurSor(l => l.slice(1)); setOgrenciler(y); await saveOgrenciler(y); }}
+            onDegil={async () => { const { k, t } = liseTurSor[0]; const y = ogrenciler.map(x => pdrAyniOgrenci(x.studentName, x.className, k.name, k.className, x.numara, k.numara) ? { ...x, hedefTurGizle: [...(x.hedefTurGizle || []), t.k] } : x); setLiseTurSor(l => l.slice(1)); setOgrenciler(y); await saveOgrenciler(y); }} />
+          <button data-testid="lise-tur-sonra" onClick={() => setLiseTurSor(l => l.slice(1))} style={{ width: "100%", marginTop: 8, padding: "9px", border: `1px solid ${BORDER}`, borderRadius: 9, background: "#fff", fontWeight: 700, fontSize: 12.5, color: TEXT, cursor: "pointer" }}>Sonra seçerim (Özet › Hedef okul kutusunda bekler)</button>
+        </div></div>}
       {ozellikRehberiGoster && <OzellikRehberiModal onKapat={() => setOzellikRehberiGoster(false)} />}
 
       {/* ── Canlı Güncelleme Bildirimi ─────────────────────────────────── */}
@@ -69818,7 +69913,7 @@ function pdrBaslangicSekmesi() {
                       </label>
                     ))}
                   </div>
-                  <div style={{ fontSize: 11, color:"#166534", lineHeight:1.5 }}>Seçili olanlar kaydedince bu notla saklanır ve öğrencinin bir sonraki görüşmesinde "Görüşme rehberi"nde karşına çıkar. Gereksiz olanın işaretini kaldır.</div>
+                  <div style={{ fontSize: 11, color:"#166534", lineHeight:1.5 }}>Seçili olanlar kaydedince bu notla saklanır; öğrenci kartının Özet sekmesinde ve bir sonraki görüşmede "Görüşme rehberi"nde karşına çıkar. Gereksiz olanın işaretini kaldır.</div>
                 </div>
               )}
               {/* AI'ın fark ettiği hatırlatma önerisi — onaylarsan Hatırlatıcı'ya eklenir */}

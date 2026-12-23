@@ -20668,11 +20668,15 @@ const KS_OZEL_YETENEK_BILGI = "Özel yetenek sınavıyla alır, LGS puanı gerek
 function ksOzelYetenekSatirlar() {
   return KS_OZEL_YETENEK_OKULLARI.split("\n").map(sat => { const [ilce, okul, tur, alan, pansiyon] = sat.split("|"); return { ilce, okul, tur, alan, pansiyon, taban: null, yuzdelik: null, ozel: true }; });
 }
-// Yaklaşık net → puan → yüzdelik. 15.12.2026'da OKULUN KENDİ LGS 2026 sonuçlarıyla ayarlandı (isimsiz 424 öğrencinin
-// toplam net + genel yüzdelik çifti; her net için ±2,5 net penceresinde tek yönlü düzeltilmiş ortanca). Puan: yüzdelik ≤%11'de
-// okulun gerçek puan–yüzdelik listesinden, üstünde 2025-26 genel tablosundan (sürekli olacak şekilde kaydırılarak). ± tahmindir;
-// her yıl soru zorluğu ve ortalamalarla değişir. Yeni yılın sonuçları gelince aynı yöntemle yenilenir.
-const KS_LGS_NET_PUAN = [[90, 500, 0.01], [85, 468, 1.44], [80, 455, 2.6], [75, 439, 4.36], [70, 421, 6.64], [65, 399, 10.26], [60, 386, 13.63], [55, 373, 18.14], [50, 364, 21.13], [45, 349, 26.36], [40, 335, 32.31], [35, 324, 36.27], [30, 306, 42.75], [25, 286, 50.76], [20, 265, 58.82], [15, 243, 66.8], [10, 218, 76.5], [5, 187, 87.58], [0, 174, 91.88]];
+// LGS 2026 puan dönüşümü (23.12.2026): okulun isimsiz 429 gerçek sonucundan (ders ders D/Y/B + puan + genel yüzdelik) çıkarıldı.
+// LGS_2026_KATSAYI: puan = sabit + Σ ders neti × katsayı; 429 sonucun hepsinde hata < 0,001 puan. Yalnız 2026 sınavı içindir
+// (katsayılar her yıl sınavın ortalama ve standart sapmasıyla değişir); denemelerde "2026 olsaydı" tahminidir.
+// LGS_2026_PUAN_YUZDELIK: gerçek puan → genel yüzdelik (490 üstü ve uçlar 2026 lise tabanlarından).
+// KS_LGS_NET_PUAN: ders netleri bilinmiyorsa kullanılan toplam net → [net, ortalama puan, yüzdelik]; ders dağılımına göre
+// ortalama ±6, en çok ±25 puan sapar. Yeni yılın sonuçları gelince üçü de aynı yöntemle yenilenir. Öğrenci verisi içermez.
+const LGS_2026_KATSAYI = { sabit: 187.8132, turkce: 4.18194, mat: 4.98121, fen: 3.83471, sosyal: 1.68149, din: 1.92583, ingilizce: 1.61565 };
+const LGS_2026_PUAN_YUZDELIK = [[500.0, 0.01], [494.9, 0.07], [491.9, 0.18], [489.9, 0.21], [476.5, 0.85], [467.9, 1.44], [458.8, 2.19], [449.9, 3.07], [440.4, 4.14], [425.1, 6.11], [415.4, 7.54], [405.3, 9.18], [394.1, 11.12], [380.1, 13.83], [369.0, 16.16], [359.0, 18.46], [347.0, 21.42], [330.2, 25.92], [316.5, 29.94], [303.6, 34.04], [285.8, 40.16], [277.7, 43.19], [265.7, 48.0], [257.2, 51.78], [249.0, 55.7], [242.7, 58.95], [235.5, 63.02], [225.7, 69.1], [205.2, 83.27], [198.8, 87.45], [194.9, 89.79], [187.2, 93.67], [182.0, 95.7], [178.3, 96.8], [170.4, 98.44], [165.7, 99.04], [158.7, 99.58], [100.0, 100.0]];
+const KS_LGS_NET_PUAN = [[90, 500, 0.01], [85, 480, 0.68], [80, 458, 2.27], [75, 438, 4.45], [70, 418, 7.16], [65, 399, 10.27], [60, 380, 13.85], [55, 362, 17.77], [50, 345, 21.96], [45, 327, 26.86], [40, 311, 31.69], [35, 294, 37.34], [30, 278, 43.08], [25, 262, 49.65], [20, 247, 56.73], [15, 231, 65.81], [10, 216, 75.8], [5, 200, 86.67], [0, 185, 94.53]];
 const KS_TABAN_TUR_AD = { fen: "Fen Lisesi", anadolu: "Anadolu Lisesi", sosyal: "Sosyal Bilimler Lisesi", aihl: "Anadolu İmam Hatip", mtal: "Mesleki ve Teknik" };
 function ksTabanSatirlar() {
   const l = [];
@@ -20692,14 +20696,33 @@ function ksNetPuanTahmin(net) {
   }
   return { puan: t[t.length - 1][1], yuzdelik: t[t.length - 1][2] };
 }
+// Puan → 2026 genel yüzdeliği ve tersi (gerçek eğri)
+function lgs26PuanYuzdelik(p) {
+  const t = LGS_2026_PUAN_YUZDELIK;
+  if (p >= t[0][0]) return t[0][1];
+  for (let i = 0; i < t.length - 1; i++) { const [p1, y1] = t[i], [p2, y2] = t[i + 1]; if (p >= p2) return +(y2 + (p - p2) / (p1 - p2) * (y1 - y2)).toFixed(2); }
+  return 100;
+}
 function ksYuzdelikPuanTahmin(y) {
-  const t = KS_LGS_NET_PUAN;
-  if (y <= t[0][2]) return t[0][1];
-  for (let i = 0; i < t.length - 1; i++) {
-    const [, p1, y1] = t[i], [, p2, y2] = t[i + 1];
-    if (y >= y1 && y <= y2) return Math.round(p1 + (y - y1) / (y2 - y1) * (p2 - p1));
-  }
-  return t[t.length - 1][1];
+  const t = LGS_2026_PUAN_YUZDELIK;
+  if (y <= t[0][1]) return t[0][0];
+  for (let i = 0; i < t.length - 1; i++) { const [p1, y1] = t[i], [p2, y2] = t[i + 1]; if (y <= y2) return Math.round(p1 + (y - y1) / (y2 - y1) * (p2 - p1)); }
+  return t[t.length - 1][0];
+}
+// Altı dersin neti de varsa 2026 formülüyle puan + yüzdelik; biri eksikse null (o zaman toplam netten ksNetPuanTahmin)
+function lgs26DersPuan(nets) {
+  if (!nets) return null;
+  let p = LGS_2026_KATSAYI.sabit;
+  for (const k of Object.keys(LGS_2026_KATSAYI)) { if (k === "sabit") continue; const v = parseFloat(String(nets[k] ?? "").replace(",", ".")); if (isNaN(v)) return null; p += v * LGS_2026_KATSAYI[k]; }
+  p = Math.max(100, Math.min(500, p));
+  return { puan: +p.toFixed(1), yuzdelik: lgs26PuanYuzdelik(p) };
+}
+// Tabana ulaşmak için gereken toplam net. Öğrencinin puanı biliniyorsa (ders netlerinden) kendi dağılımına göre: kalan puan,
+// netler derslere soru sayısı oranında artarsa 1 net ≈ 3,47 puan sayılarak bulunur. Bilinmiyorsa genel tablodan.
+const LGS_2026_NET_BASI = 3.47;
+function lgs26GerekenNet(taban, toplam, puan) {
+  if (puan == null || toplam == null) return ksPuanNetTahmin(taban);
+  return Math.max(0, Math.min(90, +(toplam + (taban - puan) / LGS_2026_NET_BASI).toFixed(1)));
 }
 function ksLiseTaban(g) {
   const sade = (x) => ksSade(String(x || ""));
@@ -22761,20 +22784,20 @@ function pdrOzetHedefFarki(ogr, ogrDen, dersler, notMetni) {
     if (!okullar.length) return "";
     const v = (x) => String(x).replace(".", ",");
     const den = Object.entries(ogrDen || {}).filter(([k]) => k !== "7sinif").sort((a, b) => a[0] - b[0])
-      .map(([no, nets]) => ({ no, toplam: (dersler || []).reduce((t, d) => t + (parseFloat(nets[d.key]) || 0), 0) })).filter(x => x.toplam > 0);
-    let net = null, kaynak = "";
-    if (den.length) { net = +den[den.length - 1].toplam.toFixed(1); kaynak = `bu yılın son denemesi (${den.length}. deneme)`; }
+      .map(([no, nets]) => ({ no, nets, toplam: (dersler || []).reduce((t, d) => t + (parseFloat(nets[d.key]) || 0), 0) })).filter(x => x.toplam > 0);
+    let net = null, kaynak = "", dp = null;
+    if (den.length) { net = +den[den.length - 1].toplam.toFixed(1); dp = lgs26DersPuan(den[den.length - 1].nets); kaynak = `bu yılın son denemesi (${den.length}. deneme)`; }
     else {
       const nn = ((ogr && ogr.notNetleri) || []).slice().sort((a, b) => pdrTarihMs(a.tarih) - pdrTarihMs(b.tarih));
       if (nn.length) { net = +nn[nn.length - 1].net; kaynak = `notta geçen net (${nn[nn.length - 1].tarih || "?"})`; }
       else { const g = parseFloat(ogrDen && ogrDen["7sinif"] && ogrDen["7sinif"].ortalama); if (!isNaN(g) && g > 0) { net = +g.toFixed(1); kaynak = "geçen yılın (7. sınıf) deneme ortalaması"; } }
     }
     if (net === null) return "";
-    const puanNow = ksNetPuanTahmin(net).puan, l = pdrTabanListesi();
+    const puanNow = dp ? Math.round(dp.puan) : ksNetPuanTahmin(net).puan, l = pdrTabanListesi();
     const satir = okullar.map(ok => {
       const sx = l.filter(x => x.okul === ok && x.taban != null && !x.ozel).sort((a, b) => (b.taban || 0) - (a.taban || 0))[0];
       if (!sx) return null;
-      const gereken = ksPuanNetTahmin(sx.taban), fn = +(gereken - net).toFixed(1), fp = Math.round(sx.taban - puanNow);
+      const gereken = lgs26GerekenNet(sx.taban, dp ? net : null, dp && dp.puan), fn = +(gereken - net).toFixed(1), fp = Math.round(sx.taban - puanNow);
       return `• ${sx.okul} (${sx.alan}): taban ${v(sx.taban.toFixed(2))} puan ≈ ${v(gereken)} net → ${fn > 0 ? `fark ≈ ${v(fn)} net / ≈ ${fp} puan` : "şu anki netiyle ulaşılıyor"}`;
     }).filter(Boolean);
     if (!satir.length) return "";
@@ -26370,7 +26393,7 @@ function pdrLgsAyKaldi() {
 // Öğrencinin şimdiki neti: son denemeler; yoksa notta geçen net
 function pdrOgrGuncelNet(denemeGirilen, notNetleri) {
   const d = (denemeGirilen || []).filter(x => x && x.toplam > 0);
-  if (d.length) { const son3 = d.slice(-3); return { kaynak: "deneme", son: +d[d.length - 1].toplam.toFixed(1), ort: +(son3.reduce((t, x) => t + x.toplam, 0) / son3.length).toFixed(1), n: son3.length, sonNets: d[d.length - 1].nets }; }
+  if (d.length) { const son3 = d.slice(-3); return { kaynak: "deneme", son: +d[d.length - 1].toplam.toFixed(1), ort: +(son3.reduce((t, x) => t + x.toplam, 0) / son3.length).toFixed(1), n: son3.length, sonNets: d[d.length - 1].nets, puan: (() => { const p = son3.map(x => lgs26DersPuan(x.nets)); return p.every(Boolean) ? +(p.reduce((t, x) => t + x.puan, 0) / p.length).toFixed(1) : null; })() }; }
   const nn = (notNetleri || []).slice().sort((a, b) => pdrTarihMs(a.tarih) - pdrTarihMs(b.tarih));
   if (nn.length) { const s = nn[nn.length - 1]; return { kaynak: "not", son: s.net, ort: s.net, n: 1, tarih: s.tarih }; }
   return null;
@@ -26387,7 +26410,7 @@ function pdrHedefOkulAnaliz(hedefler, denemeGirilen, notNetleri) {
     const s = l.find(x => x.okul === h.okul && x.alan === h.alan) || l.filter(x => x.okul === h.okul).sort((a, b) => (b.taban || 0) - (a.taban || 0))[0];
     if (s && s.ozel) return { h, s, ozel: true };
     if (!s || s.taban == null) return { h, s: null };
-    const gereken = ksPuanNetTahmin(s.taban);
+    const gereken = lgs26GerekenNet(s.taban, guncel ? guncel.ort : null, guncel ? guncel.puan : null);
     const simdi = guncel ? guncel.ort : null;
     const fark = simdi !== null ? +(gereken - simdi).toFixed(1) : null;
     const durum = fark === null ? "" : fark <= 0 ? "🛡 şu anki netiyle ulaşılıyor" : fark <= 8 ? "✅ gerçekçi" : fark <= 20 ? "🎯 zorlayıcı ama mümkün" : "⚠ çok zorlayıcı — B planı da konuşulmalı";
@@ -26407,7 +26430,8 @@ function pdrHedefOkulMetniYap(a, baslik) {
       (x.fark !== null ? `; fark ${x.fark > 0 ? "≈ " + v(x.fark) + " net" : "yok"} — ${x.durum}${x.aylik ? `; LGS'ye ~${a.ay} ay: ayda ≈ ${v(x.aylik)} net artış` : ""}` : ""));
   });
   if (a.dersler.length) b.push(`En çok puan getirecek dersler (son deneme): ${a.dersler.map(d => `${d.ad} ${v(d.net)}/${d.maks}${d.k === 4 ? " (katsayı 4)" : ""}`).join(", ")}`);
-  b.push("Not: Net → puan dönüşümü yaklaşıktır (±15-20 puan); tabanlar 2026 yılınındır ve her yıl değişir.");
+  if (a.guncel && a.guncel.puan != null) b.push(`LGS 2026 formülüyle şu anki puan ≈ ${v(Math.round(a.guncel.puan))} (≈ %${v(lgs26PuanYuzdelik(a.guncel.puan))}); gereken net öğrencinin kendi ders dağılımına göre hesaplandı.`);
+  b.push("Not: Puan dönüşümü LGS 2026 sonuçlarına göredir; sınavın zorluğu ve tabanlar her yıl değişir, bu yüzden tahmindir.");
   return b.join("\n");
 }
 function pdrOgrKaydi(ctx, o) { return (ctx.ogrenciler || []).find(x => pdrAyniOgrenci(x.studentName, x.className, o.name, o.className, x.numara, o.numara)) || null; }
@@ -26600,7 +26624,7 @@ function PdrHedefOkulKarti({ hedefler, denemeGirilen, notNetleri, onKaydet, kayi
           {hedefler.length >= PDR_HEDEF_OKUL_EN_FAZLA && <div style={{ fontSize: 11, color: MUTED, marginTop: 4 }}>En fazla {PDR_HEDEF_OKUL_EN_FAZLA} hedef tutulur; yeni eklenen en eskinin yerine geçer.</div>}
         </div>
       )}
-      <div style={{ fontSize: 11, color: MUTED, marginTop: 6 }}>Yaklaşık hesap: net → puan ±15-20 puan; 2026 tabanları. Spor / güzel sanatlar için okul adı ya da "spor", "güzel sanatlar" yazın.</div>
+      <div style={{ fontSize: 11, color: MUTED, marginTop: 6 }}>LGS 2026 sonuçlarına göre tahmin; tabanlar da 2026 yılının.{a.guncel && a.guncel.puan != null ? ` Şu anki puanı ≈ ${v(Math.round(a.guncel.puan))}.` : ""} Spor / güzel sanatlar için okul adı ya da "spor", "güzel sanatlar" yazın.</div>
     </div>
   );
 }
@@ -54393,6 +54417,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                     ))}
                   </div>
                   <PdrDenemeGidisatPaneli denemeler={denemeGirilen} dersler={dersler} okulD={okulDenemeD} />
+                  <PdrNetArtarsa key={`${seciliOgrenci}|${seciliOgrenciSinif}`} liste={denemeGirilen} hedef={denemeHedef} />
                   {denemeGirilen.map(d => {
                     const c = d.toplam>=70?"#1A8C5B":d.toplam>=50?"#B45309":"#C0392B";
                     const bg = d.toplam>=70?"#E6F5EE":d.toplam>=50?"#FDF6E3":"#FDECEA";
@@ -57103,13 +57128,54 @@ function pdrPuandanYuzdelik(egri, p) {
   for (let i = 0; i < egri.length - 1; i++) { const [p1, y1] = egri[i], [p2, y2] = egri[i + 1]; if (p >= p1 && p <= p2) return y1 + (p - p1) / (p2 - p1) * (y2 - y1); }
   return null;
 }
+// ===== NETİM ARTARSA? BAŞLANGIÇ =====
+// Son denemenin (ya da son 3 denemenin ortalamasının) ders netlerini artırıp azaltınca puan, yüzdelik ve hedef okul farkı ne olur?
+// Tamamen cihazda, LGS 2026 formülüyle; hiçbir şey kaydedilmez.
+function PdrNetArtarsa({ liste, hedef }) {
+  const [acik, setAcik] = useState(false), [ort, setOrt] = useState(false), [ek, setEk] = useState({});
+  const tam = (liste || []).filter(d => d && lgs26DersPuan(d.nets));
+  if (!tam.length) return null;
+  const L = ort ? tam.slice(-3) : tam.slice(-1), v = x => String(Math.round(x * 10) / 10).replace(".", ","), sy = x => parseFloat(String(x).replace(",", "."));
+  const D = LGS_DERSLER.map(d => { const b = L.reduce((t, x) => t + sy(x.nets[d.key]), 0) / L.length, y = Math.max(-d.maks / 3, Math.min(d.maks, b + (ek[d.key] || 0))); return { ...d, b, y, k: LGS_2026_KATSAYI[d.key] }; });
+  const nk = a => Object.fromEntries(D.map(d => [d.key, d[a]])), once = lgs26DersPuan(nk("b")), son = lgs26DersPuan(nk("y"));
+  const fp = son.puan - once.puan, degisti = D.some(d => Math.abs(d.y - d.b) > 0.01), netFark = D.reduce((t, d) => t + d.y - d.b, 0);
+  const kalan = hedef && hedef.taban != null ? hedef.taban - son.puan : null;
+  const dg = { width: 32, height: 32, borderRadius: 10, border: `1px solid ${BORDER}`, background: "#fff", fontSize: 17, fontWeight: 800, color: TEXT, cursor: "pointer", lineHeight: 1 };
+  return (
+    <div data-testid="net-artarsa" style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 12, padding: 12, marginBottom: 10, boxShadow: "0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)" }}>
+      <button data-testid="net-artarsa-ac" onClick={() => setAcik(x => !x)} style={{ display: "flex", width: "100%", justifyContent: "space-between", alignItems: "center", background: "none", border: "none", padding: 0, cursor: "pointer", fontSize: 12.5, fontWeight: 800, color: PURPLE, textAlign: "left" }}><span>🧮 Netim artarsa ne olur?</span><span>{acik ? "▲" : "▼"}</span></button>
+      {acik && <>
+        <div style={{ display: "flex", gap: 6, margin: "10px 0" }}>
+          {[[false, `Son deneme (D${tam[tam.length - 1].no})`], [true, `Son ${Math.min(3, tam.length)} deneme ort.`]].filter(x => !x[0] || tam.length > 1).map(([k, ad]) => <button key={ad} onClick={() => { setOrt(k); setEk({}); }} style={{ borderRadius: 12, border: `1px solid ${ort === k ? PURPLE : BORDER}`, background: ort === k ? PURPLE : "#fff", color: ort === k ? "#fff" : TEXT, fontSize: 11, fontWeight: 600, padding: "5px 10px", cursor: "pointer" }}>{ad}</button>)}
+          {degisti && <button data-testid="net-artarsa-sifirla" onClick={() => setEk({})} style={{ borderRadius: 12, border: `1px solid ${BORDER}`, background: "#fff", color: MUTED, fontSize: 11, fontWeight: 600, padding: "5px 10px", cursor: "pointer" }}>↺ Başa dön</button>}
+        </div>
+        <div data-testid="net-artarsa-sonuc" style={{ background: "#F3F0FF", borderRadius: 10, padding: "9px 12px", marginBottom: 8, color: TEXT, fontSize: 12.5, lineHeight: 1.6 }}>
+          <div>Puan: <b>{Math.round(once.puan)}</b>{degisti && <> → <b style={{ fontSize: 17, color: PURPLE }}>{Math.round(son.puan)}</b> <b style={{ color: fp >= 0 ? "#1A8C5B" : "#C0392B" }}>({fp >= 0 ? "+" : "−"}{v(Math.abs(fp))})</b></>}</div>
+          <div>Yüzdelik: <b>%{v(once.yuzdelik)}</b>{degisti && <> → <b style={{ fontSize: 17, color: PURPLE }}>%{v(son.yuzdelik)}</b> <span style={{ color: MUTED }}>(toplam {netFark >= 0 ? "+" : "−"}{v(Math.abs(netFark))} net)</span></>}</div>
+          {kalan != null && <div>🎯 {hedef.okul}: {kalan <= 0 ? <b style={{ color: "#1A8C5B" }}>2026 tabanını {v(-kalan)} puan geçiyor</b> : <><b style={{ color: "#B45309" }}>{v(kalan)} puan</b> daha gerekiyor (≈ {v(kalan / LGS_2026_NET_BASI)} net, derslere dağıtılırsa)</>}</div>}
+        </div>
+        {D.map(d => (
+          <div key={d.key} data-net-ders={d.key} style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 0", borderTop: `1px solid ${BORDER}` }}>
+            <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 12.5, fontWeight: 600, color: TEXT }}>{d.label}</div><div style={{ fontSize: 11, color: MUTED }}>1 net ≈ {v(d.k)} puan</div></div>
+            <button aria-label={`${d.label} 1 net azalt`} disabled={d.y <= -d.maks / 3} onClick={() => setEk(e => ({ ...e, [d.key]: d.y - d.b - 1 }))} style={dg}>−</button>
+            <div style={{ width: 74, textAlign: "center", fontSize: 12.5, fontWeight: 800, color: Math.abs(d.y - d.b) > 0.01 ? PURPLE : TEXT }}>{v(d.y)}<span style={{ fontWeight: 600, color: MUTED }}>/{d.maks}</span></div>
+            <button aria-label={`${d.label} 1 net artır`} disabled={d.y >= d.maks} onClick={() => setEk(e => ({ ...e, [d.key]: Math.min(d.maks - d.b, d.y - d.b + 1) }))} style={dg}>+</button>
+          </div>
+        ))}
+        <div style={{ fontSize: 11, color: MUTED, marginTop: 8, lineHeight: 1.5 }}>Boş bir soruyu doğru yapmak +1 net, bir yanlışı doğruya çevirmek +1,33 net getirir. Hesap LGS 2026 formülüne göredir; 2027'de sınavın zorluğuna göre değişir. Buradaki denemeler kaydedilmez.</div>
+      </>}
+    </div>
+  );
+}
+// ===== NETİM ARTARSA? BİTİŞ =====
 // Deneme kartı satırı: puan + Türkiye yüzdeliği (MEBİ "Gen. Sıra" varsa gerçek; yoksa okulun LGS 2026 verisinden net karşılığı tahmini) + hedef okul kıyası
 function PdrDenemeYuzdelikSatiri({ nets, toplam, dersler, hedef, egri }) {
   const lgsMi = (dersler || []).some(d => d.key === "mat") && (dersler || []).some(d => d.key === "turkce");
   const n = nets || {}, gercek = n._yuzdelik != null && n._yuzdelik !== "" ? +n._yuzdelik : null, puan = n._puan != null && n._puan !== "" ? +n._puan : null;
   // Sıra yoksa: önce aynı denemenin puanından (okulun MEBİ sıralamalı denemelerine göre), puan da yoksa netten LGS karşılığı
   const pTah = gercek == null && puan != null ? pdrPuandanYuzdelik(egri, puan) : null;
-  const tah = lgsMi && toplam > 0 && gercek == null && pTah == null ? ksNetPuanTahmin(toplam) : null;
+  const dp = lgsMi ? lgs26DersPuan(n) : null;
+  const tah = lgsMi && toplam > 0 && gercek == null && pTah == null ? (dp || ksNetPuanTahmin(toplam)) : null;
   const okul = pdrMebiOkulSiraCoz(n._okulSira);
   if (gercek == null && puan == null && !tah && !okul) return null;
   const y = gercek != null ? gercek : pTah != null ? +pTah.toFixed(1) : tah ? tah.yuzdelik : null, f = v => String(Math.round(v * 100) / 100).replace(".", ",");
@@ -57119,7 +57185,8 @@ function PdrDenemeYuzdelikSatiri({ nets, toplam, dersler, hedef, egri }) {
       {puan != null && <span>Puan <b>{f(puan)}</b>{y != null ? " · " : ""}</span>}
       {gercek != null ? <span title={`Türkiye sırası ${n._sira}`}>Türkiye yüzdeliği <b>%{f(gercek)}</b> <span style={{ color: MUTED }}>({String(n._sira || "").replace("/", " / ")})</span></span>
         : pTah != null ? <span data-yuzdelik-tur="puan">Türkiye yüzdeliği ≈ <b>%{f(+pTah.toFixed(1))}</b> <span style={{ color: MUTED }}>(puana göre tahmin; MEBİ sıralaması yayınlanınca kesinleşir)</span></span>
-        : tah ? <span data-yuzdelik-tur="lgs">LGS karşılığı ≈ <b>%{f(tah.yuzdelik)}</b> <span style={{ color: MUTED }}>({puan == null ? `≈${tah.puan} puan; ` : ""}bu net, okulun 2026 LGS sonuçlarına göre — tahmin)</span></span> : null}
+        : tah ? <span data-yuzdelik-tur="lgs">LGS karşılığı ≈ <b>%{f(tah.yuzdelik)}</b> <span style={{ color: MUTED }}>({puan == null ? `≈${Math.round(tah.puan)} puan; ` : ""}{dp ? "ders netleriyle, LGS 2026 formülüne göre" : "toplam nete göre"} — tahmin)</span></span> : null}
+      {dp && !tah && <div data-testid="deneme-lgs26" title="Aynı netler LGS 2026'da yapılsaydı">LGS 2026 karşılığı ≈ <b>{Math.round(dp.puan)} puan · %{f(dp.yuzdelik)}</b> <span style={{ color: MUTED }}>(tahmin)</span></div>}
       {okul && <div data-testid="deneme-okul-sira">🏫 Okul sırası <b>{okul.s}.</b> <span style={{ color: MUTED }}>/ {okul.n} öğrenci</span></div>}
       {hd && <div data-testid="deneme-hedef" style={{ color: hd.icinde ? "#1A8C5B" : "#B45309" }}>🎯 {hd.okul}: taban %{f(hd.yuzdelik)} — {hd.icinde ? "bu sonuçla tabanın içinde" : `tabanın ${f(y - hd.yuzdelik)} yüzdelik dilim gerisinde`}</div>}
     </div>
@@ -57966,7 +58033,8 @@ function lgsPlanNetleri(ogrenciDenemeler) {
 function lgsCalismaPlani({ netler, konuVerisi, duzeyKey, tarih, cozdur, dyb, dybAdet, dybSeri, hedef, blokDuzelt, otopsi }) {
   const N = {}; LGS_PLAN_DERSLER.forEach(d => { const v = parseFloat((netler || {})[d.key]); N[d.key] = isNaN(v) ? 0 : Math.max(-d.maks / 3, Math.min(d.maks, v)); });
   const toplam = +LGS_PLAN_DERSLER.reduce((t, d) => t + N[d.key], 0).toFixed(1);
-  const pt = ksNetPuanTahmin(Math.max(0, toplam));
+  const pTam = lgs26DersPuan(netler), pt = pTam ? { puan: Math.round(pTam.puan), yuzdelik: +pTam.yuzdelik.toFixed(1) } : ksNetPuanTahmin(Math.max(0, toplam));
+  if (hedef && hedef.taban != null && pTam) hedef = { ...hedef, gereken: lgs26GerekenNet(hedef.taban, toplam, pTam.puan) };
   const duzey = (duzeyKey && LGS_PLAN_DUZEYLER.find(d => d.key === duzeyKey)) || lgsPlanDuzeyBul(toplam);
   const di = LGS_PLAN_DUZEYLER.indexOf(duzey), sonraki = LGS_PLAN_DUZEYLER[di + 1] || null;
   const donem = lgsPlanDonem(tarih);
@@ -58111,7 +58179,7 @@ function lgsCalismaPlani({ netler, konuVerisi, duzeyKey, tarih, cozdur, dyb, dyb
   }
   const hedefNet = Math.min(90, hedefOkul && hedefOkul.fark > 0 ? Math.min(hedefOkul.gereken, Math.max(0, toplam) + aylik * 2) : Math.max(0, toplam) + aylik * 2);
   return { N, toplam, puan: pt.puan, yuzdelik: pt.yuzdelik, duzey, puanAraligi: lgsPlanPuanAraligi(duzey), sonraki, donem, konuOran, dersler, gunler, konular, konuKaynak,
-    hedefNet: +hedefNet.toFixed(0), hedefPuan: ksNetPuanTahmin(hedefNet).puan, ayKaldi, gunlukSoru: duzey.soru, aylik: +(+aylik).toFixed(1), hedefOkul,
+    hedefNet: +hedefNet.toFixed(0), hedefPuan: pTam ? Math.min(500, Math.round(pTam.puan + (hedefNet - toplam) * LGS_2026_NET_BASI)) : ksNetPuanTahmin(hedefNet).puan, ayKaldi, gunlukSoru: duzey.soru, aylik: +(+aylik).toFixed(1), hedefOkul,
     konuSirasi, okulAyi: lgsOkulAyi(tarih), dybVar: !!dyb, dybAdet: dybAdet || 1, yediTemel: (duzey.key === "temel" || duzey.key === "gelisim") ? dersler.filter(d => d.oran < 45).map(d => ({ ad: d.ad, metin: LGS_YEDI_TEMEL[d.key] })).filter(x => x.metin) : [],
     cozdurDenemeler: cozdur && cozdur.liste && cozdur.liste.length ? cozdur.denemeler : null, cozdurAyar,
     cozdurKonu: cozdur && cozdur.liste ? cozdur.liste.map(k => ({ ...k, oneri: lgsKonuYbOneri(k) })).filter(k => k.oneri).slice(0, 8) : [] };
@@ -60545,6 +60613,16 @@ function DenemeTabip({ denemeler, setDenemeler, kayitliListesi, aktifOgrenci, se
         {/* Okulun bu yılki gerçek LGS sonuçlarından çıkarılan yüzdelik dilimi
             tahmini — AI kullanmaz, sabit bir referans tablosundan anında hesaplanır. */}
         {!isNaN(toplam) && (() => {
+          const dp = lgs26DersPuan(nets);
+          if (dp) return (
+            <div data-testid="giris-lgs26" style={{ background: "#F3F0FF", border: `1px solid ${PURPLE}`, borderRadius: 8, padding: "8px 12px", marginBottom: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: 11, fontWeight: 600, color: PURPLE }}>📊 LGS 2026 karşılığı</span>
+                <span style={{ fontSize: 16, fontWeight: 800, color: PURPLE }}>≈ {Math.round(dp.puan)} puan · %{String(dp.yuzdelik).replace(".", ",")}</span>
+              </div>
+              <div style={{ fontSize: 11, color: PURPLE, marginTop: 3, opacity: 0.9 }}>Altı dersin netinden, LGS 2026 puan formülüyle hesaplandı. Denemenin zorluğu farklı olabilir; tahmindir.</div>
+            </div>
+          );
           const tahmin = pdrYuzdelikTahminEt(toplam);
           if (!tahmin) return null;
           const azVeri = tahmin.n < 8;

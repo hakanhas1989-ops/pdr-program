@@ -54433,6 +54433,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                           <span style={{ fontSize:20, fontWeight: 800, color:c }}>{d.toplam.toFixed(1)}</span>
                         </div>
                         <PdrDenemeYuzdelikSatiri nets={d.nets} toplam={d.toplam} dersler={dersler} hedef={denemeHedef} egri={puanYuzdelikEgri} />
+                        <PdrDenemeSoruSatiri d={d} onceki={denemeGirilen[denemeGirilen.findIndex(x => x.no === d.no) - 1]} an={pdrOgrAnahtar(seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara)} kaynastirma={denemeKaynas} />
                         {!denemeKaynas && <PdrDenemeZorlukSatiri onceki={denemeGirilen[denemeGirilen.findIndex(x => x.no === d.no) - 1]} d={d} dersler={dersler} okulD={okulDenemeD} />}
                         <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:4 }}>
                           {dersler.map(ld => {
@@ -56651,6 +56652,93 @@ function lgsTempoBirlesik(otL) {
 // ayrı bölümler hâlinde gösterir. Yalnız kaydedilmiş sonuçlar ve cihazda yapılan hesaplar görünür; AI burada hiç çalışmaz.
 const PDR_LGS_ANALIZ_BOLUM = [["deneme", "📈", "Denemeler"], ["beceri", "🧩", "Beceri ve konu"], ["otopsi", "🗣", "Soru otopsisi"], ["tempo", "⏱️", "Tempo"], ["nabiz", <NabizKalp boy={16} />, "Sınav nabzı"], ["koc", "🤖", "AI koç"], ["alan", "🧭", "Alan ve meslek"], ["meslek", "🎯", "Meslek uyumu"]];
 function pdrLgsGit(d) { try { window.dispatchEvent(new CustomEvent("pdr-lgs-git", { detail: d })); } catch (e) {} }
+// ── İki denemenin SORU BAZLI karşılaştırması ──
+// Soru zorlukları kitapçık analizinden gelir (tahmindir). Öğrenci aynı zorluktaki sorularda kendisiyle karşılaştırılır; hepsi cihazda hesaplanır.
+// Deneme no → bu öğretim yılının MEBİ oturumu (ör. 2 → "m26122"); kitapçığı işlenmemişse null
+function pdrMebiOturum(no) {
+  const t = new Date(), sezon = t.getMonth() >= 8 ? t.getFullYear() : t.getFullYear() - 1;
+  const q = lgsSorular().find(x => x.kaynak === "mebi" && x.sira === +no && (x.ay >= 9 ? x.yil : x.yil - 1) === sezon);
+  return q ? lgsOturumAnahtar(q.kitapcik) : null;
+}
+// Sayıya okunuşuna göre iyelik eki: 49'u, 35'i, 40'ı
+function pdrIyelik(n) { const b = n % 10, o = Math.floor(n / 10) % 10; return b ? ["", "i", "si", "ü", "ü", "i", "sı", "si", "i", "u"][b] : ["ı", "u", "si", "u", "ı", "si", "ı", "i", "i", "ı"][o]; }
+function lgsOturumZorSay(o) { const l = lgsSorular().filter(q => lgsOturumAnahtar(q.kitapcik) === o && q.zorluk); return { n: l.length, zor: l.filter(q => q.zorluk >= 3).length }; }
+function lgsSoruBazliFark(cz, oA, oB) {
+  const son = (o) => { const m = {}; (cz || []).forEach(k => { if (k && lgsOturumAnahtar(k.kitapcik) === o) m[k.kitapcik.slice(-3)] = k; }); return m; };
+  const A = son(oA), B = son(oB), bolum = ["soz", "say"].filter(x => A[x] && B[x]);
+  if (!bolum.length || oA === oB) return null;
+  const al = (k) => { const m = {}; lgsSorular().filter(q => q.kitapcik === k.kitapcik).forEach(q => { (m[q.ders] = m[q.ders] || []).push({ z: q.zorluk || 2, konu: q.konu, i: ((k.isaret || {})[q.ders] || {})[q.no] || "" }); }); return m; };
+  const girilmedi = (k, d) => k.siklar && !k.siklar[d] && !Object.keys((k.isaret || {})[d] || {}).length;
+  const dersler = [], atlanan = [], qa = [], qb = [];
+  bolum.forEach(bl => { const a = al(A[bl]), b = al(B[bl]);
+    Object.keys(b).sort((x, y) => LGS_KITAPCIK_DERS_SIRA.indexOf(x) - LGS_KITAPCIK_DERS_SIRA.indexOf(y)).forEach(d => {
+      if (!a[d] || girilmedi(A[bl], d) || girilmedi(B[bl], d)) return;
+      const bosA = a[d].every(x => x.i === "b"), bosB = b[d].every(x => x.i === "b");
+      if (bosA || bosB) { atlanan.push({ ders: d, hangi: bosA && bosB ? "iki" : bosA ? "a" : "b", dogru: (bosA ? b[d] : a[d]).filter(x => !x.i).length, net: (l => l.filter(x => !x.i).length - l.filter(x => x.i === "y").length / 3)(bosA ? b[d] : a[d]) }); return; }
+      dersler.push({ ders: d, a: a[d], b: b[d] }); a[d].forEach(x => qa.push({ ...x, ders: d })); b[d].forEach(x => qb.push({ ...x, ders: d })); }); });
+  const G = [["kolayOrta", "Kolay ve orta", x => x.z <= 2], ["zor", "Zor ve çok zor", x => x.z >= 3]];
+  const say = (l, t) => { const v = l.filter(t); return { d: v.filter(x => !x.i).length, y: v.filter(x => x.i === "y").length, b: v.filter(x => x.i === "b").length, n: v.length }; };
+  const grup = G.map(([k, ad, t]) => ({ k, ad, a: say(qa, t), b: say(qb, t) }));
+  const dersSatir = dersler.map(x => ({ ders: x.ders, grup: G.map(([k, , t]) => ({ k, a: say(x.a, t), b: say(x.b, t) })) }));
+  // Beklenen: önceki denemede her zorluktaki doğru oranı aynı kalsaydı bu denemede kaç doğru çıkardı
+  let bek = 0, vr = 0, yap = 0; grup.forEach(g => { if (!g.a.n || !g.b.n) return; const p = g.a.d / g.a.n, q = g.b.d / g.b.n; bek += p * g.b.n; yap += g.b.d; vr += g.b.n * g.b.n * p * (1 - p) / g.a.n + g.b.n * q * (1 - q); });
+  const fark = yap - bek, esik = Math.max(3, 1.3 * Math.sqrt(vr));
+  const sans = (l) => { const D = l.filter(x => !x.i).length, I = l.filter(x => x.i !== "b").length; return I >= 20 && I >= l.length * 0.6 && D <= I / 4 + Math.sqrt(I * 0.1875); };
+  const tur = !qb.length ? null : sans(qa) || sans(qb) ? "sans" : fark >= esik ? "artis" : fark <= -esik ? "dusus" : "benzer";
+  const KM = {}; [["a", qa], ["b", qb]].forEach(([t, l]) => l.forEach(x => { if (!x.konu) return; const k = KM[x.ders + "|" + x.konu] = KM[x.ders + "|" + x.konu] || { ders: x.ders, konu: x.konu, a: [0, 0], b: [0, 0] }; k[t][1]++; if (!x.i) k[t][0]++; }));
+  const ort = Object.values(KM).filter(k => k.a[1] >= 2 && k.b[1] >= 2).map(k => ({ ...k, f: k.b[0] / k.b[1] - k.a[0] / k.a[1] })).sort((x, y) => Math.abs(y.f) - Math.abs(x.f));
+  return { bolum, grup, dersSatir, atlanan, bek, yap, fark, tur, n: qb.length, ortak: ort.length, gelisen: ort.filter(k => k.f >= 0.3).slice(0, 4), gerileyen: ort.filter(k => k.f <= -0.3).slice(0, 4) };
+}
+const lgsYuzdeOk = (x) => x.n ? `%${Math.round(100 * x.d / x.n)}` : "—";
+function lgsSoruKarar(F, noA) {
+  if (!F || !F.tur) return null; const s = Math.round(Math.abs(F.fark));
+  return F.tur === "sans" ? { renk: "#475569", ok: "→", metin: "Doğru sayısı rastgele işaretleme düzeyinde; soru bazında yorum yapılamaz." }
+    : F.tur === "artis" ? { renk: "#1A8C5B", ok: "↗", metin: `İlerledi: aynı zorluktaki sorularda ${noA ? `Deneme ${pdrYonEk(noA)}` : "önceki denemeye"} göre ≈ ${s} doğru fazla.` }
+    : F.tur === "dusus" ? { renk: "#C0392B", ok: "↘", metin: `Geriledi: aynı zorluktaki sorularda ${noA ? `Deneme ${pdrYonEk(noA)}` : "önceki denemeye"} göre ≈ ${s} doğru az.` }
+    : { renk: "#475569", ok: "→", metin: "Benzer düzeyde: fark küçük, şansla da çıkabilir." };
+}
+const lgsOturumNo = (o) => { const m = /^m\d{4}(\d)/.exec(String(o || "")); return m ? +m[1] : null; };
+function LgsSoruKarsilastirma({ cz, oA, oB, kaynastirma, adA, adB }) {
+  const [ayr, setAyr] = useState(false), F = useMemo(() => lgsSoruBazliFark(cz, oA, oB), [cz, oA, oB]);
+  if (!F) return null;
+  const zA = lgsOturumZorSay(oA), zB = lgsOturumZorSay(oB), nA = lgsOturumNo(oA), kr = lgsSoruKarar(F, nA), td = { padding: "3px 6px", borderTop: "1px solid #E0E7FF", textAlign: "center" };
+  const kutu = { background: "#fff", border: "1px solid #C7D2FE", borderLeft: "4px solid #4F46E5", borderRadius: 10, padding: "8px 10px", marginBottom: 8, fontSize: 12.5, lineHeight: 1.45, textAlign: "left", color: TEXT };
+  const Konu = ({ l, renk, bas }) => l.length ? <div style={{ marginTop: 4 }}><b style={{ color: renk }}>{bas}</b>{l.map(k => <div key={k.ders + k.konu}>• {k.ders} · {k.konu}: {k.a[0]}/{k.a[1]} → <b>{k.b[0]}/{k.b[1]}</b></div>)}</div> : null;
+  const bA = F.grup[0].a.b + F.grup[1].a.b, bB = F.grup[0].b.b + F.grup[1].b.b;
+  return (<div data-testid="soru-karsilastirma" style={kutu}>
+    <div style={{ fontWeight: 800, color: "#312E81", fontSize: 13.5 }}>⚖️ Soru bazlı karşılaştırma</div>
+    <div style={{ fontSize: 11, color: MUTED }}>{adA} → {adB}{F.bolum.length === 1 ? ` · yalnız ${F.bolum[0] === "say" ? "sayısal" : "sözel"} bölüm (diğer bölümün cevapları eksik)` : ""}</div>
+    <div style={{ marginTop: 3 }}>Zor ve çok zor soru: <b>{zA.zor}/{zA.n}</b> → <b>{zB.zor}/{zB.n}</b></div>
+    {kaynastirma ? <div data-testid="soru-karsilastirma-bep" style={{ marginTop: 4, color: MUTED }}>{PDR_KAYNASTIRMA_NOT}</div> : <>
+      {kr && <div data-soru-karar={F.tur} style={{ marginTop: 4, fontWeight: 700, color: kr.renk }}>{kr.ok} {kr.metin}</div>}
+      {F.n > 0 && <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, marginTop: 5 }}><thead><tr style={{ color: MUTED, fontSize: 11 }}><th style={{ textAlign: "left", fontWeight: 600 }}>Doğru oranı</th><th style={{ fontWeight: 600 }}>Önceki</th><th style={{ fontWeight: 600 }}>Bu deneme</th></tr></thead>
+        <tbody>{F.grup.map(g => <tr key={g.k} data-soru-grup={g.k}><td style={{ ...td, textAlign: "left" }}>{g.ad}</td><td style={td}>{lgsYuzdeOk(g.a)} <span style={{ color: MUTED, fontSize: 10.5 }}>({g.a.d}/{g.a.n})</span></td><td style={td}><b>{lgsYuzdeOk(g.b)}</b> <span style={{ color: MUTED, fontSize: 10.5 }}>({g.b.d}/{g.b.n})</span></td></tr>)}</tbody></table>}
+      {F.atlanan.map(x => <div key={x.ders} data-soru-atlanan={x.ders} style={{ marginTop: 4, color: "#92400E", background: "#FEF5E7", borderRadius: 8, padding: "4px 7px" }}>⚠️ {x.ders} {x.hangi === "iki" ? "iki denemede de" : x.hangi === "a" ? "önceki denemede" : "bu denemede"} tamamen boş; karşılaştırmaya katılmadı.{x.hangi === "a" && x.net >= 1 ? ` Toplam netteki değişimin ${String(Math.round(x.net * 10) / 10).replace(".", ",")} neti buradan geliyor. Neden boş bıraktığını sorun.` : x.hangi === "b" ? " Neden boş bıraktığını sorun." : ""}</div>)}
+      {(bA > 0 || bB > 0) && <div data-testid="soru-bos" style={{ marginTop: 4 }}><b>Boş bıraktığı:</b> kolay/orta {F.grup[0].a.b} → <b>{F.grup[0].b.b}</b> · zor/çok zor {F.grup[1].a.b} → <b>{F.grup[1].b.b}</b></div>}
+      <Konu l={F.gelisen} renk="#1A8C5B" bas="↗ Gelişen konular" /><Konu l={F.gerileyen} renk="#C0392B" bas="↘ Gerileyen konular" />
+      {F.ortak > 0 && !F.gelisen.length && !F.gerileyen.length && <div style={{ marginTop: 4, color: MUTED }}>İki denemede de çıkan {F.ortak} konuda belirgin değişim yok.</div>}
+      {F.dersSatir.length > 0 && <button data-testid="soru-ders-ac" onClick={() => setAyr(v => !v)} style={{ marginTop: 5, padding: "4px 10px", borderRadius: 14, border: "1px solid #C7D2FE", background: "#EEF2FF", color: "#3730A3", fontWeight: 700, fontSize: 12, cursor: "pointer" }}>Ders ders {ayr ? "▲" : "▼"}</button>}
+      {ayr && F.dersSatir.map(x => <div key={x.ders} data-soru-ders={x.ders} style={{ marginTop: 3 }}><b>{x.ders}:</b> kolay/orta {x.grup[0].a.d}/{x.grup[0].a.n} → <b>{x.grup[0].b.d}/{x.grup[0].b.n}</b> · zor/çok zor {x.grup[1].a.d}/{x.grup[1].a.n} → <b>{x.grup[1].b.d}/{x.grup[1].b.n}</b></div>)}
+    </>}
+    <div style={{ fontSize: 10.5, color: MUTED, marginTop: 5 }}>Soru zorlukları kitapçık analizinden tahmindir. Konu başına soru az olduğu için konular kesin sonuç değil, ipucudur.</div>
+  </div>);
+}
+// Deneme kartında sıralamaların altındaki soru analizi satırı
+function PdrDenemeSoruSatiri({ d, onceki, an, kaynastirma }) {
+  const [cz, setCz] = useState(null);
+  useEffect(() => { let iptal = false; lgsDenemeOku().then(v => { if (!iptal) setCz((an && v && v[an]) || []); }).catch(() => { if (!iptal) setCz([]); }); return () => { iptal = true; }; }, [an]);
+  const V = useMemo(() => { const mebi = x => x && x.nets && x.nets._puan != null && x.nets._puan !== "", oB = mebi(d) ? pdrMebiOturum(d.no) : null, oA = mebi(onceki) ? pdrMebiOturum(onceki.no) : null; if (!oB) return null; const L = lgsOturumZorSay("26");
+    return { oA, B: lgsOturumZorSay(oB), A: oA ? lgsOturumZorSay(oA) : null, L, F: oA && cz && !kaynastirma ? lgsSoruBazliFark(cz, oA, oB) : null }; }, [d, onceki, cz, kaynastirma]);
+  if (!V || !V.B.n) return null;
+  const { A, B, L, F } = V, o = x => x.zor / x.n, fk = A ? o(B) - o(A) : 0, kr = F ? lgsSoruKarar(F, onceki.no) : null;
+  return (<div data-testid="deneme-soru-satiri" style={{ fontSize: 11.5, color: TEXT, background: "#EEF2FF", border: "1px solid #C7D2FE", borderRadius: 8, padding: "5px 8px", marginBottom: 6, lineHeight: 1.45 }}>
+    📝 <b>Sorulara göre:</b> {B.n} sorunun <b>{B.zor}</b>'{pdrIyelik(B.zor)} zor ya da çok zor <span style={{ color: MUTED }}>({A ? `Deneme ${onceki.no}: ${A.zor} · ` : ""}LGS 2026: {L.zor})</span>{A ? <> → sorular Deneme {pdrYonEk(onceki.no)} göre <b>{Math.abs(fk) < 0.06 ? "benzer zorlukta" : fk > 0 ? "daha zor" : "daha kolay"}</b></> : null}.
+    {kr && <div data-soru-kart-karar={F.tur} style={{ color: kr.renk, fontWeight: 700 }}>{kr.ok} {kr.metin}</div>}
+    {F && F.n > 0 && F.tur !== "sans" && <div>{F.grup.map(g => `${g.ad.toLocaleLowerCase("tr")} ${lgsYuzdeOk(g.a)} → ${lgsYuzdeOk(g.b)}`).join(" · ")} doğru</div>}
+    {F && F.atlanan.filter(x => x.hangi === "a" && x.net >= 1).map(x => <div key={x.ders} style={{ color: "#92400E" }}>⚠️ {x.ders} önceki denemede tamamen boştu; net değişiminin {String(Math.round(x.net * 10) / 10).replace(".", ",")} neti buradan.</div>)}
+    {A && cz && !F && !kaynastirma && <div style={{ color: MUTED }}>İki denemenin cevapları da yüklenirse öğrencinin aynı zorluktaki sorularda gelişimi burada görünür.</div>}
+  </div>);
+}
 function PdrLgsAnalizKutusu({ ad, sinif, numara, liste, dersler, okulD, testKayitlari, profil, onSekme, sekme, kaygiK }) {
   const lgsMi = (dersler || []).some(d => d.key === "mat") && (dersler || []).some(d => d.key === "turkce");
   const an = ad ? pdrOgrAnahtar(ad, sinif, numara) : null;
@@ -56738,7 +56826,9 @@ function PdrLgsAnalizKutusu({ ad, sinif, numara, liste, dersler, okulD, testKayi
         {bir.tekSefer.length > 0 && <div style={{ ...satir, color: MUTED, fontSize: 11.5 }}>Yalnız bir denemede görülenler (henüz alışkanlık sayılmaz): {bir.tekSefer.join(" · ")}</div>}
         <div style={{ fontSize: 10.5, color: MUTED, textAlign: "left" }}>Birden fazla denemede tekrar eden şey tesadüf değil, alışkanlıktır; görüşmede önce bunlar ele alınabilir. Hesap cihazda yapılır, AI kullanılmaz.</div>
       </div> : null;
-      return <div data-testid="lgs-analiz-tempo">{secici}{secO !== "hepsi" && <LabDugme key={secO} cz={cz} k={kl[kl.length - 1]} sz={sz} />}{birlesik}{kl.map((k, i) => { const T = lgsTempoAnaliz(k); if (!T) return null; const ai = lgsTempoAiOku(an, k);
+      const sI = secO === "hepsi" ? otL.length - 1 : otL.findIndex(x => x.o === secO), oncekiO = sI > 0 ? otL[sI - 1] : null;
+      const soruKars = oncekiO ? <LgsSoruKarsilastirma cz={cz} oA={oncekiO.o} oB={otL[sI].o} adA={otAd(oncekiO)} adB={otAd(otL[sI])} kaynastirma={pdrKaynastirmaMi(ad, sinif, numara)} /> : null;
+      return <div data-testid="lgs-analiz-tempo">{secici}{soruKars}{secO !== "hepsi" && <LabDugme key={secO} cz={cz} k={kl[kl.length - 1]} sz={sz} />}{birlesik}{kl.map((k, i) => { const T = lgsTempoAnaliz(k); if (!T) return null; const ai = lgsTempoAiOku(an, k);
         return <div key={k.kitapcik + "|" + (k.tarih || "") + "|" + i} style={{ ...kutu, marginBottom: 8 }}>
           <div style={{ fontWeight: 800, color: "#0F3D2E", fontSize: 13, marginBottom: 2, textAlign: "left" }}>{lgsKitapcikAd(k.kitapcik).replace(" Bölüm (A kitapçığı)", "")} <span style={{ fontWeight: 400, color: MUTED, fontSize: 11.5 }}>· {k.tarih}{T.sirali ? ` · çözüm sırası: ${T.girilen.join(" → ")}` : ""}</span></div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "2px 10px", fontSize: 10.5, color: MUTED, marginBottom: 4, textAlign: "left" }}>{[1, 2, 3, 4].map(z => <span key={z}><span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 9, background: LGS_ZORLUK_RENK[z], marginRight: 3 }} />{LGS_ZORLUK_AD[z]}</span>)}<span><b style={{ color: "#C0392B" }}>✕</b> yanlış</span><span>◌ boş</span><span><span style={{ background: "#E9D5FF", borderRadius: 6, padding: "0 4px" }}>lila</span> art arda kaçırma</span></div>
@@ -56970,10 +57060,10 @@ function pdrDegisimKaynagi(D, a, b, dersler) {
   const kf = lgsMi && puanli(a) && puanli(b) ? pdrMebiKolaylikFarki(a, b) : null;
   const f1 = x => (Math.round(Math.abs(x) * 10) / 10).toFixed(1).replace(".", ","), isr = x => (Math.abs(x) < 0.05 ? "" : x > 0 ? "+" : "−") + f1(x);
   if (!kf || net == null) return { E, net, kf: null, kalan: null, tur: "belirsiz", metin: "" };
-  const kalan = net - kf.toplam, pay = Math.abs(kf.toplam) < 0.5 ? "aynı zorlukta" : `${Math.abs(kf.toplam) < 2.5 ? "biraz " : ""}daha ${kf.toplam > 0 ? "kolay" : "zor"} (aynı düzeydeki öğrenci ≈ ${f1(kf.toplam)} net ${kf.toplam > 0 ? "fazla" : "az"} yapıyor)`;
+  const kalan = net - kf.toplam, pay = Math.abs(kf.toplam) < 0.5 ? "aynı düzeyde" : `≈ ${f1(kf.toplam)} net ${kf.toplam > 0 ? "yüksek (sorular kolaydı ya da öğrenciler ilerledi)" : "düşük (sorular zordu ya da öğrenciler geriledi)"}`;
   const tur = kalan <= -2 ? (net > -0.5 ? "kolay-ama-dusus" : "okul-dusus") : kalan >= 2 ? (net < 0.5 ? "zor-ama-artis" : "okul-artis") : net <= -1 ? "sinav" : net >= 1 ? "kolay" : "sabit";
-  const son = kalan <= -2 ? `sınavın payı çıkınca okul ≈ ${f1(kalan)} net geriledi; çalışma düzenine bakın.` : kalan >= 2 ? `sınavın payı çıkınca okul ≈ ${f1(kalan)} net ilerledi.` : Math.abs(net) >= 1 ? "bu değişim sınavın zorluk farkıyla uyumlu; okul yerini korudu." : "okul yerini korudu.";
-  return { E, net, kf, kalan, tur, metin: `Türkiye sıralamasına göre Deneme ${b}, Deneme ${pdrYonEk(a)} göre ${pay}. Okulun neti ${isr(net)} değişti: ${son} (Tahmin, ±1 net)` };
+  const son = kalan <= -2 ? `bu fark çıkınca okul ≈ ${f1(kalan)} net geriledi; çalışma düzenine bakın.` : kalan >= 2 ? `bu fark çıkınca okul ≈ ${f1(kalan)} net ilerledi.` : Math.abs(net) >= 1 ? "bu değişim Türkiye geneliyle uyumlu; okul yerini korudu." : "okul yerini korudu.";
+  return { E, net, kf, kalan, tur, metin: `Deneme ${a} → ${b}: Türkiye genelinde netler ${pay}. Okulun neti ${isr(net)} değişti: ${son} (Tahmin, ±1 net)` };
 }
 // MEBİ soru analizine göre deneme zorluğu (son yılın N. MEBİ denemesi) ve 2022+ LGS'lerle kıyas
 function pdrMebiDenemeZorluk(no) {
@@ -57027,8 +57117,8 @@ function pdrSubeOnerileri(D, no, dersler) {
     let tur = "karisik";
     if (pay != null) {
       tur = kal <= -0.8 ? "dusus" : kal >= 0.8 ? "artis" : "karisik";
-      t += Math.abs(pay) < 0.5 ? " Türkiye sıralamasına göre bu dersin zorluğu iki denemede benzerdi" : ` Türkiye sıralamasına göre bu ders ${pay > 0 ? "daha kolaydı" : "daha zordu"} (≈ ${f1(Math.abs(pay))} net)`;
-      t += kal <= -0.8 ? `; sınavın payı çıkınca okul ≈ ${f1(-kal)} net geriledi, ders öğretmeniyle paylaşın.` : kal >= 0.8 ? `; sınavın payı çıkınca okul ≈ ${f1(kal)} net ilerledi.` : "; değişim sınavla uyumlu, okul yerini korudu.";
+      t += Math.abs(pay) < 0.5 ? " Türkiye genelinde bu dersin neti değişmedi" : ` Türkiye genelinde bu dersin neti ≈ ${f1(Math.abs(pay))} ${pay > 0 ? "arttı" : "azaldı"}`;
+      t += kal <= -0.8 ? `; bu çıkınca okul ≈ ${f1(-kal)} net geriledi, ders öğretmeniyle paylaşın.` : kal >= 0.8 ? `; bu çıkınca okul ≈ ${f1(kal)} net ilerledi.` : "; okul Türkiye ile aynı yönde, yerini korudu.";
     }
     else if (genelDusus) { tur = "dusus"; t += " Düşüş okulun geneline yayılmış: ya bu dersin soruları zorlaştı ya da okul genelinde bu derse çalışma azaldı. Zorluk bilinmediği için ikisi ayrılamıyor."; }
     else if (genelArtis) { tur = "artis"; t += " Artış okulun geneline yayılmış: ya sorular kolaylaştı ya da okul genelinde çalışma arttı. Zorluk bilinmediği için ikisi ayrılamıyor."; }
@@ -57251,17 +57341,17 @@ function pdrOgrenciZorlukOlcum(g, ky, dersler) {
   if (gor != null) satir.push({ k: "okul", ad: "Okula göre", deger: (gor > 0 ? "+" : gor < 0 ? "−" : "") + f1(gor) + " net", yon: gor >= 1 ? 1 : gor <= -1 ? -1 : 0, aciklama: `aynı iki denemeye giren okul ortalaması ${ok >= 0 ? "+" : "−"}${f1(ok)} net değişti` });
   if (dy != null) satir.push({ k: "turkiye", ad: "MEBİ yüzdeliği", deger: `%${f2(yA)} → %${f2(yB)}`, yon: dy <= -2 ? 1 : dy >= 2 ? -1 : 0, aciklama: dy <= -2 ? "MEBİ'ye girenlere göre yükseldi" : dy >= 2 ? "MEBİ'ye girenlere göre geriledi" : "MEBİ'ye girenlere göre yerini korudu" });
   // Yüzdelik zaten aynı bilgiyi taşıdığı için oy hakkı yalnız yüzdelik yoksa
-  if (kf) { const kal = ham - kf.toplam; satir.push({ k: "zorluk", ad: "Sınavın zorluğu", deger: Math.abs(kf.toplam) < 0.5 ? "benzer" : `D${b} ≈ ${f1(kf.toplam)} net ${kf.toplam > 0 ? "kolay" : "zor"}`, yon: dy != null ? null : kal >= 3 ? 1 : kal <= -3 ? -1 : 0, aciklama: `sınavın payı çıkınca ${kal >= 0 ? "+" : "−"}${f1(kal)} net` }); }
-  else if (lgsMi) satir.push({ k: "zorluk", ad: "Sınavın zorluğu", deger: "bilinmiyor", yon: null, aciklama: "bu denemelerin Türkiye sıralaması işlenmedi" });
+  if (kf) { const kal = ham - kf.toplam; satir.push({ k: "zorluk", ad: "Türkiye geneli", deger: Math.abs(kf.toplam) < 0.5 ? "benzer" : `≈ ${f1(kf.toplam)} net ${kf.toplam > 0 ? "arttı" : "azaldı"}`, yon: dy != null ? null : kal >= 3 ? 1 : kal <= -3 ? -1 : 0, aciklama: `Türkiye'deki değişim çıkınca ${kal >= 0 ? "+" : "−"}${f1(kal)} net` }); }
+  else if (lgsMi) satir.push({ k: "zorluk", ad: "Türkiye geneli", deger: "bilinmiyor", yon: null, aciklama: "bu denemelerin Türkiye sıralaması işlenmedi" });
   const oy = satir.filter(x => x.yon != null);
   if (!oy.length) return { satir, karar: null, dersZ };
   const eksi = oy.filter(x => x.yon < 0).length, arti = oy.filter(x => x.yon > 0).length;
   const sinavZor = !!kf && kf.toplam <= -1, sinavKolay = !!kf && kf.toplam >= 1;
   let tur, metin;
-  if (eksi && !arti) { tur = "dusus"; metin = ham > 0.5 ? (sinavKolay ? "Net arttı ama deneme daha kolaydı; zorluk hesaba katılınca öğrenci geriledi. Artış sınavdan, çalışma davranışına bakın." : "Net arttı ama okul ve Türkiye daha çok arttı: öğrenci göreli olarak geriledi.") : `Gerçek düşüş: zorluk hesaba katıldığında da öğrenci geriledi${sinavZor ? " (deneme daha zordu ama okul ve Türkiye bu kadar düşmedi)" : ""}. Çalışma davranışına bakın.`; }
-  else if (arti && !eksi) { tur = "artis"; metin = ham < -0.5 ? (sinavZor ? "Net düştü ama deneme daha zordu; zorluk hesaba katılınca öğrenci ilerledi. Düşüş sınavdan, öğrenciye bunu söyleyin." : "Net düştü ama okul ve Türkiye daha çok düştü: öğrenci göreli olarak ilerledi.") : `Gerçek ilerleme: zorluk hesaba katıldığında da öğrenci ilerledi${sinavKolay ? " (deneme daha kolaydı ama okul ve Türkiye bu kadar artmadı)" : ""}.`; }
+  if (eksi && !arti) { tur = "dusus"; metin = ham > 0.5 ? (sinavKolay ? "Net arttı ama herkesin neti arttı; okula ve Türkiye'ye göre öğrenci geriledi. Çalışma davranışına bakın." : "Net arttı ama okul ve Türkiye daha çok arttı: öğrenci göreli olarak geriledi.") : `Gerçek düşüş: öğrenci okula ve Türkiye'ye göre de geriledi${sinavZor ? " (onların neti bu kadar düşmedi)" : ""}. Çalışma davranışına bakın.`; }
+  else if (arti && !eksi) { tur = "artis"; metin = ham < -0.5 ? (sinavZor ? "Net düştü ama herkesin neti düştü; okula ve Türkiye'ye göre öğrenci ilerledi. Öğrenciye bunu söyleyin." : "Net düştü ama okul ve Türkiye daha çok düştü: öğrenci göreli olarak ilerledi.") : `Gerçek ilerleme: öğrenci okula ve Türkiye'ye göre de ilerledi${sinavKolay ? " (onların neti bu kadar artmadı)" : ""}.`; }
   else if (eksi && arti) { tur = "karisik"; metin = "Ölçütler farklı yönde; bir sonraki denemeyle netleşir."; }
-  else { tur = "sabit"; metin = Math.abs(ham) < 1 ? "Zorluk hesaba katıldığında da öğrenci yerini korudu." : ham < 0 ? `Net düştü ama öğrenci okula ve Türkiye'ye göre yerini korudu${sinavZor ? ": düşüş sınavın zorluğundan" : ""}.` : `Net arttı ama öğrenci okula ve Türkiye'ye göre yerini korudu${sinavKolay ? ": artış sınavın kolaylığından" : ""}.`; }
+  else { tur = "sabit"; metin = Math.abs(ham) < 1 ? "Öğrenci okula ve Türkiye'ye göre yerini korudu." : ham < 0 ? `Net düştü ama öğrenci okula ve Türkiye'ye göre yerini korudu${sinavZor ? ": herkesin neti düştü" : ""}.` : `Net arttı ama öğrenci okula ve Türkiye'ye göre yerini korudu${sinavKolay ? ": herkesin neti arttı" : ""}.`; }
   // İki denemede de (ya da son denemede) doğru sayısı rastgele işaretleme düzeyindeyse net farkı şansla da çıkabilir
   const sA = pdrSansDuzeyi(g.ilk.nets), sB = pdrSansDuzeyi(g.son.nets);
   if (sB) { tur = "sans"; metin = sA ? "Netler rastgele işaretleme düzeyinde; bu değişim yorumlanamaz. Soruları okuyup okumadığını öğrenciyle konuşun." : `Deneme ${b} netleri rastgele işaretleme düzeyine inmiş. Yorumlamadan önce o gün ne olduğunu öğrenciyle konuşun.`; }
@@ -57277,21 +57367,21 @@ function pdrZorlukOlcumIkili(onceki, d, dersler, okulD) {
 function pdrZorlukOlcumAiMetni(liste, dersler, okulD) {
   const l = (liste || []).filter(d => d && typeof d.toplam === "number").sort((a, b) => a.no - b.no);
   if (l.length < 2) return "";
-  const st = ["\nZORLUĞA GÖRE ÖLÇÜM (net değişiminin sınavdan mı öğrenciden mi olduğu; karar okula göre değişim ve MEBİ'ye girenler arasındaki yüzdeliğe dayanır; bu yüzdelik LGS yüzdeliği değildir):"];
+  const st = ["\nOKULA VE TÜRKİYE'YE GÖRE ÖLÇÜM (net değişimi herkeste mi, yalnız öğrencide mi; karar okula göre değişim ve MEBİ'ye girenler arasındaki yüzdeliğe dayanır; bu yüzdelik LGS yüzdeliği değildir):"];
   l.slice(1).forEach((d, i) => { const o = l[i], m = pdrZorlukOlcumIkili(o, d, dersler, okulD); if (!m || !m.satir.length) return;
     const fk = d.toplam - o.toplam;
     st.push(`- Deneme ${o.no} → ${d.no}: ham net ${fk >= 0 ? "+" : "−"}${String(Math.abs(Math.round(fk * 10) / 10)).replace(".", ",")}; ` + m.satir.map(x => `${x.ad.toLocaleLowerCase("tr")}: ${x.deger}${x.yon == null ? "" : ` (${x.aciklama})`}`).join("; ") + (m.karar ? `. SONUÇ: ${m.karar.metin}` : "."));
-    const dz = Object.entries(m.dersZ || {}).filter(([, v]) => Math.abs(v) >= 0.5).map(([k, v]) => `${PDR_DERS_TAM_AD[k] || k} ${v > 0 ? "daha zordu" : "daha kolaydı"} (≈ ${String(Math.abs(v)).replace(".", ",")} net)`);
-    if (dz.length) st.push(`  Türkiye sıralamasına göre derslerde: ${dz.join(", ")}.`);
+    const dz = Object.entries(m.dersZ || {}).filter(([, v]) => Math.abs(v) >= 0.5).map(([k, v]) => `${PDR_DERS_TAM_AD[k] || k} neti ≈ ${String(Math.abs(v)).replace(".", ",")} ${v > 0 ? "azaldı" : "arttı"}`);
+    if (dz.length) st.push(`  Türkiye genelinde derslerde: ${dz.join(", ")}.`);
   });
-  st.push("Bu ölçümü kullan: sınavın zorluğundan kaynaklanan düşüşü öğrencinin başarısızlığı gibi yorumlama; okula ve Türkiye'ye göre gerçek düşüş varsa çalışma davranışına odaklan.");
+  st.push("Bu ölçümü kullan: herkeste görülen düşüşü öğrencinin başarısızlığı gibi yorumlama; okula ve Türkiye'ye göre gerçek düşüş varsa çalışma davranışına odaklan.");
   return st.length > 2 ? st.join("\n") : "";
 }
 function PdrDenemeZorlukSatiri({ onceki, d, dersler, okulD }) {
   const m = useMemo(() => pdrZorlukOlcumIkili(onceki, d, dersler, okulD), [onceki, d, dersler, okulD]);
   if (!m || !m.satir.length) return null;
   const K = m.karar, kr = K ? (K.tur === "dusus" ? "#C0392B" : K.tur === "artis" ? "#1A8C5B" : "#475569") : MUTED;
-  const kisa = { okul: x => `okula göre ${x.deger}`, turkiye: x => x.aciklama, zorluk: x => x.deger === "bilinmiyor" ? "sınavın zorluğu bilinmiyor" : x.deger === "benzer" ? "benzer zorluk" : `sınav ${x.deger.replace(/^D\d+ /, "")}` };
+  const kisa = { okul: x => `okula göre ${x.deger}`, turkiye: x => x.aciklama, zorluk: x => x.deger === "bilinmiyor" ? "Türkiye geneli bilinmiyor" : `Türkiye geneli ${x.deger}` };
   return (
     <div data-testid="deneme-zorluk-satiri" style={{ fontSize: 11.5, color: TEXT, background: "#FBF8F1", border: "1px solid #EADFC8", borderRadius: 8, padding: "5px 8px", marginBottom: 6, lineHeight: 1.45 }}>
       ⚖️ <b>Deneme {pdrYonEk(onceki.no)} göre:</b> {m.satir.map(x => (kisa[x.k] || (y => y.deger))(x)).join(" · ")}
@@ -57325,7 +57415,7 @@ function PdrDenemeGidisatPaneli({ denemeler, dersler, okulD, kaynastirma }) {
       {kaynastirma && <PdrKaynastirmaDenemeNotu />}
       {!kaynastirma && olc && olc.satir.length > 0 && (() => { const K = olc.karar, kr = K ? (K.tur === "dusus" ? ["#C0392B", "#FDECEA"] : K.tur === "artis" ? ["#1A8C5B", "#E7F6EE"] : ["#475569", "#EEF1F4"]) : null;
         return <div data-testid="gidisat-zorluk" style={{ marginTop: 6, background: "#FBF8F1", border: "1px solid #EADFC8", borderRadius: 10, padding: "7px 9px", fontSize: 12, color: TEXT, lineHeight: 1.45 }}>
-          <div style={{ fontWeight: 800, marginBottom: 4 }}>⚖️ Zorluğa göre ölçüm <span style={{ fontWeight: 500, color: MUTED }}>(Deneme {g.ilk.no} → Deneme {g.son.no})</span></div>
+          <div style={{ fontWeight: 800, marginBottom: 4 }}>⚖️ Okula ve Türkiye'ye göre <span style={{ fontWeight: 500, color: MUTED }}>(Deneme {g.ilk.no} → Deneme {g.son.no})</span></div>
           {olc.satir.map(x => <div key={x.k} data-olcut={x.k} style={{ display: "flex", gap: 6, alignItems: "baseline", flexWrap: "wrap", padding: "1px 0" }}>
             <span style={{ minWidth: 104, color: MUTED }}>{x.ad}</span>
             <b style={{ color: x.yon === 1 ? "#1A8C5B" : x.yon === -1 ? "#C0392B" : TEXT }}>{x.deger}</b>
@@ -57380,7 +57470,7 @@ function PdrDenemeGidisatPaneli({ denemeler, dersler, okulD, kaynastirma }) {
         {g.dersDegisim.map((d, di) => { const r = d.fark >= 1 ? "#1A8C5B" : d.fark <= -1 ? "#C0392B" : MUTED, zr = d.fark >= 1 ? "#E7F6EE" : d.fark <= -1 ? "#FDECEA" : "#EEF1F4";
           const mk = ((dersler || []).find(z => z.key === d.key) || {}).maks;
           return <div key={d.key} data-ders-degisim={d.key} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px", borderRadius: 9, background: di % 2 ? "#fff" : "#F6FAF8", border: "1px solid #E6ECEF", borderLeft: `4px solid ${d.color}` }}>
-            <span style={{ color: TEXT, fontWeight: 700, fontSize: 12.5, minWidth: 74, lineHeight: 1.15 }}>{d.label}{olc && olc.dersZ[d.key] != null ? <span data-ders-soru={d.key} style={{ display: "block", fontSize: 9.5, fontWeight: 600, color: olc.dersZ[d.key] >= 0.15 ? "#B45309" : olc.dersZ[d.key] <= -0.15 ? "#2563EB" : "#64748B" }}>{olc.dersZ[d.key] >= 0.15 ? "sorular zorlaştı" : olc.dersZ[d.key] <= -0.15 ? "sorular kolaylaştı" : "zorluk benzer"}</span> : null}</span>
+            <span style={{ color: TEXT, fontWeight: 700, fontSize: 12.5, minWidth: 74, lineHeight: 1.15 }}>{d.label}{olc && olc.dersZ[d.key] != null ? <span data-ders-soru={d.key} style={{ display: "block", fontSize: 9.5, fontWeight: 600, color: olc.dersZ[d.key] >= 0.15 ? "#B45309" : olc.dersZ[d.key] <= -0.15 ? "#2563EB" : "#64748B" }}>{olc.dersZ[d.key] >= 0.15 ? `Türkiye −${String(Math.abs(olc.dersZ[d.key])).replace(".", ",")}` : olc.dersZ[d.key] <= -0.15 ? `Türkiye +${String(Math.abs(olc.dersZ[d.key])).replace(".", ",")}` : "Türkiye aynı"}</span> : null}</span>
             <span style={{ color: MUTED, fontSize: 12.5, flex: 1, whiteSpace: "nowrap" }}>{pdrNetYaz(d.ilk)} → <b style={{ color: TEXT }}>{pdrNetYaz(d.son)}</b></span>
             <b style={{ color: r, background: zr, borderRadius: 12, padding: "2px 8px", fontSize: 12, whiteSpace: "nowrap" }}>{d.fark >= 1 ? "↑" : d.fark <= -1 ? "↓" : "="}{Math.abs(d.fark) >= 0.05 ? " " + pdrNetYaz(d.fark, true) : ""}</b>
             {ok && ok.ders[d.key] ? (mk && d.son >= mk - 0.01
@@ -57461,7 +57551,7 @@ function DenemeKarsilastirmaPaneli({ denemeler, kayitliListesi, dersler }) {
             <label style={{ fontSize: 11, color: MUTED, display: "flex", alignItems: "center", gap: 3 }}><input type="checkbox" checked={hepsi} onChange={e => setHepsi(e.target.checked)} /> Hepsini göster</label>
           </div>
           <div style={{ fontSize: 11, color: MUTED, marginTop: 6 }}>Her öğrenci, girdiği bir önceki denemeyle karşılaştırılır. {degisim.length} öğrencinin iki denemesi var.{okulF != null ? ` Aynı iki denemeye giren okul ortalaması ${isaret(okulF)} net değişti; listeler bu farkı çıkararak ("okula göre") sıralanır — sınavın zorluğundan gelen düşüş öğrenciye yazılmaz.` : ""} Okula göre {yukselen.length} öğrenci yükseldi, {dusen.length} düştü{sert ? `, ${sert} öğrenci okula göre 5 net ve üzeri düştü` : ""}. Sıra okul içindeki sıralamadır.</div>
-          {okulF != null && Math.abs(okulF) >= 2 && <div data-testid="dk-zorluk-notu" data-kaynak={kaynak ? kaynak.tur : ""} style={{ marginTop: 6, background: "#FEF5E7", color: "#92400E", borderRadius: 8, padding: "6px 8px", fontSize: 11, fontWeight: 600, lineHeight: 1.45 }}>ℹ️ Okulun geneli {isaret(okulF)} net değişti. {kaynak && kaynak.tur === "sinav" ? `Türkiye sıralamasına göre sınav zorlaştı: neti düşen öğrenciye "sınav zordu, okulun geneli de düştü" denebilir; asıl dikkat okula göre de düşenlerde.` : kaynak && (kaynak.tur === "okul-dusus" || kaynak.tur === "kolay-ama-dusus") ? `Sınavın zorluğu bunu açıklamıyor: ortak bir çalışma sorunu araştırılabilir. "Okula göre" listesi bu durumda düşüşü gizler; ham düşüşe de bakın.` : kaynak && kaynak.metin ? kaynak.metin : `Zorluk bilinmiyor: bu değişim sınavdan da okulun genelinde çalışmanın değişmesinden de olabilir.`}</div>}
+          {okulF != null && Math.abs(okulF) >= 2 && <div data-testid="dk-zorluk-notu" data-kaynak={kaynak ? kaynak.tur : ""} style={{ marginTop: 6, background: "#FEF5E7", color: "#92400E", borderRadius: 8, padding: "6px 8px", fontSize: 11, fontWeight: 600, lineHeight: 1.45 }}>ℹ️ Okulun geneli {isaret(okulF)} net değişti. {kaynak && kaynak.tur === "sinav" ? `Türkiye genelinde de netler düştü: neti düşen öğrenciye "herkesin neti düştü" denebilir; asıl dikkat okula göre de düşenlerde.` : kaynak && (kaynak.tur === "okul-dusus" || kaynak.tur === "kolay-ama-dusus") ? `Türkiye geneli bu kadar düşmedi: ortak bir çalışma sorunu araştırılabilir. "Okula göre" listesi bu durumda düşüşü gizler; ham düşüşe de bakın.` : kaynak && kaynak.metin ? kaynak.metin : `Zorluk bilinmiyor: bu değişim sınavdan da okulun genelinde çalışmanın değişmesinden de olabilir.`}</div>}
           {sert > 0 && <div data-testid="dk-sert-dusus" style={{ marginTop: 6, background: "#FDECEA", color: "#C0392B", borderRadius: 8, padding: "6px 8px", fontSize: 11, fontWeight: 600 }}>⚠ Okul geneline göre de 5 net ve üzeri düşen {sert} öğrenciyle görüşme planlanabilir.</div>}
           {liste("⬇ En çok düşenler", dusen, "#C0392B", "Düşen öğrenci yok.")}
           {liste("⬆ En çok yükselenler", yukselen, "#1A8C5B", "Yükselen öğrenci yok.")}

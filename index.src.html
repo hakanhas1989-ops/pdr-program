@@ -26641,7 +26641,7 @@ function pdrGorusmePlaniOner({ kayitlar, ogrenci, plan, profil1, kademe, mudahal
   KS_KRITIK.filter(t => !C.kritikTurler.includes(t) && (C.turIfade[t] || []).length).forEach(t => { const metin = `Güvenlik (${PDR_GP_KONU_AD(t)}): notlarda geçiyor, şu anki durumu sor`, gizliAd = `${metin}#${N}`; if (!P.gizlenen.includes(gizliAd) && !P.gundem.some(g => g.durum === "acik" && g.metin === metin)) gundem.push({ metin, gizliAd, soru: t === "İhmal-İstismar" ? KS_SORULAR[t][1] : t === "Öz Zarar" ? KS_SORULAR[t][0] : (KS_SORULAR[t] || [])[1] || "", kaynak: "cikarim", kritik: true, ...ifade(t) }); });
   // Konu çözümlemesinin yakalayamadığı şiddet / zarar ifadesi (ör. "geçen yıl dövmüş") ayrıca taranır
   if (!gundem.length) { const G = /(\bdov(du|mus|uyor|ul|er)|\bdayak|\btokat|kendine zarar|kendini kes|intihar|olmek ist|yasamak istemi|\btaciz|istismar|tehdit)/, YOK = /(yok\b|degil|istemedigini reddet|bulunmuyor|rastlanmadi|saptanmadi)/;
-    const b = notlar.slice().reverse().map(x => ({ x, c: pdrGpCumleler(x.summary).find(c => G.test(ksSade(c)) && !YOK.test(ksSade(c))) })).find(z => z.c), metin = "Güvenlik: notta şiddet ya da zarar ifadesi geçiyor, şu anki durumu sor", gizliAd = `${metin}#${N}`;
+    const b = notlar.slice().reverse().map(x => ({ x, c: pdrGpCumleler(pdrGpTamMetin(x.r, o)).find(c => G.test(ksSade(c)) && !YOK.test(ksSade(c))) })).find(z => z.c), metin = "Güvenlik: notta şiddet ya da zarar ifadesi geçiyor, şu anki durumu sor", gizliAd = `${metin}#${N}`;
     if (b && !P.gizlenen.includes(gizliAd) && !P.gundem.some(g => g.durum === "acik" && g.metin === metin)) gundem.push({ metin, gizliAd, soru: KS_SORULAR["İhmal-İstismar"][1], kaynak: "cikarim", kritik: true, kanit: pdrGpKisa(b.c, 160), kanitTarih: b.x.date }); }
   // 1) Danışmanın son iki notta yazdığı niyetler, ödev ve "Takip notu" bölümü
   let ys = 0; const son2 = notlar.slice(-2).reverse();
@@ -26693,14 +26693,20 @@ Kurallar:
 - Yalnız notlarda YAZANA dayan. Notta olmayan olay, kişi ya da duygu uydurma. Tanı koyma.
 - gundem: en fazla 4 madde. Her madde bir sonraki görüşmede konuşulacak tek ve somut bir konu olsun. "kanit" alanına dayandığın cümleyi nottan AYNEN kopyala. "soru" alanına öğrenciye sorulacak açık uçlu, sıcak, yargısız tek bir soru yaz.
 - hedefler: en fazla 2 süreç hedefi. Öğrencinin yapabileceği, gözlenebilir, küçük ve olumlu cümlelerle yaz.
+- Bütün görüşmeleri oku. Son görüşmelere öncelik ver; eski bir konu yarım kaldıysa onu da önerebilirsin.
 - "ZATEN PLANDA" olanları tekrar yazma. Türkçe, kısa ve sade yaz.
 YALNIZ şu JSON'u döndür: {"gundem":[{"metin":"","soru":"","kanit":""}],"hedefler":[{"metin":""}]}`;
+const PDR_GP_AI_SINIR = 36000;
+function pdrGpTamMetin(r, o) { return pdrVurguTemizle(pdrOgrNotMetni(r, o || {}, false) || "").replace(/\[Danışmanın yazdığı tam görüşme notu:\s*/g, "Tam not: ").replace(/\]\s*$/, "").trim(); }
 async function pdrGorusmePlaniAi({ kayitlar, ogrenci, plan }) {
-  const hepsi = (kayitlar || []).map(r => ({ r, m: pdrVurguTemizle(pdrOgrNotMetni(r, ogrenci || {}, true) || "").trim() })).filter(x => x.m.length > 15).sort((a, b) => ksTarihSirala(b.r, a.r));
-  const temiz = hepsi.filter(x => !pdrGpHassas(x.m, `${x.r.topic || ""} ${x.r.altKonu || ""}`)), l = temiz.slice(0, 6).reverse(), ayrilan = hepsi.length - temiz.length;
+  // Notun tamamı okunur: özet + danışmanın yazdığı tam not. Hassas denetimi de bu tam metinde yapılır.
+  const hepsi = (kayitlar || []).map(r => ({ r, m: pdrGpTamMetin(r, ogrenci) })).filter(x => x.m.length > 15).sort((a, b) => ksTarihSirala(b.r, a.r));
+  const temiz = hepsi.filter(x => !pdrGpHassas(x.m, `${x.r.topic || ""} ${x.r.altKonu || ""}`)), ayrilan = hepsi.length - temiz.length;
+  // Bütün görüşmeler, kısaltılmadan; yalnız toplam çok uzarsa en eskiler dışarıda kalır (sayısı ekranda yazar)
+  let top = 0; const l = temiz.filter((x, i) => { top += x.m.length; return i === 0 || top <= PDR_GP_AI_SINIR; }).reverse(), sigmayan = temiz.length - l.length;
   if (!l.length) throw new Error(ayrilan ? "Notların hepsi hassas bilgi içerdiği için AI'a gönderilmedi. Cihazdaki önerileri kullanın." : "Değerlendirilecek görüşme notu yok.");
   const vr = [...plan.gundem.filter(g => g.durum === "acik").map(g => g.metin), ...plan.hedefler.filter(h => h.durum === "aktif").map(h => h.metin)].filter(m => !pdrGpHassas(m, ""));
-  const icerik = "GÖRÜŞME NOTLARI (eskiden yeniye):\n\n" + l.map(x => `(${x.r.date || "tarih yok"} · ${x.r.meetingType || "Öğrenci"} görüşmesi) ${pdrGpKisa(x.m, 1200)}`).join("\n\n") + (vr.length ? "\n\nZATEN PLANDA:\n" + vr.map(m => "- " + m).join("\n") : "");
+  const icerik = "GÖRÜŞME NOTLARI (eskiden yeniye):\n\n" + l.map(x => `(${x.r.date || "tarih yok"} · ${x.r.meetingType || "Öğrenci"} görüşmesi) ${x.m}`).join("\n\n") + (vr.length ? "\n\nZATEN PLANDA:\n" + vr.map(m => "- " + m).join("\n") : "");
   let tx = "";
   if (pdrNotAiUcretsizMi("gorusmePlani")) tx = (await pdrNotAiUcretsiz("gorusmePlani", PDR_GP_AI_SISTEM, icerik)).metin || "";
   else {
@@ -26715,7 +26721,7 @@ async function pdrGorusmePlaniAi({ kayitlar, ogrenci, plan }) {
   const cumle = l.flatMap(x => pdrGpCumleler(x.m).map(c => ({ c, t: x.r.date }))); let elenen = 0;
   const gundem = (Array.isArray(j.gundem) ? j.gundem : []).slice(0, 4).map(g => { const k = cumle.find(x => g && g.kanit && pdrGpBenzer(x.c, g.kanit)); if (!g || !g.metin || !k) { elenen++; return null; } return { metin: String(g.metin).slice(0, 220), soru: String(g.soru || "").slice(0, 200), kaynak: "ai", kanit: pdrGpKisa(k.c, 160), kanitTarih: k.t }; }).filter(Boolean);
   const hedef = (Array.isArray(j.hedefler) ? j.hedefler : []).slice(0, 2).map(h => ({ metin: String((h && h.metin) || h || "").slice(0, 160), kaynak: "ai" })).filter(h => h.metin.length > 5);
-  return { gundem, hedef, ayrilan, elenen };
+  return { gundem, hedef, ayrilan, elenen, okunan: l.length, sigmayan, ilk: l[0].r.date || "", son: l[l.length - 1].r.date || "" };
 }
 function PdrGpKaynakSatiri({ x }) {
   const k = PDR_GP_KAYNAK[x.kaynak] || PDR_GP_KAYNAK.ben;
@@ -26781,10 +26787,10 @@ function PdrGorusmePlani({ ogr, ogrenci, kayitlar, profil1, kademe, mudahaleler,
       {!oner.gundem.length && !aiG.length && <div style={{ fontSize: 12, color: MUTED, marginBottom: 5 }}>{oner.n ? "Notlardan yeni öneri çıkmadı." : "Öneri için önce bir görüşme notu gerekir."}</div>}
       {oner.n > 0 && <div>
         <button data-testid="gp-ai" disabled={aiDurum === "⏳"} onClick={aiIste} style={dg("#0E7490")}>{aiDurum === "⏳" ? "⏳ AI okuyor…" : "🤖 AI ile öner"}</button>
-        <PdrNotAiSecim alan="gorusmePlani" etiket="AI modeli" /><PdrNotAiDurum alan="gorusmePlani" />
+        <PdrNotAiSecim alan="gorusmePlani" etiket="AI modeli" />
         {aiDurum && aiDurum !== "⏳" && <div data-testid="gp-ai-hata" style={{ fontSize: 11.5, color: "#C0392B" }}>{aiDurum}</div>}
-        {ai && <div data-testid="gp-ai-bilgi" style={{ fontSize: 11.5, color: "#0E7490" }}>{aiG.length + aiH.length ? "✓ AI önerileri eklendi." : "AI yeni bir öneri bulamadı."}{ai.ayrilan ? ` ${ai.ayrilan} hassas not AI'a gönderilmedi.` : ""}{ai.elenen ? ` ${ai.elenen} öneri notta karşılığı bulunamadığı için gösterilmedi.` : ""}</div>}
-        <div style={{ fontSize: 10.5, color: MUTED, lineHeight: 1.4 }}>Yukarıdaki öneriler cihazda çıkarıldı. AI düğmesine basarsan adlar gizlenerek son notlar gönderilir; hassas notlar hiç gönderilmez.</div>
+        {ai && <div data-testid="gp-ai-bilgi" style={{ fontSize: 11.5, color: "#0E7490" }}>{aiG.length + aiH.length ? "✓ AI önerileri eklendi." : "AI yeni bir öneri bulamadı."} {ai.okunan} görüşmenin tamamı okundu{ai.ilk ? ` (${ai.ilk === ai.son ? ai.son : `${ai.ilk} – ${ai.son}`})` : ""}.{ai.sigmayan ? ` En eski ${ai.sigmayan} görüşme çok uzun olduğu için dışarıda kaldı.` : ""}{ai.ayrilan ? ` ${ai.ayrilan} hassas not AI'a gönderilmedi.` : ""}{ai.elenen ? ` ${ai.elenen} öneri notta karşılığı bulunamadığı için gösterilmedi.` : ""}</div>}
+        <div style={{ fontSize: 10.5, color: MUTED, lineHeight: 1.4 }}>Yukarıdaki öneriler cihazda çıkarıldı. AI düğmesine basarsan adlar gizlenerek bütün görüşme notları tam metniyle gönderilir; hassas bulunan notlar gönderilmez.</div>
       </div>}
 
       <button data-testid="gp-rehber-ac" onClick={() => setRehber(!rAcik)} style={{ ...bas, background: "none", border: "none", padding: 0, cursor: "pointer", display: "block" }}>🧭 Görüşmede ne yapacağım? {rAcik ? "▾" : "▸"}</button>

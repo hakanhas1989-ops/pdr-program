@@ -7904,7 +7904,7 @@ const PDR_NOT_AI_MODELLER = [
   { id: "gemma", ad: "Gemma 4 (ücretsiz)", model: "@cf/google/gemma-4-26b-a4b-it" },
   { id: "gemini", ad: "Gemini Flash (ücretsiz, kotası sınırlı)", model: "gemini-3.6-flash" },
 ];
-const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", doldur: "gemma", ozet: "claude", kutuphane: "claude", icHarita: "claude", plan: "claude", deneme: "claude", tempo: "gemma" };
+const PDR_NOT_AI_VARSAYILAN = { konu: "gemma", doldur: "gemma", ozet: "claude", kutuphane: "claude", icHarita: "claude", plan: "claude", deneme: "claude", tempo: "gemma", gorusmePlani: "gemma" };
 function pdrNotAiOku() { try { return { ...PDR_NOT_AI_VARSAYILAN, ...(JSON.parse(localStorage.getItem("pdr_not_ai_model") || "{}")) }; } catch (e) { return { ...PDR_NOT_AI_VARSAYILAN }; } }
 function pdrNotAiYaz(alan, deger) { try { const v = pdrNotAiOku(); v[alan] = deger; localStorage.setItem("pdr_not_ai_model", JSON.stringify(v)); } catch (e) {} try { window.dispatchEvent(new Event("pdr-not-ai-model")); } catch (e) {} }
 function pdrNotAiUcretsizMi(alan) { return pdrNotAiOku()[alan] !== "claude"; }
@@ -18875,6 +18875,21 @@ const KS_ASISTAN_ARACLAR = {
       return `Görüşme kaydedildi (${yeni.date})${hepsi.length > 1 ? `; grup görüşmesi, ${hepsi.length} öğrenciye ayrı kayıt` : ""}.`;
     },
   },
+  gorusme_plani: { aciklama: "Öğrencinin 🎯 Görüşme Planını getirir: süreç hedefi, sonraki görüşmenin gündemi ve programın notlardan çıkardığı öneriler (dayanağıyla).", girdi: '{"ogrenci": "ad", "sinif": "isteğe bağlı"}', ogrenciIster: true,
+    calistir: (g, ctx, o) => pdrGpAsistanMetni(ctx, o) },
+  gorusme_plani_ekle: {
+    aciklama: "Öğrencinin Görüşme Planına gündem maddesi ve/veya süreç hedefi ekler (ONAY GEREKİR). Her maddede konu, öğrenciye sorulacak açık uçlu soru ve dayandığı not cümlesi olsun.", girdi: '{"ogrenci": "ad", "sinif": "isteğe bağlı", "gundem": [{"metin": "konuşulacak konu", "soru": "açık uçlu soru", "dayanak": "nottaki cümle", "tarih": "GG.AA.YYYY"}], "hedef": "isteğe bağlı süreç hedefi"}', ogrenciIster: true, yazma: true, yontem: "hepsi",
+    onayOzeti: (g, ctx, o) => `🎯 Görüşme Planı\nÖğrenci: ${ksAsistanEtiket(o)}${g.hedef ? "\nHedef: " + g.hedef : ""}${pdrGpAsistanMaddeler(g).map(x => `\n• ${x.metin}${x.soru ? "\n   💬 " + x.soru : ""}`).join("")}`,
+    calistir: async (g, ctx, o) => {
+      const ml = pdrGpAsistanMaddeler(g), hd = String(g.hedef || "").trim(); if (!ml.length && !hd) return "Eklenecek madde ya da hedef verilmedi.";
+      if (!ctx.kaydet.ogrenciler) return "Plan bu ekrandan kaydedilemiyor; öğrenci kartı → Görüşme → 🎯 Görüşme Planı'nı kullan.";
+      const kim = (ctx.ogrenciler || []).find(x => pdrAyniOgrenci(x.studentName, x.className, o.name, o.className, x.numara, o.numara)); if (!kim) return "Öğrenci kayıtlı listede bulunamadı; plan eklenmedi.";
+      const p = pdrGpAl(kim), yg = ml.filter(m => !p.gundem.some(z => z.durum === "acik" && pdrGpBenzer(z.metin, m.metin))), yh = hd && !p.hedefler.some(h => h.durum === "aktif" && pdrGpBenzer(h.metin, hd));
+      const yp = { ...p, gundem: [...p.gundem, ...yg.map(pdrGpMadde)], hedefler: yh ? [...p.hedefler, { id: uid(), metin: hd.slice(0, 300), tarih: today(), durum: "aktif", puanlar: [] }] : p.hedefler };
+      const guncel = ctx.ogrenciler.map(x => x === kim ? { ...x, gorusmePlani: yp } : x); ctx.ogrenciler = guncel; await ctx.kaydet.ogrenciler(guncel);
+      return `Plana eklendi: ${yg.length} gündem maddesi${yh ? ", 1 süreç hedefi" : ""}.${ml.length > yg.length ? ` ${ml.length - yg.length} madde zaten plandaydı.` : ""}`;
+    },
+  },
   hatirlatma_ekle: {
     aciklama: "Hatırlatma ekler (ONAY GEREKİR). Metin kısa ve nötr olmalı, hassas ayrıntı içermemeli. tarih GG.AA.YYYY.", girdi: '{"metin": "kısa metin", "tarih": "GG.AA.YYYY", "ogrenci": "isteğe bağlı", "sinif": "isteğe bağlı"}', yazma: true,
     onayOzeti: (g, ctx, o) => `${ksAsistanHassasMi(g.metin) ? "⚠ Metin hassas ifade içeriyor, onaylasan da kaydedilmeyecek.\n" : ""}🔔 Hatırlatma\nTarih: ${ksAsistanTarihNormal(g.tarih) || "(geçersiz tarih)"}${o ? "\nÖğrenci: " + ksAsistanEtiket(o) : ""}\nMetin: ${g.metin || "—"}`,
@@ -21128,6 +21143,7 @@ function pdrDeneyimOzeti() {
 // Claude'da önbellek (♻) bozulmasın diye tam liste gider.
 const KS_ARAC_GRUPLARI = {
   cekirdek: { araclar: ["ogrenci_ara", "ogrenci_ozeti", "ogrenci_dosyasi", "gorusme_notlari", "liste", "bugun_brifing", "ekranda_ac", "arac_listesi"] },
+  gorusme_plani: { re: /ne konus|ne gorus|neyi (gorus|konus)|sonraki gorusme|gelecek gorusme|ikinci gorusme|takip gorusme|gundem|hedef|plan|hazirlan|kalan|devam/, araclar: ["gorusme_plani", "gorusme_plani_ekle"] },
   gorusme: { re: /gorus|not(u|unu|lari|larini)?\b|kaydet|yaz\b|yazar|ekle|duzelt|guncelle|grup|veli|ogretmen|form|bireyi tan|bdt|carpitma|olcum|iyi olus|seans/,
     araclar: ["gorusme_kaydet", "ekranda_gorusme", "gorusme_duzelt", "gorusme_analizi", "form_sablonu", "form_analizi", "ekranda_form_doldur", "bireyi_tanima_ekle", "bdt_ekle", "asistan_notu_kaydet", "olcum_takibi"] },
   degerlendirme: { re: /degerlendir|analiz|durum|nasil|yorum|incele|profil|supervizyon|vaka|formulasyon|oneri|ne yapmali|test|tarama|olcek|bilpro|oog|otizm|duzey|kaynastir|tani|sosyometri|aile|kardes|ilerle|gelisme|gelisim|degisim|onceki test|ilk test/,
@@ -21261,6 +21277,7 @@ Sonuçlar sana <sonuc ad="..."> blokları olarak gelir. Sonra ya yeni araç ça�
 - Danışman öğrencinin yazılı sınav puanını ya da yıl sonu not ortalamasını söylerse not_kaydet kullan (birden çok dersi tek çağrıda ver). Sayıları aynen yaz; hangi yazılı olduğu belli değilse yazili alanını boş bırak, program boş olana yazar.
 - BİLGİ KAYNAĞINI AYIR: Görüşme notlarında her bilginin KİMDEN geldiğini (öğrenci, anne/baba/veli, hangi dersin öğretmeni, danışmanın kendi gözlemi) ayırt et. Türkçede öznesi düşmüş cümlenin ("…dile getirmiştir", "…belirtti") öznesi, aksi söylenmedikçe bir önceki cümlede konuşan kişidir. Değerlendirmede önemli bulguları kaynağıyla yaz ("Anneye göre öğrendiklerini çabuk unutuyor", "Matematik öğretmeni: çarpım tablosu ve dört işlemde eksik") ve kaynaklar arasındaki farkları/uyuşmazlıkları belirt (ör. veli "sözelde iyi" derken öğretmen görüşü). Kaynak gerçekten belirsizse tahmin etme, danışmana sor.
 - SORU SORARAK DERİNLEŞTİR: Görüşme notunu okuyup değerlendirdiğinde, seans hazırlığı ya da müdahale planı yaptığında araç sonucunda "KAPSAMLI DEĞERLENDİRME İÇİN EKSİK BİLGİ" bölümü varsa, önce eldeki bilgiyle değerlendirmeni yap, sonra yanıtın sonunda "Daha kapsamlı değerlendirebilmem için şunları bilmem gerekiyor:" diye en önemli 2-3 soruyu sor (her birinin yanında bir cümleyle neden önemli olduğunu söyle). "ÖNCE BU" işaretli güvenlik sorusu varsa onu ilk sırada ve açıkça sor. Bütün listeyi sıralama; bu görüşmeyle en ilgili olanları seç. Aynı sohbette zaten sorduğun ya da danışmanın cevapladığı soruyu tekrar sorma. Danışman cevap verince değerlendirmeyi bu bilgiyle güncelle ve kalıcı olması gereken bilgiyi (aile → profil2_guncelle, iyi oluş puanı → ilgili kayıt, görüşmeye ek → gorusme_duzelt) kaydetmeyi ONAYLA birlikte öner. Danışman "soru sorma" derse o sohbette sorma.
+- SONRAKİ GÖRÜŞME: "Ne konuşayım, sonraki görüşmede neyi ele alayım, hedef ne olsun, geçen görüşmeden ne kaldı" gibi sorularda önce gorusme_plani, gerekirse gorusme_notlari kullan. En fazla 4 gündem maddesi öner; her birinin dayandığı notu ve tarihini söyle, notta yazanı kendi çıkarımından ayır ("notta var" / "çıkarımım"). Hedefi öğrenciyle birlikte koymayı öner. Bir öğrenciyi değerlendirdikten sonra da sonda "Bunları görüşme planına ekleyeyim mi?" diye sor; danışman isterse gorusme_plani_ekle ile ekle.
 - Danışman bir yanıtı ya da bu sohbeti öğrencinin dosyasına kaydetmek/göndermek isterse asistan_notu_kaydet kullan (kapsam: son ya da hepsi). Kaydedilecek metni yeniden yazma; program yanıtları aynen kaydeder.
 - Danışmanın kendi Kütüphanesi (yüklediği kitap, makale, yönetmelik, genelge — tam metin): "kütüphanede/yüklediğim kaynakta … ne diyor", mevzuat, süre/madde sorusu ya da kuramsal bir soru geldiğinde önce kutuphane_ara, ayrıntı için kutuphane_oku kullan; yanıtta kaynağın adını ve bölümünü belirt, kaynakta olmayanı kaynaktaymış gibi söyleme.
 - Müdahale Programları kütüphanesindeki kitaplar (8 kitap, tam metin) senin başvuru kaynağın: bir konu/beceri için etkinlik, oturum ya da program önerirken, grup ya da bireysel çalışma planlarken veya danışman bir kitap/oturum sorduğunda önce program_ara, ayrıntı için program_oturumu kullan. Önerinde kitabın adını, oturum numarasını ve PDF sayfasını belirt; kitapta olmayan bir şeyi kitaptaymış gibi söyleme.
@@ -23371,7 +23388,7 @@ function BolumluNot({ form, setForm, records }) {
   );
 }
 
-function GorusmeRehberiKarti({ form, records, bireyiTanima, hatirlatmalar, durum, setDurum }) {
+function GorusmeRehberiKarti({ form, records, bireyiTanima, hatirlatmalar, durum, setDurum, ogrenciler }) {
   const [acik, setAcik] = useState(true);
   if (!form || !form.studentName) return null;
   const d = durum || {};
@@ -23392,6 +23409,7 @@ function GorusmeRehberiKarti({ form, records, bireyiTanima, hatirlatmalar, durum
         <span style={{ fontSize: 14 }}>{acik ? "▾" : "▸"}</span>
       </button>
       {acik && <div style={{ marginTop:7 }}>
+        {(form.meetingType || "Öğrenci") === "Öğrenci" && <PdrGpNotEkrani plan={pdrGpAl((ogrenciler || []).find(x => pdrAyniOgrenci(x.studentName, x.className, form.studentName, form.className, x.numara, form.numara)))} durum={d.planDurum} puan={d.planPuan} setDurum={(y) => setDurum({ ...d, ...y })} />}
         {(aciklar.length > 0 || hat.length > 0) && <div style={{ marginBottom:8 }}>
           <div style={{ fontSize: 11, fontWeight:800, color:"#166534", marginBottom:4 }}>GEÇEN GÖRÜŞMELERDEN KALANLAR</div>
           {aciklar.map(a => (
@@ -26567,6 +26585,248 @@ function PdrLiseTurSec({ tur, onSec, onDegil }) {
     <div style={{ fontSize: 10.5, color: MUTED, marginTop: 3 }}>Liste İstanbul'un tamamını kapsamaz; aradığınız okul yoksa e-Okul tercih kılavuzuna bakın.</div>
   </div>;
 }
+// ===== GÖRÜŞME PLANI BAŞLANGIÇ =====
+// Süreç hedefi + bir sonraki görüşmenin gündemi. Öğrenci kaydındaki "gorusmePlani" alanında (şifreli depo) durur:
+// { hedefler:[{id,metin,tarih,durum:"aktif|ulasildi|birakildi",puanlar:[{tarih,puan}]}], gundem:[{id,metin,soru,kaynak,kanit,kanitTarih,tarih,durum:"acik|konusuldu|vazgecildi",tekrar}], gizlenen:[metin] }
+// Öneriler cihazda, notlardan çıkarılır; danışman eklemeden plana girmez.
+const PDR_GP_KAYNAK = { yazdi: ["📝", "Sen yazmışsın", "#1D4ED8"], yarim: ["📌", "Yarım kalan", "#B45309"], cikarim: ["💡", "Nottan çıkarım", "#7C3AED"], ai: ["🤖", "AI önerisi", "#0E7490"], asistan: ["🤖", "Asistan önerisi", "#0E7490"], ben: ["✍️", "Senin eklediğin", "#166534"] };
+const PDR_GP_NIYET = /(bir sonraki (gorusme|seans|hafta)|sonraki (gorusme|seans)|gelecek (hafta|gorusme|seans)|haftaya|onumuzdeki hafta|\bodev|soz ver|kararlastir|takip (edil|edec|et)|gorusulecek|konusulacak|konusacag|bakilacak|bakacag|izlenecek|sorulacak|soracag|ele alinacak|calisilacak|calisacag|degerlendirilecek|deneyecek|uygulayacak|getirecek|planlan(di|acak|mist)|tekrar (gorus|konus)|yeniden (gorus|konus))/;
+const PDR_GP_KONU_AD = (t) => String(t || "").replace(/-/g, " / ");
+const PDR_GP_HEDEF = {
+  sinavKaygisi: ["Sınavda takıldığı soruyu geçip devam edebilmek", "Sınav öncesi kaygısını kendi başına yatıştırabilmek"],
+  kaygi: ["Kaygılandığı bir durumdan kaçmadan küçük bir adım atabilmek", "Kaygısı yükseldiğinde işe yarayan bir yol kullanabilmek"],
+  depresif: ["Hafta içinde keyif aldığı en az bir etkinliği yapabilmek", "Zorlandığında güvendiği birine söyleyebilmek"],
+  ofke: ["Öfkesi yükselirken fark edip mola alabilmek", "Anlaşmazlığı sözle çözebilmek"],
+  "Duygusal": ["Duygusunu adlandırıp güvendiği birine anlatabilmek", "Kendini kötü hissettiğinde iyi gelen bir yol kullanabilmek"],
+  "Akademik": ["Haftalık çalışma planının en az yarısını uygulayabilmek", "Zorlandığı bir derste düzenli küçük çalışma yapabilmek"],
+  "Akran-Zorbalık": ["Rahatsız edildiğinde kime, nasıl söyleyeceğini bilmek ve söyleyebilmek", "Okulda kendini daha güvende hissetmek"],
+  "Davranış": ["Öfkelendiğinde durup farklı bir yol seçebilmek", "Sınıf kurallarından seçtiği birine düzenli uyabilmek"],
+  "Aile": ["Evde zorlandığı bir konuyu uygun biçimde dile getirebilmek", "Evdeki durumla baş ederken destek alacağı kişileri belirlemek"],
+  "Yas-Kayıp": ["Kaybıyla ilgili duygularını paylaşabileceği bir yol bulmak"],
+  "Travma": ["Kendini güvende hissettiren yolları tanıyıp kullanabilmek"],
+  "Teknoloji-Ekran Bağımlılığı": ["Ekran süresini kendi belirlediği sınırda tutabilmek", "Uyumadan önce telefonu bırakabilmek"],
+  "Devamsızlık": ["Okula gelmeyi zorlaştıran nedeni birlikte bulup düzenli gelebilmek"],
+  "Özel Öğrenme Güçlüğü": ["Kendisine uygun öğrenme yolunu bulup derslerde kullanabilmek"],
+  "Göç-Uyum Süreci": ["Okulda birlikte vakit geçirdiği en az bir arkadaş edinebilmek"],
+  "Diğer": ["Bu görüşmelerden ne beklediğini kendi sözleriyle söyleyebilmek"],
+};
+const PDR_GP_ADIMLAR = [
+  ["Kaldığınız yeri sor", "Geçen sefer konuştuklarımızdan aklında ne kaldı? Denediğin bir şey oldu mu?"],
+  ["Değişeni sor", "0'dan 10'a, son görüşmemizden beri nasıl geçti? Seni bir puan yukarı çıkaran ne oldu?"],
+  ["Hedefi birlikte belirle", "Bu görüşmeler işe yarasa hayatında ne farklı olurdu? İlk kim fark ederdi?"],
+  ["Küçük bir adım seç", "Bir sonraki görüşmeye kadar deneyebileceğin, küçük ve yapabileceğin bir şey ne olabilir?"],
+];
+function pdrGpAl(ogr) { const p = (ogr && ogr.gorusmePlani) || {}; return { hedefler: Array.isArray(p.hedefler) ? p.hedefler : [], gundem: Array.isArray(p.gundem) ? p.gundem : [], gizlenen: Array.isArray(p.gizlenen) ? p.gizlenen : [] }; }
+function pdrGpKok(s) { return [...new Set(ksSade(String(s || "")).split(/[^a-z0-9]+/).filter(w => w.length >= 4).map(w => w.slice(0, 5)))]; }
+function pdrGpBenzer(a, b) {
+  const x = pdrGpKok(a), y = new Set(pdrGpKok(b)); if (!x.length || !y.size) return ksSade(String(a)).trim() === ksSade(String(b)).trim();
+  const o = x.filter(w => y.has(w)).length, k = Math.min(x.length, y.size); return k < 2 ? o === k && x.length === y.size : o / k >= 0.7;
+}
+function pdrGpCumleler(t) { return pdrVurguTemizle(t).replace(/([^\d\s][.!?])\s+/g, "$1\u0001").split(/[\u0001\n]+/).map(x => x.replace(/^[\s\-•*]+/, "").trim()).filter(x => x.length >= 12); }
+const pdrGpKisa = (s, n) => { const t = String(s || "").trim(); return t.length > n ? t.slice(0, n - 1).trim() + "…" : t; };
+// Notlardan gündem ve hedef önerisi (yapay zekâsız, cihazda)
+function pdrGorusmePlaniOner({ kayitlar, ogrenci, plan, profil1, kademe, mudahaleler }) {
+  const P = plan || pdrGpAl(null), o = ogrenci || {};
+  const notlar = (kayitlar || []).filter(Boolean).map(r => ({ r, date: r.date, summary: pdrVurguTemizle(pdrOgrNotMetni(r, o, true) || "") })).filter(x => x.summary.trim()).sort(ksTarihSirala);
+  const gundem = [], hedef = [], N = notlar.length;
+  if (!N) return { gundem, hedef, n: 0 };
+  const acikSoru = []; (kayitlar || []).forEach(r => (Array.isArray(r.acikSorular) ? r.acikSorular : []).forEach(a => { if (a && a.metin) acikSoru.push(a.metin); }));
+  const varMi = (m) => [...P.gundem.map(x => x.metin), ...P.gizlenen, ...acikSoru, ...gundem.map(x => x.metin)].some(x => pdrGpBenzer(x, m));
+  const ekle = (x) => { if (!varMi(x.metin)) gundem.push({ ...x, metin: pdrGpKisa(x.metin, 220) }); };
+  const C = ksCekirdek(notlar, "", profil1 || null, kademe || ksKademeTahmin(o.className), null).cekirdek;
+  const ifade = (t) => { const l = (C.turIfade[t] || []).slice().sort((a, b) => b.gorusme - a.gorusme), b = l[0]; return b ? { kanit: pdrGpKisa(b.ifade, 160), kanitTarih: (notlar[b.gorusme] || {}).date || "" } : {}; };
+  // 0) Güvenlik her zaman önce; her yeni notta yeniden önerilir
+  C.kritikTurler.forEach(t => { const metin = `Güvenlik (${PDR_GP_KONU_AD(t)}): son durumu doğrudan sor`, gizliAd = `${metin}#${N}`; if (!P.gizlenen.includes(gizliAd) && !P.gundem.some(g => g.durum === "acik" && g.metin === metin)) gundem.push({ metin, gizliAd, soru: (KS_SORULAR[t] || [])[0] || "", kaynak: "cikarim", kritik: true, ...ifade(t) }); });
+  // Geçmişte kalmış ya da zayıf ipucu olan güvenlik konuları da unutulmasın: güncel durum sorulur
+  KS_KRITIK.filter(t => !C.kritikTurler.includes(t) && (C.turIfade[t] || []).length).forEach(t => { const metin = `Güvenlik (${PDR_GP_KONU_AD(t)}): notlarda geçiyor, şu anki durumu sor`, gizliAd = `${metin}#${N}`; if (!P.gizlenen.includes(gizliAd) && !P.gundem.some(g => g.durum === "acik" && g.metin === metin)) gundem.push({ metin, gizliAd, soru: t === "İhmal-İstismar" ? KS_SORULAR[t][1] : t === "Öz Zarar" ? KS_SORULAR[t][0] : (KS_SORULAR[t] || [])[1] || "", kaynak: "cikarim", kritik: true, ...ifade(t) }); });
+  // Konu çözümlemesinin yakalayamadığı şiddet / zarar ifadesi (ör. "geçen yıl dövmüş") ayrıca taranır
+  if (!gundem.length) { const G = /(\bdov(du|mus|uyor|ul|er)|\bdayak|\btokat|kendine zarar|kendini kes|intihar|olmek ist|yasamak istemi|\btaciz|istismar|tehdit)/, YOK = /(yok\b|degil|istemedigini reddet|bulunmuyor|rastlanmadi|saptanmadi)/;
+    const b = notlar.slice().reverse().map(x => ({ x, c: pdrGpCumleler(x.summary).find(c => G.test(ksSade(c)) && !YOK.test(ksSade(c))) })).find(z => z.c), metin = "Güvenlik: notta şiddet ya da zarar ifadesi geçiyor, şu anki durumu sor", gizliAd = `${metin}#${N}`;
+    if (b && !P.gizlenen.includes(gizliAd) && !P.gundem.some(g => g.durum === "acik" && g.metin === metin)) gundem.push({ metin, gizliAd, soru: KS_SORULAR["İhmal-İstismar"][1], kaynak: "cikarim", kritik: true, kanit: pdrGpKisa(b.c, 160), kanitTarih: b.x.date }); }
+  // 1) Danışmanın son iki notta yazdığı niyetler, ödev ve "Takip notu" bölümü
+  let ys = 0; const son2 = notlar.slice(-2).reverse();
+  son2.forEach((x, i) => {
+    const pl = x.r.bolum && x.r.bolum.plan; if (i === 0 && pl && String(pl.odev || "").trim()) ekle({ metin: `Verilen ödevi sor: ${pl.odev.trim()}`, soru: "Denedin mi? Ne kolay geldi, ne zorladı?", kaynak: "yarim", kanitTarih: x.date });
+    const tk = i === 0 ? /takip notu\s*[:\n]\s*([\s\S]*?)(?=\n\s*(?:öğrenci durumu|görüşmede öne|yapılan|🎯|\[)|$)/i.exec(x.summary) : null, tkm = tk ? pdrGpCumleler(tk[1]) : [];
+    pdrGpCumleler(x.summary).forEach(c => { const m = c.replace(/^takip notu\s*:?\s*/i, ""); if (ys >= 4 || m.length < 12 || !(PDR_GP_NIYET.test(ksSade(c)) || tkm.includes(c) || tkm.includes(m))) return; const once = gundem.length; ekle({ metin: m, soru: /(\bodev|soz ver|deneyecek|uygulayacak)/.test(ksSade(c)) ? "Denedin mi? Ne kolay geldi, ne zorladı?" : "", kaynak: "yazdi", kanitTarih: x.date }); if (gundem.length > once) ys++; });
+  });
+  // 2) Görüşme rehberinde "? takip gerekli" bırakılan başlıklar
+  son2.forEach(x => Object.entries(x.r.rehberBasliklar || {}).filter(([, v]) => v === "?").slice(0, 3).forEach(([k]) => ekle({ metin: `Yarım kalan konu: ${k}`, kaynak: "yarim", kanitTarih: x.date })));
+  // 3) Nottan çıkarımlar
+  const altAd = (t) => { const a = ksAltTema(C, t); return a && KS_ALT_AD[a] && KS_SORULAR_ALT[a] ? a : ""; }, konuAd = (t) => altAd(t) ? KS_ALT_AD[altAd(t)] : PDR_GP_KONU_AD(t);
+  const kul = (t) => { const s = (altAd(t) && KS_SORULAR_ALT[altAd(t)]) || KS_SORULAR[t] || KS_SORULAR["Diğer"], eski = P.gundem.map(g => g.soru); return s.find(q => !eski.includes(q)) || s[0]; };
+  const gor = (t) => C.turGorusme[t] ? [...C.turGorusme[t]].filter(x => x >= 0) : [];
+  const tema = C.sirali.filter(([t, p]) => p >= 1.5 && t !== "Diğer" && !C.kritikTurler.includes(t)).map(([t]) => t);
+  tema.filter(t => gor(t).length >= 2 && gor(t).some(i => i >= N - 2)).slice(0, 2).forEach(t => ekle({ metin: `${konuAd(t)} konusu ${gor(t).length} görüşmede geçiyor; derinleştir`, soru: kul(t), kaynak: "cikarim", ...ifade(t) }));
+  if (N >= 3) tema.filter(t => gor(t).length && gor(t).every(i => i < N - 2)).slice(0, 2).forEach(t => ekle({ metin: `${konuAd(t)} konusu son iki görüşmede hiç açılmamış`, soru: kul(t), kaynak: "cikarim", ...ifade(t) }));
+  if (!tema.slice(0, 2).includes("Aile") && !tema.includes("Yas-Kayıp")) [["baba", /\bbaba(si|sinin|siyla|sindan|sina|sini|m|yla)?\b/, "Babanla aranız nasıl? En iyi anlaştığınız an ne zaman?"], ["anne", /\banne(si|sinin|siyle|sinden|sine|sini|m|yle)?\b/, "Annenle aranız nasıl? Evde seni en çok kim anlıyor?"], ["öğretmen", /\bogretmen\w*/, "Okulda kendini rahat hissettiğin öğretmen kim? Zorlandığın var mı?"]].forEach(([ad, re, soru]) => {
+    const l = notlar.map((x, i) => [x, i]).filter(([x]) => (x.r.meetingType || "Öğrenci") === "Öğrenci" && re.test(ksSade(x.summary))); if (l.length < 3) return;
+    const sn = l[l.length - 1][0]; ekle({ metin: `${ad[0].toLocaleUpperCase("tr") + ad.slice(1)} ${l.length} görüşmede geçiyor; ilişkiyi sor`, soru, kaynak: "cikarim", kanit: pdrGpKisa(pdrGpCumleler(sn.summary).find(c => re.test(ksSade(c))) || "", 160), kanitTarih: sn.date }); });
+  const iyi = notlar.filter(x => x.r.olcum && typeof x.r.olcum.iyi === "number"), i1 = iyi[iyi.length - 2], i2 = iyi[iyi.length - 1];
+  if (i1 && i2 && i1.r.olcum.iyi - i2.r.olcum.iyi >= 2) ekle({ metin: `İyi oluş puanı ${i1.r.olcum.iyi} → ${i2.r.olcum.iyi} düşmüş; nedenini sor`, soru: "Bu aralar seni en çok ne yordu?", kaynak: "cikarim", kanitTarih: i2.date });
+  else if (C.tonKotu) ekle({ metin: "Son görüşmelerde notların tonu olumsuza dönmüş; genel durumu sor", soru: "Son zamanlarda seni en çok ne zorluyor?", kaynak: "cikarim" });
+  (mudahaleler || []).filter(m => m && m.hedef).slice(0, 1).forEach(m => ekle({ metin: `Müdahale planı hedefini gözden geçir: ${m.hedef}`, soru: "Bu hedefe 0'dan 10'a ne kadar yaklaştın?", kaynak: "yarim" }));
+  // Hedef önerileri: önce öğrencinin notta geçen isteği, sonra konuya göre örnekler
+  const hVar = (m) => [...P.hedefler.map(x => x.metin), ...hedef.map(x => x.metin)].some(x => pdrGpBenzer(x, m));
+  const OLUMSUZ = /(istemi|istemed|hedefi yok|istegi yok)/;
+  notlar.slice(-5).reverse().filter(x => (x.r.meetingType || "Öğrenci") === "Öğrenci").forEach(x => pdrGpCumleler(x.summary).forEach(c => { const s = ksSade(c); if (hedef.length < 2 && /(istiyor|istedigini|hedefliyor|hedefi |amaci )/.test(s) && !OLUMSUZ.test(s) && !hVar(c)) hedef.push({ metin: pdrGpKisa(c, 160), kaynak: "not", kanitTarih: x.date }); }));
+  const alt = tema[0] ? ksAltTema(C, tema[0]) : "";
+  [...(PDR_GP_HEDEF[alt] || []), ...tema.slice(0, 2).flatMap(t => PDR_GP_HEDEF[t] || []), ...(tema.length ? [] : PDR_GP_HEDEF["Diğer"])].forEach(m => { if (hedef.length < 5 && !hVar(m)) hedef.push({ metin: m, kaynak: "ornek" }); });
+  gundem.sort((a, b) => (b.kritik ? 1 : 0) - (a.kritik ? 1 : 0));
+  return { gundem: gundem.slice(0, 8), hedef, n: N };
+}
+// Görüşme kaydedilirken işaretlenen durumları plana işler
+function pdrGpUygula(plan, durum, puan, tarih) {
+  const d = durum || {}, p = puan || {};
+  return { ...plan,
+    gundem: plan.gundem.map(g => !d[g.id] ? g : d[g.id] === "devam" ? { ...g, tekrar: (g.tekrar || 0) + 1, sonDevam: tarih } : { ...g, durum: d[g.id], kapanis: tarih }),
+    hedefler: plan.hedefler.map(h => typeof p[h.id] !== "number" ? h : { ...h, puanlar: [...(h.puanlar || []).filter(x => x.tarih !== tarih), { tarih, puan: p[h.id] }].slice(-20) }) };
+}
+function pdrGpMadde(x) { return { id: uid(), metin: String(x.metin || "").trim().slice(0, 300), soru: x.soru || "", kaynak: x.kaynak || "ben", ...(x.kanit ? { kanit: x.kanit } : {}), ...(x.kanitTarih ? { kanitTarih: x.kanitTarih } : {}), ...(x.kritik ? { kritik: true } : {}), tarih: today(), durum: "acik", tekrar: 0 }; }
+// Hassas not (öz zarar, istismar, şiddet…) yapay zekâya hiç gönderilmez
+function pdrGpHassas(metin, konu) {
+  if (ksAsistanHassasMi(metin) || /(\bdov(du|mus|uyor|ul|er|me)|\btokat|\bvur(du|uyor|mus)|\bolmek|\bolum|yasamak istemi|\bzorla |tehdit|kaciril|saldir)/.test(ksSade(metin)) || /Öz Zarar|İhmal|İstismar|Travma|Madde|Şiddet|Adli/i.test(konu || "")) return true;
+  try { const c = ksCekirdek([{ summary: metin, date: today() }], "", null, "", null).cekirdek; return c.kritikTurler.length > 0 || c.istismarIpucu || KS_KRITIK.some(t => (c.turIfade[t] || []).length > 0); } catch (e) { return true; }
+}
+const PDR_GP_AI_SISTEM = `Ortaokul psikolojik danışmanına bir sonraki öğrenci görüşmesini planlamada yardım ediyorsun. Sana görüşme notları verilir; adlar gizlenmiştir.
+Kurallar:
+- Yalnız notlarda YAZANA dayan. Notta olmayan olay, kişi ya da duygu uydurma. Tanı koyma.
+- gundem: en fazla 4 madde. Her madde bir sonraki görüşmede konuşulacak tek ve somut bir konu olsun. "kanit" alanına dayandığın cümleyi nottan AYNEN kopyala. "soru" alanına öğrenciye sorulacak açık uçlu, sıcak, yargısız tek bir soru yaz.
+- hedefler: en fazla 2 süreç hedefi. Öğrencinin yapabileceği, gözlenebilir, küçük ve olumlu cümlelerle yaz.
+- "ZATEN PLANDA" olanları tekrar yazma. Türkçe, kısa ve sade yaz.
+YALNIZ şu JSON'u döndür: {"gundem":[{"metin":"","soru":"","kanit":""}],"hedefler":[{"metin":""}]}`;
+async function pdrGorusmePlaniAi({ kayitlar, ogrenci, plan }) {
+  const hepsi = (kayitlar || []).map(r => ({ r, m: pdrVurguTemizle(pdrOgrNotMetni(r, ogrenci || {}, true) || "").trim() })).filter(x => x.m.length > 15).sort((a, b) => ksTarihSirala(b.r, a.r));
+  const temiz = hepsi.filter(x => !pdrGpHassas(x.m, `${x.r.topic || ""} ${x.r.altKonu || ""}`)), l = temiz.slice(0, 6).reverse(), ayrilan = hepsi.length - temiz.length;
+  if (!l.length) throw new Error(ayrilan ? "Notların hepsi hassas bilgi içerdiği için AI'a gönderilmedi. Cihazdaki önerileri kullanın." : "Değerlendirilecek görüşme notu yok.");
+  const vr = [...plan.gundem.filter(g => g.durum === "acik").map(g => g.metin), ...plan.hedefler.filter(h => h.durum === "aktif").map(h => h.metin)].filter(m => !pdrGpHassas(m, ""));
+  const icerik = "GÖRÜŞME NOTLARI (eskiden yeniye):\n\n" + l.map(x => `(${x.r.date || "tarih yok"} · ${x.r.meetingType || "Öğrenci"} görüşmesi) ${pdrGpKisa(x.m, 1200)}`).join("\n\n") + (vr.length ? "\n\nZATEN PLANDA:\n" + vr.map(m => "- " + m).join("\n") : "");
+  let tx = "";
+  if (pdrNotAiUcretsizMi("gorusmePlani")) tx = (await pdrNotAiUcretsiz("gorusmePlani", PDR_GP_AI_SISTEM, icerik)).metin || "";
+  else {
+    const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 1200, system: PDR_GP_AI_SISTEM, messages: [{ role: "user", content: icerik }] }) });
+    let data = {}; try { data = await res.json(); } catch (e) {}
+    if (!res.ok || data.error) throw new Error(typeof data.error === "string" ? data.error : (data.error && data.error.message) || ("HTTP " + res.status));
+    tx = (data.content && data.content[0] && data.content[0].text) || "";
+  }
+  const m = tx.match(/\{[\s\S]*\}/); let j = null; try { j = m && JSON.parse(m[0]); } catch (e) {}
+  if (!j) throw new Error("Yapay zekânın yanıtı okunamadı. Tekrar deneyin.");
+  // Kanıtı notta bulunmayan madde gösterilmez (uydurma olabilir)
+  const cumle = l.flatMap(x => pdrGpCumleler(x.m).map(c => ({ c, t: x.r.date }))); let elenen = 0;
+  const gundem = (Array.isArray(j.gundem) ? j.gundem : []).slice(0, 4).map(g => { const k = cumle.find(x => g && g.kanit && pdrGpBenzer(x.c, g.kanit)); if (!g || !g.metin || !k) { elenen++; return null; } return { metin: String(g.metin).slice(0, 220), soru: String(g.soru || "").slice(0, 200), kaynak: "ai", kanit: pdrGpKisa(k.c, 160), kanitTarih: k.t }; }).filter(Boolean);
+  const hedef = (Array.isArray(j.hedefler) ? j.hedefler : []).slice(0, 2).map(h => ({ metin: String((h && h.metin) || h || "").slice(0, 160), kaynak: "ai" })).filter(h => h.metin.length > 5);
+  return { gundem, hedef, ayrilan, elenen };
+}
+function PdrGpKaynakSatiri({ x }) {
+  const k = PDR_GP_KAYNAK[x.kaynak] || PDR_GP_KAYNAK.ben;
+  return <div style={{ fontSize: 11, color: MUTED, lineHeight: 1.4, marginTop: 2 }}><b style={{ color: k[2] }}>{k[0]} {k[1]}</b>{x.kanitTarih ? ` · ${x.kanitTarih}` : ""}{x.kanit ? <> · “{x.kanit}”</> : null}</div>;
+}
+function PdrGorusmePlani({ ogr, ogrenci, kayitlar, profil1, kademe, mudahaleler, onKaydet, onSoruIsaret, basAcik }) {
+  const [acik, setAcik] = useState(!!basAcik), [yeniG, setYeniG] = useState(""), [yeniH, setYeniH] = useState(""), [gecmis, setGecmis] = useState(false), [rehber, setRehber] = useState(null);
+  const [ai, setAi] = useState(null), [aiDurum, setAiDurum] = useState(""), [mesaj, setMesaj] = useState("");
+  const plan = useMemo(() => pdrGpAl(ogr), [ogr]);
+  const oner = useMemo(() => acik ? pdrGorusmePlaniOner({ kayitlar, ogrenci, plan, profil1, kademe, mudahaleler }) : null, [acik, kayitlar, ogrenci, plan, profil1, kademe, mudahaleler]);
+  const sorular = []; (kayitlar || []).forEach(r => (Array.isArray(r.acikSorular) ? r.acikSorular : []).forEach(a => { if (a && a.metin && !a.tamam) sorular.push({ ...a, kanitTarih: r.date || "" }); }));
+  const acikG = plan.gundem.filter(g => g.durum === "acik"), aktifH = plan.hedefler.filter(h => h.durum === "aktif"), bitenG = plan.gundem.filter(g => g.durum !== "acik"), bitenH = plan.hedefler.filter(h => h.durum !== "aktif"), toplam = acikG.length + sorular.length;
+  const kaydet = async (p) => { setMesaj(""); try { await onKaydet(p); } catch (e) { setMesaj("⚠️ Kaydedilemedi: " + ((e && e.message) || e)); } };
+  const ekle = (x) => kaydet({ ...plan, gundem: [...plan.gundem, pdrGpMadde(x)] });
+  const hedefEkle = (m) => { const t = String(m || "").trim(); if (t) return kaydet({ ...plan, hedefler: [...plan.hedefler, { id: uid(), metin: t.slice(0, 300), tarih: today(), durum: "aktif", puanlar: [] }] }); };
+  const gizle = (m) => kaydet({ ...plan, gizlenen: [...plan.gizlenen, m].slice(-40) });
+  const isle = (id, d) => kaydet(pdrGpUygula(plan, { [id]: d }, null, today()));
+  const hDurum = (id, durum) => kaydet({ ...plan, hedefler: plan.hedefler.map(h => h.id === id ? { ...h, durum, kapanis: durum === "aktif" ? "" : today() } : h) });
+  const aiIste = async () => { setAiDurum("⏳"); setAi(null); try { const r = await pdrGorusmePlaniAi({ kayitlar, ogrenci, plan }); setAi(r); setAiDurum(""); } catch (e) { setAiDurum("⚠️ " + ((e && e.message) || e)); } };
+  const varMi = (l, m) => l.some(x => pdrGpBenzer(x.metin, m));
+  const aiG = ai ? ai.gundem.filter(x => !varMi(plan.gundem, x.metin) && !plan.gizlenen.some(z => pdrGpBenzer(z, x.metin))) : [], aiH = ai ? ai.hedef.filter(x => !varMi(plan.hedefler, x.metin)) : [];
+  const rAcik = rehber == null ? !aktifH.length : rehber;
+  const bas = { fontSize: 12.5, fontWeight: 800, color: "#312E81", margin: "12px 0 5px" }, kutu = { background: "#fff", border: "1px solid #E0E7FF", borderRadius: 10, padding: "8px 10px", marginBottom: 6, fontSize: 12.5, lineHeight: 1.45, color: TEXT };
+  const dg = (c, dolu) => ({ padding: "6px 10px", borderRadius: 14, border: `1px solid ${c}`, background: dolu ? c : "#fff", color: dolu ? "#fff" : c, fontSize: 11.5, fontWeight: 700, cursor: "pointer" });
+  const giris = { flex: 1, minWidth: 0, padding: "8px 10px", border: "1px solid #C7D2FE", borderRadius: 8, fontSize: 12.5, color: TEXT, background: "#fff" };
+  return (<div data-testid="gorusme-plani" style={{ background: "#EEF2FF", border: "1.5px solid #A5B4FC", borderRadius: 12, padding: "10px 12px", marginBottom: 12, textAlign: "left" }}>
+    <button data-testid="gorusme-plani-ac" onClick={() => setAcik(a => !a)} style={{ display: "flex", width: "100%", justifyContent: "space-between", alignItems: "center", background: "none", border: "none", padding: 0, cursor: "pointer", textAlign: "left" }}>
+      <span><span style={{ fontSize: 14, fontWeight: 800, color: "#312E81" }}>🎯 Görüşme Planı</span><span style={{ display: "block", fontSize: 11.5, color: MUTED, marginTop: 2 }}>{aktifH.length ? pdrGpKisa(aktifH[0].metin, 60) : "Hedef henüz yok"} · {toplam ? `gündemde ${toplam} madde` : "gündem boş"}</span></span>
+      <span style={{ fontSize: 15, color: "#4F46E5" }}>{acik ? "▾" : "▸"}</span>
+    </button>
+    {acik && !ogr && <div style={{ ...kutu, marginTop: 8, color: "#92400E" }}>Bu öğrenci kayıtlı öğrenci listesinde bulunamadı. Plan yapabilmek için önce öğrenciyi listeye ekleyin.</div>}
+    {acik && ogr && <div>
+      {mesaj && <div style={{ ...kutu, marginTop: 8, color: "#C0392B" }}>{mesaj}</div>}
+      <div style={bas}>1. Süreç hedefi <span style={{ fontWeight: 400, color: MUTED }}>(nereye varmak istiyoruz?)</span></div>
+      {aktifH.map(h => { const p = h.puanlar || [], s = p[p.length - 1], bg = p.find(x => x.tarih === today()); return (<div key={h.id} data-gp-hedef={h.id} style={kutu}>
+        <b>{h.metin}</b>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", marginTop: 6 }}>
+          <label style={{ fontSize: 11.5, color: MUTED }}>Bugünkü puan <select data-gp-puan={h.id} value={bg ? bg.puan : ""} onChange={e => e.target.value !== "" && kaydet(pdrGpUygula(plan, {}, { [h.id]: +e.target.value }, today()))} style={{ padding: "4px 6px", borderRadius: 8, border: "1px solid #C7D2FE", fontSize: 12.5 }}><option value="">–</option>{[...Array(11).keys()].map(n => <option key={n} value={n}>{n}</option>)}</select></label>
+          <button data-gp-hedef-bitti={h.id} onClick={() => hDurum(h.id, "ulasildi")} style={dg("#1A8C5B")}>🏁 Ulaşıldı</button><button onClick={() => hDurum(h.id, "birakildi")} style={dg("#64748B")}>Bırak</button>
+        </div>
+        {p.length > 0 && <div style={{ fontSize: 11.5, color: "#4F46E5", marginTop: 4 }}>İlerleme: {p.slice(-6).map(x => x.puan).join(" → ")} / 10 <span style={{ color: MUTED }}>(son: {s.tarih})</span></div>}
+      </div>); })}
+      {!aktifH.length && <div style={{ fontSize: 12, color: MUTED, marginBottom: 5 }}>Hedefi öğrenciyle birlikte koymak en iyisi. Bir öneriye dokun ya da kendi cümlenle yaz.</div>}
+      {aktifH.length < 2 && <div style={{ display: "flex", flexDirection: "column", gap: 5, marginBottom: 6 }}>{[...aiH, ...(aktifH.length ? [] : oner.hedef)].map((h, i) => <button key={i} data-gp-hedef-oneri onClick={() => hedefEkle(h.metin)} style={{ textAlign: "left", padding: "7px 10px", borderRadius: 10, border: "1px dashed #A5B4FC", background: "#fff", fontSize: 12.5, color: TEXT, cursor: "pointer", lineHeight: 1.4 }}>＋ {h.metin}<span style={{ fontSize: 11, color: MUTED }}>{h.kaynak === "not" ? ` · 📝 notta geçiyor (${h.kanitTarih})` : h.kaynak === "ai" ? " · 🤖 AI önerisi" : ""}</span></button>)}</div>}
+      <div style={{ display: "flex", gap: 6 }}><input data-testid="gp-yeni-hedef" value={yeniH} onChange={e => setYeniH(e.target.value)} placeholder="Kendi hedefini yaz" style={giris} /><button data-testid="gp-hedef-ekle" disabled={!yeniH.trim()} onClick={() => { hedefEkle(yeniH); setYeniH(""); }} style={dg("#4F46E5", true)}>Ekle</button></div>
+
+      <div style={bas}>2. Sonraki görüşmenin gündemi{toplam ? ` (${toplam})` : ""}</div>
+      {toplam > 4 && <div style={{ fontSize: 11.5, color: "#B45309", marginBottom: 5 }}>Bir görüşmeye 3-4 madde yeter. Önceliği az olanlara "Vazgeç" diyebilirsin.</div>}
+      {acikG.map(g => <div key={g.id} data-gp-madde={g.id} style={{ ...kutu, borderLeft: `4px solid ${g.kritik ? "#C0392B" : "#4F46E5"}` }}>
+        <b>{g.metin}</b>{g.soru && <div style={{ color: "#4338CA" }}>💬 {g.soru}</div>}<PdrGpKaynakSatiri x={g} />
+        {g.tekrar >= 1 && <div style={{ fontSize: 11, color: "#B45309" }}>🔁 {g.tekrar + 1}. görüşmeye taşındı{g.tekrar >= 2 ? "; adımı küçültmeyi düşün" : ""}</div>}
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}><button data-gp-konusuldu onClick={() => isle(g.id, "konusuldu")} style={dg("#1A8C5B")}>✓ Konuşuldu</button><button data-gp-devam onClick={() => isle(g.id, "devam")} style={dg("#B45309")}>🔁 Devam</button><button data-gp-vazgec onClick={() => isle(g.id, "vazgecildi")} style={dg("#64748B")}>Vazgeç</button></div>
+      </div>)}
+      {sorular.map(a => <div key={a.id} data-gp-soru={a.id} style={{ ...kutu, borderLeft: "4px solid #B45309" }}><b>{a.metin}</b><PdrGpKaynakSatiri x={{ kaynak: "yarim", kanitTarih: a.kanitTarih }} />
+        <div style={{ display: "flex", gap: 6, marginTop: 6 }}><button onClick={() => onSoruIsaret(a.id, true)} style={dg("#1A8C5B")}>✓ Konuşuldu</button><button onClick={() => onSoruIsaret(a.id, true)} style={dg("#64748B")}>Vazgeç</button></div></div>)}
+      <div style={{ display: "flex", gap: 6 }}><input data-testid="gp-yeni-madde" value={yeniG} onChange={e => setYeniG(e.target.value)} placeholder="Konuşulacak bir şey ekle" style={giris} /><button data-testid="gp-madde-ekle" disabled={!yeniG.trim()} onClick={() => { ekle({ metin: yeniG, kaynak: "ben" }); setYeniG(""); }} style={dg("#4F46E5", true)}>Ekle</button></div>
+
+      <div style={bas}>💡 Öneriler <span style={{ fontWeight: 400, color: MUTED }}>(sen eklemeden plana girmez)</span></div>
+      {[...oner.gundem.filter(x => x.kritik), ...aiG, ...oner.gundem.filter(x => !x.kritik)].map((x, i) => <div key={x.metin + i} data-gp-oneri={x.kaynak} style={{ ...kutu, borderStyle: "dashed", ...(x.kritik ? { borderColor: "#C0392B", background: "#FFF5F5" } : {}) }}>
+        <b>{x.metin}</b>{x.soru && <div style={{ color: "#4338CA" }}>💬 {x.soru}</div>}<PdrGpKaynakSatiri x={x} />
+        <div style={{ display: "flex", gap: 6, marginTop: 6 }}><button data-gp-oneri-ekle onClick={() => ekle(x)} style={dg("#4F46E5", true)}>＋ Plana ekle</button><button data-gp-oneri-gizle onClick={() => gizle(x.gizliAd || x.metin)} style={dg("#64748B")}>Gizle</button></div>
+      </div>)}
+      {!oner.gundem.length && !aiG.length && <div style={{ fontSize: 12, color: MUTED, marginBottom: 5 }}>{oner.n ? "Notlardan yeni öneri çıkmadı." : "Öneri için önce bir görüşme notu gerekir."}</div>}
+      {oner.n > 0 && <div>
+        <button data-testid="gp-ai" disabled={aiDurum === "⏳"} onClick={aiIste} style={dg("#0E7490")}>{aiDurum === "⏳" ? "⏳ AI okuyor…" : "🤖 AI ile öner"}</button>
+        <PdrNotAiSecim alan="gorusmePlani" etiket="AI modeli" /><PdrNotAiDurum alan="gorusmePlani" />
+        {aiDurum && aiDurum !== "⏳" && <div data-testid="gp-ai-hata" style={{ fontSize: 11.5, color: "#C0392B" }}>{aiDurum}</div>}
+        {ai && <div data-testid="gp-ai-bilgi" style={{ fontSize: 11.5, color: "#0E7490" }}>{aiG.length + aiH.length ? "✓ AI önerileri eklendi." : "AI yeni bir öneri bulamadı."}{ai.ayrilan ? ` ${ai.ayrilan} hassas not AI'a gönderilmedi.` : ""}{ai.elenen ? ` ${ai.elenen} öneri notta karşılığı bulunamadığı için gösterilmedi.` : ""}</div>}
+        <div style={{ fontSize: 10.5, color: MUTED, lineHeight: 1.4 }}>Yukarıdaki öneriler cihazda çıkarıldı. AI düğmesine basarsan adlar gizlenerek son notlar gönderilir; hassas notlar hiç gönderilmez.</div>
+      </div>}
+
+      <button data-testid="gp-rehber-ac" onClick={() => setRehber(!rAcik)} style={{ ...bas, background: "none", border: "none", padding: 0, cursor: "pointer", display: "block" }}>🧭 Görüşmede ne yapacağım? {rAcik ? "▾" : "▸"}</button>
+      {rAcik && <div data-testid="gp-rehber" style={kutu}>{PDR_GP_ADIMLAR.map(([a, q], i) => <div key={a} style={{ marginBottom: 5 }}><b>{i + 1}. {i === 2 && aktifH.length ? "Hedefe bak" : a}</b><div style={{ color: "#4338CA" }}>💬 {i === 2 && aktifH.length ? "Hedefimize 0'dan 10'a ne kadar yaklaştın? Bir puan daha artması için ne gerekir?" : q}</div></div>)}</div>}
+
+      {(bitenG.length > 0 || bitenH.length > 0) && <><button data-testid="gp-gecmis-ac" onClick={() => setGecmis(g => !g)} style={{ ...bas, background: "none", border: "none", padding: 0, cursor: "pointer", display: "block" }}>🗂 Geçmiş ({bitenG.length + bitenH.length}) {gecmis ? "▾" : "▸"}</button>
+        {gecmis && <div data-testid="gp-gecmis" style={kutu}>{bitenH.slice().reverse().map(h => <div key={h.id} style={{ marginBottom: 4 }}>{h.durum === "ulasildi" ? "🏁" : "—"} {h.metin} <span style={{ fontSize: 11, color: MUTED }}>· {h.kapanis}</span> <button onClick={() => hDurum(h.id, "aktif")} style={{ ...dg("#4F46E5"), padding: "2px 7px" }}>Geri al</button></div>)}
+          {bitenG.slice().reverse().slice(0, 30).map(g => <div key={g.id} style={{ marginBottom: 4 }}>{g.durum === "konusuldu" ? "✓" : "✕"} {g.metin} <span style={{ fontSize: 11, color: MUTED }}>· {g.kapanis}</span> <button data-gp-geri onClick={() => kaydet({ ...plan, gundem: plan.gundem.map(z => z.id === g.id ? { ...z, durum: "acik", kapanis: "" } : z) })} style={{ ...dg("#4F46E5"), padding: "2px 7px" }}>Geri al</button></div>)}</div>}</>}
+    </div>}
+  </div>);
+}
+// Öğrenci kartı › Özet'teki tek satırlık kısayol
+function PdrGpSerit({ ogr, kayitlar, onAc }) {
+  const p = pdrGpAl(ogr), h = p.hedefler.find(x => x.durum === "aktif"), n = p.gundem.filter(x => x.durum === "acik").length + (kayitlar || []).reduce((t, r) => t + (r.acikSorular || []).filter(a => a && a.metin && !a.tamam).length, 0);
+  return <button data-testid="gp-serit" onClick={onAc} style={{ display: "flex", width: "100%", justifyContent: "space-between", alignItems: "center", gap: 8, textAlign: "left", background: "#EEF2FF", border: "1.5px solid #A5B4FC", borderRadius: 12, padding: "10px 12px", marginBottom: 12, cursor: "pointer" }}>
+    <span><b style={{ fontSize: 13, color: "#312E81" }}>🎯 Sonraki görüşmeyi planla</b><span style={{ display: "block", fontSize: 11.5, color: MUTED }}>{h ? "Hedef: " + pdrGpKisa(h.metin, 60) : "Hedef henüz yok"} · {n ? `gündemde ${n} madde` : "gündem boş"}</span></span><span style={{ color: "#4F46E5" }}>▸</span></button>;
+}
+// Not yazma ekranı › Görüşme rehberi içinde: bu görüşmenin planı (kaydedince plana işlenir)
+function PdrGpNotEkrani({ plan, durum, puan, setDurum }) {
+  const g = plan.gundem.filter(x => x.durum === "acik"), h = plan.hedefler.filter(x => x.durum === "aktif"); if (!g.length && !h.length) return null;
+  const sec = (id, d) => { const n = { ...(durum || {}) }; if (n[id] === d) delete n[id]; else n[id] = d; setDurum({ planDurum: n }); };
+  return (<div data-testid="gp-not" style={{ background: "#EEF2FF", border: "1px solid #C7D2FE", borderRadius: 10, padding: "7px 9px", marginBottom: 8 }}>
+    <div style={{ fontSize: 11, fontWeight: 800, color: "#312E81", marginBottom: 4 }}>🎯 BU GÖRÜŞMENİN PLANI</div>
+    {h.map(x => <div key={x.id} style={{ fontSize: 12.5, lineHeight: 1.4, marginBottom: 5 }}>Hedef: <b>{x.metin}</b> <select data-gp-not-puan value={(puan || {})[x.id] ?? ""} onChange={e => { const n = { ...(puan || {}) }; if (e.target.value === "") delete n[x.id]; else n[x.id] = +e.target.value; setDurum({ planPuan: n }); }} style={{ padding: "3px 5px", borderRadius: 8, border: "1px solid #C7D2FE", fontSize: 12 }}><option value="">puan (0-10)</option>{[...Array(11).keys()].map(n => <option key={n} value={n}>{n}</option>)}</select></div>)}
+    {g.map(x => { const d = (durum || {})[x.id]; return (<div key={x.id} data-gp-not-madde style={{ fontSize: 12.5, lineHeight: 1.4, marginBottom: 6 }}><b style={{ color: x.kritik ? "#C0392B" : TEXT }}>• {x.metin}</b>{x.soru && <div style={{ color: "#4338CA" }}>💬 {x.soru}</div>}
+      <div style={{ display: "flex", gap: 5, marginTop: 3 }}>{[["konusuldu", "✓ Konuşuldu", "#1A8C5B"], ["devam", "🔁 Devam", "#B45309"], ["vazgecildi", "Vazgeç", "#64748B"]].map(([k, a, c]) => <button key={k} data-gp-not-sec={k} onClick={() => sec(x.id, k)} style={{ padding: "4px 9px", borderRadius: 14, border: `1px solid ${c}`, background: d === k ? c : "#fff", color: d === k ? "#fff" : c, fontSize: 11.5, fontWeight: 700, cursor: "pointer" }}>{a}</button>)}</div></div>); })}
+    <div style={{ fontSize: 11, color: MUTED }}>Kaydedince plana işlenir. İşaretlemediklerin gündemde kalır.</div>
+  </div>);
+}
+function pdrGpAsistanMaddeler(g) { return (Array.isArray(g.gundem) ? g.gundem : g.gundem ? [g.gundem] : []).map(x => typeof x === "string" ? { metin: x } : x || {}).filter(x => String(x.metin || "").trim()).slice(0, 5).map(x => ({ metin: String(x.metin).trim(), soru: String(x.soru || "").trim().slice(0, 200), kanit: pdrGpKisa(x.dayanak || "", 160), kanitTarih: /^\d{1,2}\.\d{1,2}\.\d{4}$/.test(x.tarih || "") ? x.tarih : "", kaynak: "asistan" })); }
+// Asistan: planın ve cihazdaki önerilerin metni (hassas maddeler modele verilmez)
+function pdrGpAsistanMetni(ctx, o) {
+  const ogr = (ctx.ogrenciler || []).find(x => pdrAyniOgrenci(x.studentName, x.className, o.name, o.className, x.numara, o.numara)), plan = pdrGpAl(ogr);
+  const kay = (ctx.records || []).filter(x => pdrAyniOgrenci(x.studentName, x.className, o.name, o.className, x.numara, o.numara)), G = ksAsistanGirdi(ctx, o);
+  const on = pdrGorusmePlaniOner({ kayitlar: kay, ogrenci: o, plan, profil1: G.profil1, kademe: G.kademe, mudahaleler: G.mudahaleler });
+  let gizli = 0; const g = (x) => { if (x.kritik || pdrGpHassas(`${x.metin} ${x.kanit || ""}`, "")) { gizli++; return null; } return `- ${x.metin}${x.soru ? ` | soru: ${x.soru}` : ""}${x.kanit ? ` | dayanak (${x.kanitTarih || "?"}): "${x.kanit}"` : x.kanitTarih ? ` | not: ${x.kanitTarih}` : ""}${x.tekrar ? ` | ${x.tekrar + 1}. görüşmeye taşındı` : ""}`; };
+  const L = (b, l) => { const t = l.map(g).filter(Boolean); return `${b}:\n${t.length ? t.join("\n") : "- yok"}`; };
+  const soru = kay.flatMap(r => (r.acikSorular || []).filter(a => a && a.metin && !a.tamam).map(a => ({ metin: a.metin, kanitTarih: r.date })));
+  return `GÖRÜŞME PLANI\n${L("SÜREÇ HEDEFİ", plan.hedefler.filter(h => h.durum === "aktif").map(h => ({ metin: h.metin + ((h.puanlar || []).length ? ` (puanlar: ${h.puanlar.map(p => p.puan).join(" → ")}/10)` : "") })))}\n${L("SONRAKİ GÖRÜŞMENİN GÜNDEMİ", [...plan.gundem.filter(x => x.durum === "acik"), ...soru])}\n${L("PROGRAMIN ÖNERİLERİ (henüz plana eklenmedi)", on.gundem)}\n${L("HEDEF ÖNERİLERİ", on.hedef)}${gizli ? `\n⚠ ${gizli} hassas madde burada gösterilmedi; danışman öğrenci kartı → Görüşme → 🎯 Görüşme Planı'nda görür. Güvenlik konusu önceliklidir, bunu danışmana hatırlat.` : ""}`;
+}
+// ===== GÖRÜŞME PLANI BİTİŞ =====
+
 // Öğrenci kartı › Özet: önceki görüşmelerde eksik kalan, sonraki görüşmede sorulacak maddeler
 function PdrSorulacaklarKarti({ kayitlar, onIsaret }) {
   const [bitti, setBitti] = useState([]);
@@ -51199,7 +51459,7 @@ const PDR_ASISTAN_ARAC_AD = {
   risk_analizi: "Risk analizi (kapalı sistem)", seans_hazirlik: "Seans hazırlığı (kapalı sistem)", mudahale_plani: "Müdahale planı önerisi (kapalı sistem)",
   deneme_analizi: "Deneme analizi (kapalı sistem)", profil_analizi: "Profil analizi (kapalı sistem)", supervizyon: "Süpervizyon raporu (kapalı sistem)",
   veli_mektubu: "Veli yazısı taslağı", liste: "Liste çıkarıldı", meb_raporu: "MEB raporu taslağı",
-  gorusme_kaydet: "Görüşme kaydı", hatirlatma_ekle: "Hatırlatma", risk_kaydet: "Risk kaydı", mudahale_kaydet: "Müdahale planı kaydı", mudahale_programi_ara: "📁 Program oturumları arandı", mudahale_programi_kaydet: "📁 Program oturumu önerisi kaydı",
+  gorusme_plani: "🎯 Görüşme planı okundu", gorusme_plani_ekle: "🎯 Görüşme planına ekleme", gorusme_kaydet: "Görüşme kaydı", hatirlatma_ekle: "Hatırlatma", risk_kaydet: "Risk kaydı", mudahale_kaydet: "Müdahale planı kaydı", mudahale_programi_ara: "📁 Program oturumları arandı", mudahale_programi_kaydet: "📁 Program oturumu önerisi kaydı",
   olcum_takibi: "📈 Ölçüme dayalı takip", hedef_okul: "🎯 Hedef okul hesabı", hedef_okul_kaydet: "🎯 Hedef okul kaydı", form_sablonu: "📋 Form yapısı okundu", form_analizi: "📋 Form analizi (kapalı sistem)", ekranda_form_doldur: "👀 Form ekranda dolduruldu",
   ekranda_ac: "📍 Ekran açıldı", ekranda_gorusme: "👀 Görüşme formu ekranda dolduruldu", ekranda_hatirlatma: "👀 Hatırlatma ekranda dolduruldu",
   ekranda_risk: "👀 Risk formu ekranda hazırlandı", ekranda_mudahale: "👀 Müdahale planı ekranda dolduruldu",
@@ -53380,6 +53640,7 @@ function OgrenciYonetim({
   const [yeniForm, setYeniForm] = useState({ studentName:"", className:"", numara:"" });
   const [formAcik, setFormAcik] = useState(false);
   const [aktifSekme, setAktifSekme] = useState("ozet"); // ozet | gorusme | deneme | profil
+  const [planAc, setPlanAc] = useState(false);
   // Başka ekrandan "şu öğrencinin şu sekmesini aç" isteği geldiyse uygula
   useEffect(() => { if (window.__ogrSekmeBekleyen && seciliOgrenci) { setAktifSekme(window.__ogrSekmeBekleyen); window.__ogrSekmeBekleyen = null; } }, [seciliOgrenci, aktifOgrenci?.name, aktifOgrenci?.className]);
   const [sinifFiltre, setSinifFiltre] = useState("Tümü");
@@ -53732,6 +53993,18 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
   const seciliOgrenciNumara = pdrSeciliOgr(tumOgrenciler, seciliOgrenci, aktifOgrenci, "studentName")?.numara || "";
   const ogrRec = records.filter(r => pdrAyniOgrenci(r.studentName, r.className, seciliOgrenci, seciliOgrenciSinif, r.numara, seciliOgrenciNumara));
   const ogrP1 = profiles.find(p => pdrAyniOgrenci(p.studentName, p.className, seciliOgrenci, seciliOgrenciSinif, p.numara, seciliOgrenciNumara));
+  // 🎯 Görüşme planı: öğrenci kaydında saklanır
+  const gpKim = { name: seciliOgrenci, className: seciliOgrenciSinif, numara: seciliOgrenciNumara };
+  const gpOgr = ogrenciler.find(o => pdrAyniOgrenci(o.studentName, o.className, seciliOgrenci, seciliOgrenciSinif, o.numara, seciliOgrenciNumara)) || null;
+  const gpMudahale = (pdrSozlukOku(mudahalePlan, seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara) || []).filter(p => p.durum === "Devam Ediyor");
+  const gpKaydet = async (plan) => {
+    const updated = ogrenciler.map(o => o === gpOgr ? { ...o, gorusmePlani: plan } : o);
+    setOgrenciler(updated); await saveOgrenciler(updated);
+  };
+  const soruIsaretle = async (id, tamam) => {
+    const guncel = records.map(r => Array.isArray(r.acikSorular) && r.acikSorular.some(a => a && a.id === id) ? { ...r, acikSorular: r.acikSorular.map(a => a && a.id === id ? { ...a, tamam, kapanisTarih: tamam ? today() : "" } : a) } : r);
+    setRecords(guncel); await saveRecords(guncel);
+  };
   const ogrP2 = profiles2.find(p => pdrAyniOgrenci(p.studentName, p.className, seciliOgrenci, seciliOgrenciSinif, p.numara, seciliOgrenciNumara));
   const ogrDeneme = pdrSozlukOku(denemeler, seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara) || {};
   const sinif7Data = ogrDeneme["7sinif"] || null;
@@ -54283,7 +54556,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
               { key:"sinav_kaygisi", label:"😰 Sınav Kaygısı", sayi: (() => { try { const k = (sinavKaygisi || {})[pdrOgrAnahtar(seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara)]; return k && k.haftalar ? Object.values(k.haftalar).filter(h => h && ((h.toplam || 0) > 0 || (h.cevaplar || []).some(c => c !== null && c !== undefined))).length : 0; } catch (e) { return 0; } })() },
               { key:"asistan_notlari", label:`🤖 Asistan Notları (${(asistanNotlari || []).filter(n => pdrAyniOgrenci(n.studentName, n.className, seciliOgrenci, seciliOgrenciSinif, n.numara, seciliOgrenciNumara)).length})` },
             ].map(s => (
-              <button key={s.key} data-asistan="ogr-sekme" data-deger={s.key} onClick={() => setAktifSekme(s.key)} style={{
+              <button key={s.key} data-asistan="ogr-sekme" data-deger={s.key} onClick={() => { setPlanAc(false); setAktifSekme(s.key); }} style={{
                 padding:"6px 12px", border:`1px solid ${aktifSekme===s.key ? ACCENT : BORDER}`,
                 background:aktifSekme===s.key ? ACCENT_LIGHT : "#fff",
                 color:aktifSekme===s.key ? ACCENT : MUTED,
@@ -54327,10 +54600,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
               notNetleri={pdrSeciliOgr(tumOgrenciler, seciliOgrenci, aktifOgrenci, "studentName")?.notNetleri || []}
               ogrNumara={seciliOgrenciNumara} testKayitlari={testKayitlari} setTestKayitlari={setTestKayitlari} profiles2={profiles2} setProfiles2={setProfiles2}
               hedefTurGizle={pdrSeciliOgr(tumOgrenciler, seciliOgrenci, aktifOgrenci, "studentName")?.hedefTurGizle || []}
-              onSoruIsaret={async (id, tamam) => {
-                const guncel = records.map(r => Array.isArray(r.acikSorular) && r.acikSorular.some(a => a && a.id === id) ? { ...r, acikSorular: r.acikSorular.map(a => a && a.id === id ? { ...a, tamam, kapanisTarih: tamam ? today() : "" } : a) } : r);
-                setRecords(guncel); await saveRecords(guncel);
-              }}
+              onSoruIsaret={soruIsaretle}
               onHedefKaydet={async (liste, ek) => {
                 const updated = ogrenciler.map(o => pdrAyniOgrenci(o.studentName, o.className, seciliOgrenci, seciliOgrenciSinif, o.numara, seciliOgrenciNumara) ? { ...o, hedefOkullar: liste, ...(ek || {}) } : o);
                 setOgrenciler(updated);
@@ -54357,6 +54627,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
           {/* GÖRÜŞME */}
           {aktifSekme === "doruk" && seciliOgrenci && <PdrDorukProgrami ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} liste={denemeGirilen} sinavKaygisi={sinavKaygisi} />}
           {aktifSekme === "lgs_analiz" && seciliOgrenci && <PdrLgsAnalizKutusu sekme ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} liste={denemeGirilen} dersler={dersler} okulD={okulDenemeD} testKayitlari={testKayitlari} profil={ogrP2} kaygiK={sinavKaygisi[pdrOgrAnahtar(seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara)]} onSekme={(k) => { setAktifSekme(k); try { window.scrollTo(0, 0); } catch (e) {} }} />}
+          {aktifSekme === "ozet" && seciliOgrenci && gpOgr && ogrRec.length > 0 && <PdrGpSerit ogr={gpOgr} kayitlar={ogrRec} onAc={() => { setPlanAc(true); setAktifSekme("gorusme"); }} />}
           {aktifSekme === "ozet" && seciliOgrenci && <NotKanitPaneli ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} gorusmeler={ogrRec} testKayitlari={testKayitlari} zihinHaritasi={zihinHaritasi} />}
           {aktifSekme === "ozet" && seciliOgrenci && <PdrBenzerVakalar ad={seciliOgrenci} sinif={seciliOgrenciSinif} numara={seciliOgrenciNumara} ogrenciler={ogrenciler} records={records} zihinHaritasi={zihinHaritasi} mudahalePlan={mudahalePlan} />}
           {aktifSekme === "gorusme" && (
@@ -54367,6 +54638,8 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                 border:"none", borderRadius: 12, fontSize: 12.5, fontWeight: 600,
                 cursor:"pointer", marginBottom:12
               }}>+ Yeni Görüşme Notu Ekle</button>
+              <PdrGorusmePlani key={seciliOgrenci + "|" + seciliOgrenciSinif + "|" + seciliOgrenciNumara + (planAc ? "|a" : "")} basAcik={planAc} ogr={gpOgr} ogrenci={gpKim} kayitlar={ogrRec} profil1={ogrP1} kademe={kademe}
+                mudahaleler={gpMudahale} onKaydet={gpKaydet} onSoruIsaret={soruIsaretle} />
 
               {ogrRec.length === 0 ? (
                 <div style={{ textAlign:"center", color:MUTED, marginTop:30, fontSize: 12.5 }}>
@@ -68882,6 +69155,11 @@ export default function App() {
       const tespit = pdrNotTespitleri(String(ortakOzet || "").replace(/🎯 Hedef okul farkı[\s\S]*$/, ""), tumKatilimcilar, ogrenciler);
       const ad = (k) => k.name.replace(/\s*\S*\*+\S*/g, "").trim() || k.name;
       let yeniOgr = ogrenciler, degisti = false;
+      if (Object.keys(rehberDurum.planDurum || {}).length || Object.keys(rehberDurum.planPuan || {}).length) {
+        // Görüşme planında işaretlenenler (konuşuldu / devam / vazgeç, hedef puanı) hemen kaydedilir; sonraki onay pencereleri iptal edilse de kaybolmaz
+        yeniOgr = yeniOgr.map(x => x.gorusmePlani && pdrAyniOgrenci(x.studentName, x.className, form.studentName, form.className, x.numara, form.numara) ? { ...x, gorusmePlani: pdrGpUygula(pdrGpAl(x), rehberDurum.planDurum, rehberDurum.planPuan, formTarihi || today()) } : x);
+        setOgrenciler(yeniOgr); await saveOgrenciler(yeniOgr);
+      }
       const okullu = tespit.filter(t => t.okullar.length);
       if (okullu.length && window.confirm(`🎯 Notta hedef okul geçiyor:\n${okullu.map(t => `• ${ad(t.k)} → ${t.okullar.join(", ")}`).join("\n")}\n\nÖğrencinin hedef okullarına eklensin mi? (Özet kartında gereken net ve fark hesaplanır.)`)) {
         yeniOgr = yeniOgr.map(x => { const t = okullu.find(t => pdrAyniOgrenci(x.studentName, x.className, t.k.name, t.k.className, x.numara, t.k.numara)); return t ? t.okullar.reduce((y, ok) => pdrHedefEkle(y, ok, null, "not"), x) : x; }); degisti = true;
@@ -70460,7 +70738,7 @@ function pdrBaslangicSekmesi() {
                 topic={form.topic} altKonu={form.altKonu} ekKonular={form.ekKonular}
                 setKonu={(t, a) => setForm(f => ({ ...f, topic: t, altKonu: a || "" }))} setEkKonular={l => setForm(f => ({ ...f, ekKonular: l }))} />
               </div><div className="pi-sag">
-              <GorusmeRehberiKarti form={form} records={records} bireyiTanima={bireyiTanima} hatirlatmalar={hatirlatmalar} durum={rehberDurum} setDurum={setRehberDurum} />
+              <GorusmeRehberiKarti form={form} records={records} bireyiTanima={bireyiTanima} hatirlatmalar={hatirlatmalar} durum={rehberDurum} setDurum={setRehberDurum} ogrenciler={ogrenciler} />
               {/* 💾 Kaydedilmemiş taslak bulundu */}
               {taslakTeklif && (
                 <div data-testid="taslak-teklif" style={{ background:"#FFF6E5", border:"1px solid #E9B949", borderRadius: 8, padding:"8px 10px", fontSize: 12.5, color:"#5C4400", marginBottom:10, lineHeight:1.5 }}>

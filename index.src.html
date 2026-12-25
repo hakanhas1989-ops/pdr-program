@@ -44717,13 +44717,66 @@ function lgsKitapcikCoz(t) {
 }
 // ── Öğrencinin akademik takibi: Çözdür denemeleri (zaman içinde), ön koşul kontrolleri ve Konu Haritası birleştirilir ──
 // Hepsi yerelde hesaplanır; asistan, öğrenci özeti ve Geçmiş LGS paneli aynı özeti kullanır.
+// ── "BU HANGİ SINAV?" — Deneme no → uygulanan MEBİ denemesi (okul geneli, öğretim yılına göre saklanır) ──
+// { "2026": { "3": "m26013" } } · "yok": MEBİ dışı deneme · kayıt yoksa bu yılın aynı numaralı MEBİ denemesi varsayılır
+let PDR_DENEME_TANIM = {};
+function pdrSezon() { const t = new Date(); return t.getMonth() >= 8 ? t.getFullYear() : t.getFullYear() - 1; }
+async function denemeTanimOku() { try { const r = await window.storage.get("pdr-deneme-tanim"); const v = (r && r.value && JSON.parse(r.value)) || {}; if (JSON.stringify(v) !== JSON.stringify(PDR_DENEME_TANIM)) { PDR_DENEME_TANIM = v; window.dispatchEvent(new Event("pdr-deneme-tanim")); } } catch (e) {} return PDR_DENEME_TANIM; }
+async function denemeTanimKaydet(no, deger) {
+  const v = JSON.parse(JSON.stringify(await denemeTanimOku())), y = String(pdrSezon()); v[y] = v[y] || {};
+  if (deger) v[y][no] = deger; else delete v[y][no];
+  await window.storage.set("pdr-deneme-tanim", JSON.stringify(v)); PDR_DENEME_TANIM = v; window.dispatchEvent(new Event("pdr-deneme-tanim"));
+}
+function pdrDenemeTanim(no) { return ((PDR_DENEME_TANIM[String(pdrSezon())] || {})[no]) || ""; }
+// Oturum ("m26013") → { sezon: 2025, sira: 3 }
+function pdrMebiBilgi(o) { const m = /^m(\d\d)(\d\d)(\d)/.exec(String(o || "")); return m ? { sezon: 2000 + +m[1] - (+m[2] >= 9 ? 0 : 1), sira: +m[3] } : null; }
+// Deneme no → bu yılın kaçıncı MEBİ'si (Türkiye verisi yalnız bu yılın denemelerinde kullanılır); başka sınavsa null
+function pdrBuYilMebiNo(no) { const t = pdrDenemeTanim(no); if (!t) return +no; const b = pdrMebiBilgi(t); return b && b.sezon === pdrSezon() ? b.sira : null; }
+// Oturum → deneme no (önce elle tanımlananlar, yoksa bu yılın MEBİ'si kendi numarasıyla)
+function pdrOturumDenemeNo(o) {
+  const T = PDR_DENEME_TANIM[String(pdrSezon())] || {}, k = Object.keys(T).find(n => T[n] === o); if (k) return +k;
+  const b = pdrMebiBilgi(o); return b && b.sezon === pdrSezon() && !T[b.sira] ? b.sira : null;
+}
+function pdrDenemeTanimAd(no) { const t = pdrDenemeTanim(no), b = pdrMebiBilgi(t); return !t ? "" : t === "yok" ? "MEBİ dışı deneme" : b ? `${b.sezon === pdrSezon() ? "bu yıl" : b.sezon === pdrSezon() - 1 ? "geçen yıl" : `${b.sezon}-${b.sezon + 1}`} MEBİ ${b.sira}` : ""; }
+function useDenemeTanim() { const [v, setV] = useState(0); useEffect(() => { const f = () => setV(x => x + 1); window.addEventListener("pdr-deneme-tanim", f); denemeTanimOku(); return () => window.removeEventListener("pdr-deneme-tanim", f); }, []); return v; }
+// Soru analizine göre iki denemenin zorluğu (Türkiye verisi olmayan denemeler için)
+function pdrSoruZorMetni(a, b) {
+  const oA = pdrMebiOturum(a), oB = pdrMebiOturum(b); if (!oA || !oB || oA === oB) return "";
+  const x = lgsOturumZorSay(oA), y = lgsOturumZorSay(oB); if (!x.n || !y.n) return ""; const f = y.zor / y.n - x.zor / x.n;
+  return `Soru analizine göre zor soru sayısı Deneme ${a}: ${x.zor}, Deneme ${b}: ${y.zor} (${y.n} soruda). ${Math.abs(f) < 0.06 ? "Zorluk benzer." : f < 0 ? "Sorular daha kolay: netlerdeki artışın bir bölümü bundan olabilir, hemen ilerleme saymayın." : "Sorular daha zor: netlerdeki düşüşün bir bölümü bundan olabilir."} (Tahmin)`;
+}
+function PdrDenemeTanimEtiket({ no }) { useDenemeTanim(); const a = pdrDenemeTanimAd(no); return a ? <span data-testid="deneme-tanim-ad" style={{ fontSize: 11, fontWeight: 600, color: "#4F46E5" }}> · {a}</span> : null; }
+function PdrDenemeTanimSec({ no, dersler }) {
+  useDenemeTanim();
+  const [durum, setDurum] = useState(""), sz = pdrSezon();
+  const liste = useMemo(() => { const g = {}; lgsSorular().filter(q => q.kaynak === "mebi").forEach(q => { const o = lgsOturumAnahtar(q.kitapcik); if (!g[o]) g[o] = { o, ...pdrMebiBilgi(o), ay: `${LGS_AY_AD[q.ay]} ${q.yil}` }; }); return Object.values(g).sort((a, b) => b.sezon - a.sezon || a.sira - b.sira); }, []);
+  if (!no || !["mat", "turkce"].every(k => (dersler || []).some(d => d.key === k))) return null;
+  const deger = pdrDenemeTanim(no), T = PDR_DENEME_TANIM[String(sz)] || {}, cakisan = deger && deger !== "yok" ? Object.keys(T).find(n => +n !== +no && T[n] === deger) : null;
+  const sec = async (v) => { setDurum(""); try { await denemeTanimKaydet(no, v); setDurum("✓ Kaydedildi"); } catch (e) { setDurum("⚠️ Kaydedilemedi, tekrar deneyin."); } };
+  return (<div data-testid="deneme-tanim" style={{ background: "#EEF2FF", border: "1px solid #C7D2FE", borderRadius: 10, padding: "8px 10px", marginBottom: 10, textAlign: "left" }}>
+    <label style={{ fontSize: 11.5, fontWeight: 800, color: "#3730A3", display: "block", marginBottom: 4 }}>📝 Deneme {no}: Bu hangi sınav?</label>
+    <select data-testid="deneme-tanim-sec" value={deger} onChange={e => sec(e.target.value)} style={{ width: "100%", padding: "8px 10px", border: "1px solid #C7D2FE", borderRadius: 8, fontSize: 12.5, fontWeight: 600, color: TEXT, background: "#fff" }}>
+      <option value="">Bu yılın MEBİ {no}. denemesi</option>
+      {liste.filter(x => !(x.sezon === sz && x.sira === +no)).map(x => <option key={x.o} value={x.o}>{x.sezon === sz ? "Bu yıl" : x.sezon === sz - 1 ? "Geçen yıl" : `${x.sezon}-${x.sezon + 1}`} MEBİ {x.sira} ({x.ay})</option>)}
+      <option value="yok">MEBİ dışı bir deneme</option>
+    </select>
+    <div style={{ fontSize: 10.5, color: MUTED, marginTop: 4, lineHeight: 1.4 }}>Tüm okul için geçerlidir, bir kez seçmek yeter. <b style={{ color: durum.startsWith("⚠️") ? "#C0392B" : "#1A8C5B" }}>{durum}</b></div>
+    {cakisan && <div style={{ fontSize: 11, color: "#B45309", marginTop: 3 }}>⚠️ Aynı sınav Deneme {cakisan} için de seçilmiş.</div>}
+    {deger && deger !== "yok" && pdrBuYilMebiNo(no) == null && <div data-testid="deneme-tanim-not" style={{ fontSize: 11, color: "#92400E", marginTop: 3, lineHeight: 1.4 }}>Geçmiş yılın sınavı: Türkiye karşılaştırması yapılmaz, o yılın sıralamasını girmeyin. Netler, okula göre fark ve soru bazlı karşılaştırma çalışır.</div>}
+  </div>);
+}
 // Çözdür kaydının oturumu: aynı denemenin sayısal ve sözel bölümü (ör. m26122say + m26122soz) tek deneme sayılır
 function lgsOturumAnahtar(kk) { const t = String(kk || ""); return t[0] === "y" ? t : t.replace(/(say|soz)$/, ""); }
 // Çözdür kayıtlarının zaman sırası: MEBİ denemeleri girildiği güne göre değil, denemenin kendi tarihine (ay + sıra) göre sıralanır;
 // böylece MEBİ 2 önce, MEBİ 1 sonra girilse de son deneme MEBİ 2 sayılır. Diğer kitapçıklarda (geçmiş LGS, örnek…) çözdürüldüğü gün esas alınır.
 function lgsCozdurSiraAnahtar(k) {
   const m = /^m(\d\d)(\d\d)(\d)/.exec(String((k && k.kitapcik) || ""));
-  if (m) return `20${m[1]}${m[2]}15${m[3]}`;
+  if (m) {
+    // Deneme no'ya elle bağlanan sınav (ör. geçen yılın MEBİ 3'ü = Deneme 3) kitapçığın tarihine göre değil, önceki denemeden hemen sonra sıralanır
+    const T = PDR_DENEME_TANIM[String(pdrSezon())] || {}, o = lgsOturumAnahtar(k.kitapcik), n = +Object.keys(T).find(x => T[x] === o);
+    if (n > 1) { let on = n - 1; while (on > 0 && !pdrMebiOturum(on)) on--; const p = on > 0 ? pdrMebiOturum(on) : null; if (p && p !== o) return lgsCozdurSiraAnahtar({ kitapcik: p }) + "z"; }
+    return `20${m[1]}${m[2]}15${m[3]}`;
+  }
   try { return ksTarihAnahtar(k && k.tarih) || ""; } catch (e) { return String((k && k.tarih) || ""); }
 }
 function lgsCozdurSirala(l) { return (l || []).slice().sort((a, b) => lgsCozdurSiraAnahtar(a).localeCompare(lgsCozdurSiraAnahtar(b))); }
@@ -45201,7 +45254,7 @@ function lgsSorular() {
 // Yaprak testinin eğitim-öğretim yılı (anahtar: y + YYAA…; Eylül ve sonrası yeni yıl): "2026-27"
 function yaprakYil(k) { const yy = +String(k).slice(1, 3), aa = +String(k).slice(3, 5); const b = aa >= 9 ? yy : yy - 1; return `${2000 + b}-${String(b + 1).padStart(2, "0")}`; }
 function yaprakTestAd(k) { const n = +k.slice(6), b = YAPRAK_TEST_BASLIK[k] || ""; return n > 20 ? b : `Test ${n}${b ? " · " + b : ""}`; }
-function lgsKitapcikAd(k) { if (k[0] === "y") return `MEB Yaprak (${yaprakYil(k)}) ${LGS_SORU_DERS[k[5]] || ""} ${yaprakTestAd(k)}`; const o = k.slice(-3) === "say" ? "Sayısal" : "Sözel"; if (k[0] === "p") return `${2000 + +k.slice(1, 3)} LGS Tahmini Deneme (Rehberlik Servisi) ${o}`; if (k[0] === "o") return `MEB Örnek Sorular (${LGS_AY_AD[+k.slice(3, 5)] || ""} ${2000 + +k.slice(1, 3)}) ${o}`; if (k[0] === "m") { const y = 2000 + +k.slice(1, 3), a = +k.slice(3, 5); return `MEBİ ${k[5]}. Deneme (${LGS_AY_AD[a] || ""} ${y}) ${o}`; } return `${2000 + +k.slice(0, 2)} LGS ${o} Bölüm (A kitapçığı)`; }
+function lgsKitapcikAd(k) { if (k[0] === "y") return `MEB Yaprak (${yaprakYil(k)}) ${LGS_SORU_DERS[k[5]] || ""} ${yaprakTestAd(k)}`; const o = k.slice(-3) === "say" ? "Sayısal" : "Sözel"; if (k[0] === "p") return `${2000 + +k.slice(1, 3)} LGS Tahmini Deneme (Rehberlik Servisi) ${o}`; if (k[0] === "o") return `MEB Örnek Sorular (${LGS_AY_AD[+k.slice(3, 5)] || ""} ${2000 + +k.slice(1, 3)}) ${o}`; if (k[0] === "m") { const y = 2000 + +k.slice(1, 3), a = +k.slice(3, 5); const sz = pdrMebiBilgi(k).sezon, fk = pdrSezon() - sz; return `${fk === 1 ? "Geçen yıl " : fk > 1 ? `${sz}-${sz + 1} ` : ""}MEBİ ${k[5]}. Deneme (${LGS_AY_AD[a] || ""} ${y}) ${o}`; } return `${2000 + +k.slice(0, 2)} LGS ${o} Bölüm (A kitapçığı)`; }
 function lgsKitapciklar(kaynak) { return [...new Set(lgsSorular().filter(q => !kaynak || q.kaynak === kaynak).map(q => q.kitapcik))].sort((a, b) => { const t = (k) => k[0] === "y" ? k.slice(1, 5) + "0" + "MFTIDE".indexOf(k[5]) + k.slice(6) : k[0] === "m" || k[0] === "o" || k[0] === "p" ? k.slice(1, 6) : k.slice(0, 2) + "069"; return t(b).localeCompare(t(a)) || a.localeCompare(b); }); }
 // Aynı kitapçıkta (ör. LGS Sayısal) Matematik ve Fen soru numaraları tekrar eder; ders verilirse ona göre süzülür
 function lgsSoruBul(ref, ders) { const [k, no] = String(ref || "").split(":"); return lgsSorular().filter(q => q.kitapcik === k && q.no === +no && (!ders || q.ders === ders)); }
@@ -45267,6 +45320,7 @@ function lgsCozdurKonuOncelik(kayitlar, adet) {
   return liste.length ? { liste, denemeler: son3.map(k => lgsKitapcikAd(k.kitapcik)), beceri, tip: TIP, zorluk: ZR, detay } : null;
 }
 async function lgsDenemeOku() {
+  await denemeTanimOku();
   try { const r = await window.storage.get("pdr-lgs-deneme"); PDR_LGS_DENEME = (r && r.value && JSON.parse(r.value)) || {}; } catch (e) {}
   // 17.12.2026 düzeltmesi: m26122 (2026-27 2. deneme) yanlış anahtarla hesaplanmış kayıtlar, saklı şıklardan doğru anahtarla bir kez yeniden hesaplanır.
   try {
@@ -54429,7 +54483,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                     return (
                       <div key={d.no} style={{ background:CARD, border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius: 12, padding:12, marginBottom:8 }}>
                         <div style={{ display:"flex", justifyContent:"space-between", marginBottom:8 }}>
-                          <span style={{ fontSize: 12.5, fontWeight: 600, color:TEXT }}>Deneme {d.no}<PdrDenemeFarkCipi fark={pdrDenemeGidisat(denemeGirilen, dersler).farklar[d.no]} /></span>
+                          <span style={{ fontSize: 12.5, fontWeight: 600, color:TEXT }}>Deneme {d.no}<PdrDenemeTanimEtiket no={d.no} /><PdrDenemeFarkCipi fark={pdrDenemeGidisat(denemeGirilen, dersler).farklar[d.no]} /></span>
                           <span style={{ fontSize:20, fontWeight: 800, color:c }}>{d.toplam.toFixed(1)}</span>
                         </div>
                         <PdrDenemeYuzdelikSatiri nets={d.nets} toplam={d.toplam} dersler={dersler} hedef={denemeHedef} egri={puanYuzdelikEgri} />
@@ -56656,8 +56710,8 @@ function pdrLgsGit(d) { try { window.dispatchEvent(new CustomEvent("pdr-lgs-git"
 // Soru zorlukları kitapçık analizinden gelir (tahmindir). Öğrenci aynı zorluktaki sorularda kendisiyle karşılaştırılır; hepsi cihazda hesaplanır.
 // Deneme no → bu öğretim yılının MEBİ oturumu (ör. 2 → "m26122"); kitapçığı işlenmemişse null
 function pdrMebiOturum(no) {
-  const t = new Date(), sezon = t.getMonth() >= 8 ? t.getFullYear() : t.getFullYear() - 1;
-  const q = lgsSorular().find(x => x.kaynak === "mebi" && x.sira === +no && (x.ay >= 9 ? x.yil : x.yil - 1) === sezon);
+  const tn = pdrDenemeTanim(no); if (tn) return tn === "yok" ? null : tn;
+  const sezon = pdrSezon(), q = lgsSorular().find(x => x.kaynak === "mebi" && x.sira === +no && (x.ay >= 9 ? x.yil : x.yil - 1) === sezon);
   return q ? lgsOturumAnahtar(q.kitapcik) : null;
 }
 // Sayıya okunuşuna göre iyelik eki: 49'u, 35'i, 40'ı
@@ -56697,7 +56751,7 @@ function lgsSoruKarar(F, noA) {
     : F.tur === "dusus" ? { renk: "#C0392B", ok: "↘", metin: `Geriledi: aynı zorluktaki sorularda ${noA ? `Deneme ${pdrYonEk(noA)}` : "önceki denemeye"} göre ≈ ${s} doğru az.` }
     : { renk: "#475569", ok: "→", metin: "Benzer düzeyde: fark küçük, şansla da çıkabilir." };
 }
-const lgsOturumNo = (o) => { const m = /^m\d{4}(\d)/.exec(String(o || "")); return m ? +m[1] : null; };
+const lgsOturumNo = (o) => pdrOturumDenemeNo(o);
 function LgsSoruKarsilastirma({ cz, oA, oB, kaynastirma, adA, adB }) {
   const [ayr, setAyr] = useState(false), F = useMemo(() => lgsSoruBazliFark(cz, oA, oB), [cz, oA, oB]);
   if (!F) return null;
@@ -56725,10 +56779,10 @@ function LgsSoruKarsilastirma({ cz, oA, oB, kaynastirma, adA, adB }) {
 }
 // Deneme kartında sıralamaların altındaki soru analizi satırı
 function PdrDenemeSoruSatiri({ d, onceki, an, kaynastirma }) {
-  const [cz, setCz] = useState(null);
+  const [cz, setCz] = useState(null), tanimV = useDenemeTanim();
   useEffect(() => { let iptal = false; lgsDenemeOku().then(v => { if (!iptal) setCz((an && v && v[an]) || []); }).catch(() => { if (!iptal) setCz([]); }); return () => { iptal = true; }; }, [an]);
-  const V = useMemo(() => { const mebi = x => x && x.nets && x.nets._puan != null && x.nets._puan !== "", oB = mebi(d) ? pdrMebiOturum(d.no) : null, oA = mebi(onceki) ? pdrMebiOturum(onceki.no) : null; if (!oB) return null; const L = lgsOturumZorSay("26");
-    return { oA, B: lgsOturumZorSay(oB), A: oA ? lgsOturumZorSay(oA) : null, L, F: oA && cz && !kaynastirma ? lgsSoruBazliFark(cz, oA, oB) : null }; }, [d, onceki, cz, kaynastirma]);
+  const V = useMemo(() => { const mebi = x => x && x.nets && x.nets._puan != null && x.nets._puan !== "", uy = x => x && (mebi(x) || pdrDenemeTanim(x.no)), oB = uy(d) ? pdrMebiOturum(d.no) : null, oA = uy(onceki) ? pdrMebiOturum(onceki.no) : null; if (!oB) return null; const L = lgsOturumZorSay("26");
+    return { oA, B: lgsOturumZorSay(oB), A: oA ? lgsOturumZorSay(oA) : null, L, F: oA && cz && !kaynastirma ? lgsSoruBazliFark(cz, oA, oB) : null }; }, [d, onceki, cz, kaynastirma, tanimV]);
   if (!V || !V.B.n) return null;
   const { A, B, L, F } = V, o = x => x.zor / x.n, fk = A ? o(B) - o(A) : 0, kr = F ? lgsSoruKarar(F, onceki.no) : null;
   return (<div data-testid="deneme-soru-satiri" style={{ fontSize: 11.5, color: TEXT, background: "#EEF2FF", border: "1px solid #C7D2FE", borderRadius: 8, padding: "5px 8px", marginBottom: 6, lineHeight: 1.45 }}>
@@ -57023,7 +57077,7 @@ const PDR_MEBI_GERCEK = { sezon: 2026, deneme: {
 } };
 // Deneme a → b: aynı düzeydeki öğrencinin beklenen net farkı (sınavın payı). Yoksa null.
 function pdrMebiKolaylikFarki(a, b) {
-  const t = new Date(), sezon = t.getMonth() >= 8 ? t.getFullYear() : t.getFullYear() - 1, A = PDR_MEBI_GERCEK.deneme[a], B = PDR_MEBI_GERCEK.deneme[b];
+  const t = new Date(), sezon = t.getMonth() >= 8 ? t.getFullYear() : t.getFullYear() - 1, A = PDR_MEBI_GERCEK.deneme[pdrBuYilMebiNo(a)], B = PDR_MEBI_GERCEK.deneme[pdrBuYilMebiNo(b)];
   if (sezon !== PDR_MEBI_GERCEK.sezon || !A || !B) return null;
   return Object.fromEntries(Object.keys(B.kolay).map(k => [k, +(B.kolay[k] - A.kolay[k]).toFixed(1)]));
 }
@@ -57070,7 +57124,7 @@ function pdrMebiDenemeZorluk(no) {
   let Q; try { Q = lgsSorular(); } catch (e) { return null; }
   const sezon = q => q.ay >= 9 ? q.yil : q.yil - 1, m = Q.filter(q => q.kaynak === "mebi");
   if (!m.length) return null;
-  const s = Math.max(...m.map(sezon)), l = m.filter(q => sezon(q) === s && q.sira === +no);
+  const tn = pdrDenemeTanim(no), s = tn && tn !== "yok" ? pdrMebiBilgi(tn).sezon : Math.max(...m.map(sezon)), l = tn === "yok" ? [] : tn ? m.filter(q => lgsOturumAnahtar(q.kitapcik) === tn) : m.filter(q => sezon(q) === s && q.sira === +no);
   if (!l.length) return null;
   const lgs = Q.filter(q => q.kaynak === "lgs" && q.yil >= 2022), oz = a => ({ ort: pdrOrt(a.map(q => q.zorluk)), zor: Math.round(100 * a.filter(q => q.zorluk >= 3).length / a.length) }), ders = {};
   Object.entries(PDR_DERS_LGS_AD).forEach(([k, ad]) => { const a = l.filter(q => q.ders === ad), b = lgs.filter(q => q.ders === ad); if (a.length && b.length) ders[k] = { ...oz(a), lgs: oz(b) }; });
@@ -57104,8 +57158,9 @@ function pdrSubeOnerileri(D, no, dersler) {
   // ── OKUL GENELİ ──
   okul.push(`Deneme ${pdrYonEk(no)} ${S.okul.n} öğrenci girdi, okul ortalaması ${f1(S.okul.ort)} net.${P ? ` Deneme ${pdrYonEk(P)} ${Sp.okul.n} öğrenci girmişti${Math.abs(S.okul.n - Sp.okul.n) >= Math.max(10, Sp.okul.n * 0.1) ? ` — katılım ${S.okul.n > Sp.okul.n ? "arttı" : "azaldı"}; bu yüzden karşılaştırmada iki denemeye de giren ${E.n} öğrenci esas alındı` : ""}.` : ""}`);
   if (KY && KY.metin) okul.push(`⚖️ Sınav mı, çalışma mı? ${KY.metin}`);
-  else if (P && E && E.toplam != null && Math.abs(E.toplam) >= 1) okul.push(`⚖️ Zorluk bilinmiyor: bu denemelerin Türkiye sıralaması henüz işlenmedi. Okulun ${isr(E.toplam)} netlik değişiminin sınavdan mı çalışmadan mı olduğu ayırt edilemiyor.`);
+  else if (P && E && E.toplam != null && Math.abs(E.toplam) >= 1) okul.push(`⚖️ ${pdrDenemeTanimAd(no) || pdrDenemeTanimAd(P) ? `Türkiye karşılaştırması yok (Deneme ${pdrDenemeTanimAd(no) ? `${no}: ${pdrDenemeTanimAd(no)}` : `${P}: ${pdrDenemeTanimAd(P)}`}).` : "Zorluk bilinmiyor: bu denemelerin Türkiye sıralaması henüz işlenmedi."} Okulun ${isr(E.toplam)} netlik değişiminin sınavdan mı çalışmadan mı olduğu ayırt edilemiyor.`);
   if (KY && (KY.tur === "okul-dusus" || KY.tur === "kolay-ama-dusus")) okul.push(`⚠️ Okulun geneli birlikte geriledi ve sınavın zorluğu bunu açıklamıyor: ortak bir çalışma sorunu olabilir (dönem sonu yoğunluğu, motivasyon, deneme sonrası analiz yapılmaması). Bu durumda öğrencilerin "okula göre" değişimi düşüşü gizler; tek tek değil, okul genelinde ele alın.`);
+  if (P && !(KY && KY.metin)) { const zm = pdrSoruZorMetni(P, no); if (zm) okul.push(`📝 ${zm}`); }
   const dersYorum = [];
   if (P) dk.forEach(k => {
     const e = E.ders[k]; if (!e) return;
@@ -57352,6 +57407,7 @@ function pdrOgrenciZorlukOlcum(g, ky, dersler) {
   else if (arti && !eksi) { tur = "artis"; metin = ham < -0.5 ? (sinavZor ? "Net düştü ama herkesin neti düştü; okula ve Türkiye'ye göre öğrenci ilerledi. Öğrenciye bunu söyleyin." : "Net düştü ama okul ve Türkiye daha çok düştü: öğrenci göreli olarak ilerledi.") : `Gerçek ilerleme: öğrenci okula ve Türkiye'ye göre de ilerledi${sinavKolay ? " (onların neti bu kadar artmadı)" : ""}.`; }
   else if (eksi && arti) { tur = "karisik"; metin = "Ölçütler farklı yönde; bir sonraki denemeyle netleşir."; }
   else { tur = "sabit"; metin = Math.abs(ham) < 1 ? "Öğrenci okula ve Türkiye'ye göre yerini korudu." : ham < 0 ? `Net düştü ama öğrenci okula ve Türkiye'ye göre yerini korudu${sinavZor ? ": herkesin neti düştü" : ""}.` : `Net arttı ama öğrenci okula ve Türkiye'ye göre yerini korudu${sinavKolay ? ": herkesin neti arttı" : ""}.`; }
+  if (dy == null && !kf) metin = metin.replace(/okula ve Türkiye'ye göre/g, "okula göre").replace("okul ve Türkiye", "okul");
   // İki denemede de (ya da son denemede) doğru sayısı rastgele işaretleme düzeyindeyse net farkı şansla da çıkabilir
   const sA = pdrSansDuzeyi(g.ilk.nets), sB = pdrSansDuzeyi(g.son.nets);
   if (sB) { tur = "sans"; metin = sA ? "Netler rastgele işaretleme düzeyinde; bu değişim yorumlanamaz. Soruları okuyup okumadığını öğrenciyle konuşun." : `Deneme ${b} netleri rastgele işaretleme düzeyine inmiş. Yorumlamadan önce o gün ne olduğunu öğrenciyle konuşun.`; }
@@ -57378,7 +57434,7 @@ function pdrZorlukOlcumAiMetni(liste, dersler, okulD) {
   return st.length > 2 ? st.join("\n") : "";
 }
 function PdrDenemeZorlukSatiri({ onceki, d, dersler, okulD }) {
-  const m = useMemo(() => pdrZorlukOlcumIkili(onceki, d, dersler, okulD), [onceki, d, dersler, okulD]);
+  const tv = useDenemeTanim(), m = useMemo(() => pdrZorlukOlcumIkili(onceki, d, dersler, okulD), [onceki, d, dersler, okulD, tv]);
   if (!m || !m.satir.length) return null;
   const K = m.karar, kr = K ? (K.tur === "dusus" ? "#C0392B" : K.tur === "artis" ? "#1A8C5B" : "#475569") : MUTED;
   const kisa = { okul: x => `okula göre ${x.deger}`, turkiye: x => x.aciklama, zorluk: x => x.deger === "bilinmiyor" ? "Türkiye geneli bilinmiyor" : `Türkiye geneli ${x.deger}` };
@@ -57390,11 +57446,12 @@ function PdrDenemeZorlukSatiri({ onceki, d, dersler, okulD }) {
   );
 }
 function PdrDenemeGidisatPaneli({ denemeler, dersler, okulD, kaynastirma }) {
+  const tv = useDenemeTanim();
   const g = useMemo(() => pdrDenemeGidisat(denemeler, dersler), [denemeler, dersler]);
   const gid = useMemo(() => "gd" + (++LGS_RADAR_SAYAC), []); // aynı sayfada iki grafik olursa renk tanımları karışmasın
   // Zorluk düzeltmesi: aynı ilk ve son denemeye giren okul öğrencilerinin ortalama değişimi
-  const ky = useMemo(() => okulD && g.n >= 2 ? pdrDegisimKaynagi(okulD, g.ilk.no, g.son.no, dersler) : null, [okulD, g, dersler]), ok = ky ? ky.E : null;
-  const olc = useMemo(() => g.n >= 2 ? pdrOgrenciZorlukOlcum(g, ky, dersler) : null, [g, ky, dersler]);
+  const ky = useMemo(() => okulD && g.n >= 2 ? pdrDegisimKaynagi(okulD, g.ilk.no, g.son.no, dersler) : null, [okulD, g, dersler, tv]), ok = ky ? ky.E : null;
+  const olc = useMemo(() => g.n >= 2 ? pdrOgrenciZorlukOlcum(g, ky, dersler) : null, [g, ky, dersler, tv]);
   if (g.n < 2) return null;
   const y = PDR_DENEME_YON[g.yon], l = denemeler, t = l.map(d => d.toplam);
   // Izgaralı grafik: yılın bütün deneme yuvaları (D1…D10) eksende görünür; girilmeyenler soluk, noktalar deneme numarasının yerinde
@@ -57502,6 +57559,7 @@ function PdrDenemeFarkCipi({ fark }) {
 }
 
 function DenemeKarsilastirmaPaneli({ denemeler, kayitliListesi, dersler }) {
+  useDenemeTanim();
   const D = denemeKarsilastirmaVerisi(denemeler, kayitliListesi, dersler);
   const nolar = Object.keys(D).map(Number).sort((a, b) => a - b);
   const [secNo, setSecNo] = useState(null), [sekme, setSekme] = useState("degisim"), [sinif, setSinif] = useState(""), [hepsi, setHepsi] = useState(false);
@@ -57551,7 +57609,7 @@ function DenemeKarsilastirmaPaneli({ denemeler, kayitliListesi, dersler }) {
             <label style={{ fontSize: 11, color: MUTED, display: "flex", alignItems: "center", gap: 3 }}><input type="checkbox" checked={hepsi} onChange={e => setHepsi(e.target.checked)} /> Hepsini göster</label>
           </div>
           <div style={{ fontSize: 11, color: MUTED, marginTop: 6 }}>Her öğrenci, girdiği bir önceki denemeyle karşılaştırılır. {degisim.length} öğrencinin iki denemesi var.{okulF != null ? ` Aynı iki denemeye giren okul ortalaması ${isaret(okulF)} net değişti; listeler bu farkı çıkararak ("okula göre") sıralanır — sınavın zorluğundan gelen düşüş öğrenciye yazılmaz.` : ""} Okula göre {yukselen.length} öğrenci yükseldi, {dusen.length} düştü{sert ? `, ${sert} öğrenci okula göre 5 net ve üzeri düştü` : ""}. Sıra okul içindeki sıralamadır.</div>
-          {okulF != null && Math.abs(okulF) >= 2 && <div data-testid="dk-zorluk-notu" data-kaynak={kaynak ? kaynak.tur : ""} style={{ marginTop: 6, background: "#FEF5E7", color: "#92400E", borderRadius: 8, padding: "6px 8px", fontSize: 11, fontWeight: 600, lineHeight: 1.45 }}>ℹ️ Okulun geneli {isaret(okulF)} net değişti. {kaynak && kaynak.tur === "sinav" ? `Türkiye genelinde de netler düştü: neti düşen öğrenciye "herkesin neti düştü" denebilir; asıl dikkat okula göre de düşenlerde.` : kaynak && (kaynak.tur === "okul-dusus" || kaynak.tur === "kolay-ama-dusus") ? `Türkiye geneli bu kadar düşmedi: ortak bir çalışma sorunu araştırılabilir. "Okula göre" listesi bu durumda düşüşü gizler; ham düşüşe de bakın.` : kaynak && kaynak.metin ? kaynak.metin : `Zorluk bilinmiyor: bu değişim sınavdan da okulun genelinde çalışmanın değişmesinden de olabilir.`}</div>}
+          {okulF != null && Math.abs(okulF) >= 2 && <div data-testid="dk-zorluk-notu" data-kaynak={kaynak ? kaynak.tur : ""} style={{ marginTop: 6, background: "#FEF5E7", color: "#92400E", borderRadius: 8, padding: "6px 8px", fontSize: 11, fontWeight: 600, lineHeight: 1.45 }}>ℹ️ Okulun geneli {isaret(okulF)} net değişti. {kaynak && kaynak.tur === "sinav" ? `Türkiye genelinde de netler düştü: neti düşen öğrenciye "herkesin neti düştü" denebilir; asıl dikkat okula göre de düşenlerde.` : kaynak && (kaynak.tur === "okul-dusus" || kaynak.tur === "kolay-ama-dusus") ? `Türkiye geneli bu kadar düşmedi: ortak bir çalışma sorunu araştırılabilir. "Okula göre" listesi bu durumda düşüşü gizler; ham düşüşe de bakın.` : kaynak && kaynak.metin ? kaynak.metin : `Zorluk bilinmiyor: bu değişim sınavdan da okulun genelinde çalışmanın değişmesinden de olabilir. ${pdrSoruZorMetni(degisim[0].oncekiNo, no)}`}</div>}
           {sert > 0 && <div data-testid="dk-sert-dusus" style={{ marginTop: 6, background: "#FDECEA", color: "#C0392B", borderRadius: 8, padding: "6px 8px", fontSize: 11, fontWeight: 600 }}>⚠ Okul geneline göre de 5 net ve üzeri düşen {sert} öğrenciyle görüşme planlanabilir.</div>}
           {liste("⬇ En çok düşenler", dusen, "#C0392B", "Düşen öğrenci yok.")}
           {liste("⬆ En çok yükselenler", yukselen, "#1A8C5B", "Yükselen öğrenci yok.")}
@@ -57848,7 +57906,7 @@ function pdrMebiEslestir(r, ogrenciler) {
   return o || null;
 }
 
-function DenemeGuncelYilTopluYukle({ ogrenciler, denemeler, setDenemeler, onKapat }) {
+function DenemeGuncelYilTopluYukle({ sinavTuru, ogrenciler, denemeler, setDenemeler, onKapat }) {
   const [denemeNo, setDenemeNo] = useState(1);
   const [yukleniyor, setYukleniyor] = useState(false);
   const [sonuc, setSonuc] = useState(null);
@@ -57981,6 +58039,7 @@ function DenemeGuncelYilTopluYukle({ ogrenciler, denemeler, setDenemeler, onKapa
       }}>
         {Array.from({length: DENEME_SAYISI}, (_,i)=>i+1).map(n => <option key={n} value={n}>Deneme {n}</option>)}
       </select>
+      <PdrDenemeTanimSec key={denemeNo} no={denemeNo} dersler={aktifDersler(sinavTuru)} />
       <label style={{ display:"block", width:"100%", padding:14, background:"#fff", border:`2px dashed ${BLUE}`, borderRadius:12, textAlign:"center", color:BLUE, fontWeight: 600, cursor:"pointer", boxSizing:"border-box" }}>
         {yukleniyor ? "⏳ İşleniyor…" : "📂 Excel Dosyası Seç (.xlsx)"}
         <input data-asistan="excel-dosya-deneme" type="file" accept=".xlsx,.xls,.csv" onChange={handleDosya} style={{ display:"none" }} disabled={yukleniyor} />
@@ -60838,6 +60897,7 @@ function DenemeTabip({ denemeler, setDenemeler, kayitliListesi, aktifOgrenci, se
       )}
       {guncelYilExcelAcik && (
         <DenemeGuncelYilTopluYukle
+          sinavTuru={sinavTuru}
           ogrenciler={ogrenciler}
           denemeler={denemeler}
           setDenemeler={setDenemeler}
@@ -61041,6 +61101,7 @@ function DenemeTabip({ denemeler, setDenemeler, kayitliListesi, aktifOgrenci, se
         <LineChart />
 
               {/* Aktif form */}
+              {aktifDeneme && <PdrDenemeTanimSec key={"t" + aktifDeneme} no={aktifDeneme} dersler={dersler} />}
               {aktifDeneme && (
                 <DenemeForm
                   no={aktifDeneme}
@@ -68455,6 +68516,7 @@ export default function App() {
       "pdr-onkosul": () => onkosulOku(),
       "pdr-lgs-tahmin": () => { PDR_LGS_TAHMIN = null; return lgsTahminOku(); },
       "pdr-lgs-deneme": () => lgsDenemeOku(),
+      "pdr-deneme-tanim": () => denemeTanimOku(),
       "pdr-doruk": () => dorukOku(),
       "pdr-sinav-nabzi": () => nabizOku(),
       "pdr-cozum-yolu": () => { PDR_COZUM_YOLU = null; return pdrCozumOku(); },
@@ -68479,7 +68541,7 @@ export default function App() {
       "pdr-risk-haritasi": "Sınıf risk haritası",
       "pdr-records": "Görüşme notları", "pdr-profiles": "Profil (P1)", "pdr-profiles2": "Profil (P2)",
       "pdr-net-haritasi": "Net haritası", "pdr-konu-haritasi": "Konu haritası", "pdr-test-kayitlari": "Test kayıtları",
-      "pdr-sevkler": "Sevk kayıtları", "pdr-veli-mektuplari": "Veli mektupları", "pdr-sinav-zihni": "Sınav zihni", "pdr-zihin-haritasi": "Zihin haritası", "pdr-doruk": "DORUK programı", "pdr-sinav-nabzi": "Sınav nabzı",
+      "pdr-sevkler": "Sevk kayıtları", "pdr-veli-mektuplari": "Veli mektupları", "pdr-sinav-zihni": "Sınav zihni", "pdr-zihin-haritasi": "Zihin haritası", "pdr-doruk": "DORUK programı", "pdr-sinav-nabzi": "Sınav nabzı", "pdr-deneme-tanim": "Deneme tanımı",
     };
 
     let ilkAnlikGoruntu = true;

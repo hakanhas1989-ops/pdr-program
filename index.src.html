@@ -43275,51 +43275,64 @@ function pdrSayiCoz(s) {
 // Bugünden itibaren, verilen haftanın günü (0=Pazar..6=Cumartesi) için bir
 // sonraki gerçekleşmeyi bulur, sonra haftaOffset kadar (0=bu hafta/en yakın,
 // 1=gelecek hafta, N=N hafta sonra) ek hafta ekler.
-function pdrGunOffsetTarih(gunIndex, haftaOffset) {
-  const bugun = new Date();
-  let fark = (gunIndex - bugun.getDay() + 7) % 7;
-  if (fark === 0 && haftaOffset === 0) fark = 0; // bugün o günse, "bu hafta" bugünü kastediyor say
-  const d = new Date();
-  d.setDate(d.getDate() + fark + haftaOffset*7);
+// "haftaya çarşamba" = bir sonraki takvim haftasının (pazartesi başlar) çarşambası; "bu hafta"/yalın gün adı = en yakın o gün.
+function pdrGunOffsetTarih(gunIndex, haftaOffset, baz) {
+  const d = baz ? new Date(baz) : new Date(); d.setHours(12, 0, 0, 0);
+  const pzt = (g) => (g + 6) % 7;
+  d.setDate(d.getDate() + (haftaOffset ? haftaOffset * 7 + pzt(gunIndex) - pzt(d.getDay()) : (gunIndex - d.getDay() + 7) % 7));
   return pdrTarihFormatla(d);
 }
-function pdrMetindenTarihCikar(metin) {
+// AI'ın verdiği hatırlatma tarihini metindeki ifadeyle denetler; ifade açıksa ("haftaya çarşamba", "3 gün sonra") tarihi program hesaplar
+const PDR_GORELI_TARIH = /(haftaya|gelecek\s*hafta|önümüzdeki\s*(hafta|pazar|salı|çarşamba|perşembe|cuma)|yarın|hafta\s*sonra|gün\s*sonra)/;
+function pdrHatirlatmaTarihDenetle(h, not, bazTarih) {
+  if (!h) return h;
+  const m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(String(bazTarih || "")), baz = m ? new Date(+m[3], +m[2] - 1, +m[1], 12) : new Date();
+  const kucuk = (x) => String(x || "").toLocaleLowerCase("tr"), tarihli = (x) => /\d{1,2}[./]\d{1,2}[./]\d{4}/.test(x);
+  const t = kucuk(h.metin); if (tarihli(t)) return h;
+  const hesap = (x) => PDR_GORELI_TARIH.test(kucuk(x)) && !tarihli(x) ? pdrMetindenTarihCikar(x, baz) : null;
+  let d = hesap(h.metin);
+  if (!d) { const l = [...new Set(pdrCumleler(String(not || "")).map(hesap).filter(Boolean))]; if (l.length === 1) d = l[0]; }
+  if (!d) { const g = Object.keys(PDR_GUNLER).sort((a, b) => b.length - a.length).find(x => t.includes(x)); if (g && pdrGunAdi(h.tarih) && pdrGunAdi(h.tarih) !== g) d = pdrGunOffsetTarih(PDR_GUNLER[g], 0, baz); }
+  return d ? { ...h, tarih: d } : h;
+}
+function pdrMetindenTarihCikar(metin, baz) {
+  const simdiki = () => { const d = baz ? new Date(baz) : new Date(); d.setHours(12, 0, 0, 0); return d; };
   if (!metin) return null;
   const t = metin.toLocaleLowerCase("tr");
-  if (/\bbugün\b/.test(t)) return pdrTarihFormatla(new Date());
+  if (/\bbugün\b/.test(t)) return pdrTarihFormatla(simdiki());
   if (/\byarın\b/.test(t)) {
-    const d = new Date(); d.setDate(d.getDate()+1);
+    const d = simdiki(); d.setDate(d.getDate()+1);
     return pdrTarihFormatla(d);
   }
   // Gün ismi + hafta niteleyicisi ("2 hafta sonra çarşamba" / "iki hafta sonra
   // çarşamba" gibi özel ifadeler, genel "X hafta sonra" kuralından ÖNCE
   // kontrol edilmeli). Sayı kısmı hem rakam hem yazıyla olabilir.
-  const gunAdlari = Object.keys(PDR_GUNLER).join("|");
+  const gunAdlari = Object.keys(PDR_GUNLER).sort((a, b) => b.length - a.length).join("|");
   const sayiAdlari = Object.keys(PDR_SAYI_KELIME).join("|");
   const sayiPattern = `(\\d+|${sayiAdlari})`;
   let gm = t.match(new RegExp(`${sayiPattern}\\s*hafta\\s*sonra\\s*(${gunAdlari})`));
-  if (gm) { const n = pdrSayiCoz(gm[1]); if (n) return pdrGunOffsetTarih(PDR_GUNLER[gm[2]], n); }
+  if (gm) { const n = pdrSayiCoz(gm[1]); if (n) return pdrGunOffsetTarih(PDR_GUNLER[gm[2]], n, baz); }
   // "hafta" kelimesi burada OPSİYONEL: "haftaya çarşamba" (hafta kelimesi hiç
   // geçmiyor) ve "gelecek hafta çarşamba" (geçiyor) ikisi de gün adını doğru
   // yakalamalı — önceden "hafta?" yazımı sadece sondaki "a"yı opsiyonel
   // yapıyordu (regex'te ? bir önceki TEK karaktere uygulanır), "haft" kısmı
   // zorunlu kalıyordu; bu yüzden "haftaya çarşamba" hiç eşleşmiyordu.
   gm = t.match(new RegExp(`(gelecek|önümüzdeki|haftaya)\\s*(?:hafta\\s*)?(${gunAdlari})`));
-  if (gm) return pdrGunOffsetTarih(PDR_GUNLER[gm[2]], 1);
+  if (gm) return pdrGunOffsetTarih(PDR_GUNLER[gm[2]], 1, baz);
   // Gün adı hiç belirtilmeden tek başına "haftaya" / "gelecek hafta" /
   // "önümüzdeki hafta" yazılırsa (en yaygın kullanım biçimlerinden biri),
   // bugünün tarihinden tam 7 gün sonrasını hesapla.
   if (/(haftaya|gelecek\s*hafta|önümüzdeki\s*hafta)/.test(t)) {
-    const d = new Date(); d.setDate(d.getDate()+7); return pdrTarihFormatla(d);
+    const d = simdiki(); d.setDate(d.getDate()+7); return pdrTarihFormatla(d);
   }
   gm = t.match(new RegExp(`bu\\s*hafta\\s*(${gunAdlari})`));
-  if (gm) return pdrGunOffsetTarih(PDR_GUNLER[gm[1]], 0);
-  gm = t.match(new RegExp(`(${gunAdlari})\\s*günü`)) || t.match(new RegExp(`\\b(${gunAdlari})\\b`));
-  if (gm) return pdrGunOffsetTarih(PDR_GUNLER[gm[1]], 0);
+  if (gm) return pdrGunOffsetTarih(PDR_GUNLER[gm[1]], 0, baz);
+  gm = t.match(new RegExp(`(${gunAdlari})\\s*günü`)) || t.match(new RegExp(`(?:^|[^a-zçğıöşü])(${gunAdlari})(?![a-zçğıöşü])`));
+  if (gm) return pdrGunOffsetTarih(PDR_GUNLER[gm[1]], 0, baz);
   let m = t.match(new RegExp(`${sayiPattern}\\s*gün\\s*sonra`));
-  if (m) { const n = pdrSayiCoz(m[1]); if (n) { const d = new Date(); d.setDate(d.getDate()+n); return pdrTarihFormatla(d); } }
+  if (m) { const n = pdrSayiCoz(m[1]); if (n) { const d = simdiki(); d.setDate(d.getDate()+n); return pdrTarihFormatla(d); } }
   m = t.match(new RegExp(`${sayiPattern}\\s*hafta\\s*sonra`));
-  if (m) { const n = pdrSayiCoz(m[1]); if (n) { const d = new Date(); d.setDate(d.getDate()+n*7); return pdrTarihFormatla(d); } }
+  if (m) { const n = pdrSayiCoz(m[1]); if (n) { const d = simdiki(); d.setDate(d.getDate()+n*7); return pdrTarihFormatla(d); } }
   for (let i = 0; i < PDR_AYLAR.length; i++) {
     const ay = PDR_AYLAR[i];
     const re1 = new RegExp(`(\\d{1,2})\\s*${ay}`, "i");       // "10 ağustos"
@@ -43328,7 +43341,7 @@ function pdrMetindenTarihCikar(metin) {
     if (mm) {
       const gun = parseInt(mm[1]);
       if (gun >= 1 && gun <= 31) {
-        const simdi = new Date();
+        const simdi = simdiki();
         let d = new Date(simdi.getFullYear(), i, gun);
         // Bu tarih bugünden 60 günden fazla geride kaldıysa, muhtemelen gelecek
         // yılı kastediyordur (örn. Ocak ayında "Aralık" yazması gibi)
@@ -68907,7 +68920,7 @@ export default function App() {
     const gecmisYilBlok = (ekParcalari[0] || "").trim();
     setOnerilenEksik(gorusmeRehberEksikParcala(ekParcalari[1] || ""));
     setForm(f => ({ ...f, summary: hedefFark ? summary + "\n\n" + hedefFark : summary, bicimli: { kaynak: (hedefFark ? summary + "\n\n" + hedefFark : summary).trim(), metin: hedefFark ? ozetIsaretli + "\n\n" + hedefFark : ozetIsaretli, tarih: today() } }));
-    setOnerilenHatirlatma(pdrHatirlatmaBlokParcala(hatirlatmaBlok));
+    setOnerilenHatirlatma(pdrHatirlatmaTarihDenetle(pdrHatirlatmaBlokParcala(hatirlatmaBlok), form.raw || summary, formTarihi || today()));
     // Bilişsel çarpıtma önerisi — güvenlik uyarısı varsa ayrı ve belirgin şekilde göster.
     if (bdtBlok && !/^yok/i.test(bdtBlok)) {
       const gecerliBdtKategoriler = BDT_CARPITMA_KATEGORILERI.map(k => k.key);
@@ -70803,7 +70816,7 @@ function pdrBaslangicSekmesi() {
                 <div style={{ background:"#FFF8E7", border:"1px solid #F0D68A", borderRadius: 12, padding:"10px 12px", marginBottom:10 }}>
                   <div style={{ fontSize:11, fontWeight: 600, color:"#B45309", marginBottom:4 }}>🔔 AI bir hatırlatma fark etti</div>
                   <div style={{ fontSize: 14, color:TEXT, marginBottom:8 }}>{onerilenHatirlatma.metin}</div>
-                  <label style={{ fontSize: 11, fontWeight:600, color:"#B45309", display:"block", marginBottom:3 }}>TARİH (AI hesapladı — yanlışsa düzelt)</label>
+                  <label style={{ fontSize: 11, fontWeight:600, color:"#B45309", display:"block", marginBottom:3 }}>TARİH{pdrGunAdi(onerilenHatirlatma.tarih) ? <span data-testid="hatirlatma-gun"> · {pdrGunAdi(onerilenHatirlatma.tarih).toLocaleUpperCase("tr")}</span> : null} (yanlışsa düzelt)</label>
                   <input value={onerilenHatirlatma.tarih} onChange={e=>setOnerilenHatirlatma(h=>({...h, tarih:e.target.value}))} placeholder="GG.AA.YYYY"
                     style={{ width:"100%", padding:"7px 9px", border:"1px solid #F0D68A", borderRadius:8, fontSize: 12.5, marginBottom:8, boxSizing:"border-box", background:"#fff" }} />
                   <div style={{ display:"flex", gap:8 }}>

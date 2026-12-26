@@ -1855,6 +1855,41 @@ function pdrKalkanDene(metin) {
   const t = pdrKalkanMetin(String(metin || ""), o);
   return { metin: t, sizinti: pdrKalkanSizintiMetin(t), sayilar: { ogrenci: o.sayac, ...o.ek } };
 }
+// ===== AI SUNUCUSU KİMLİĞİ =====
+// Cloudflare sunucusu artık yalnızca giriş yapmış danışmana yanıt verir. İstek 401 / KIMLIK_GEREKLI ile
+// dönerse giriş belgesi eklenip bir kez daha gönderilir ve o sunucu hatırlanır (sonrakilere baştan eklenir).
+// Böylece Cloudflare kodu yenilenmeden ÖNCE de SONRA da program kesintisiz çalışır.
+// Belge yalnızca kendi üç adresimize gider. Kalkanın altındaki katmandır: metinler yine kalkandan geçer.
+(function pdrKimlikKatmani() {
+  if (typeof window === "undefined" || !window.fetch || window.__pdrKimlikKuruldu) return;
+  window.__pdrKimlikKuruldu = true;
+  const asil = window.fetch.bind(window), LS = "pdr_ai_kimlik_isteyen";
+  const oku = () => { try { return JSON.parse(localStorage.getItem(LS) || "[]"); } catch (e) { return []; } };
+  const yaz = (l) => { try { localStorage.setItem(LS, JSON.stringify(l)); } catch (e) {} };
+  window.fetch = async function (girdi, ayar) {
+    const m = String(girdi && girdi.url ? girdi.url : girdi).match(/^https:\/\/(pdr-api|pdr-asistan|pdr-gemini)\.hakanhas1989\.workers\.dev(?=[\/?#]|$)/);
+    if (!m || !ayar) return asil(girdi, ayar);
+    const ad = m[1];
+    const kimlikle = async (taze) => {
+      const u = pdrAuth.currentUser; if (!u) return null;
+      const b = new Headers(ayar.headers || {}); b.set("Authorization", "Bearer " + await u.getIdToken(taze));
+      return asil(girdi, { ...ayar, headers: b });
+    };
+    const biliniyor = oku().includes(ad);
+    let r = null;
+    if (biliniyor) {
+      // Sunucuda eski kod varsa tarayıcı bu isteği hiç göndermez: unutulur, sonraki deneme eskisi gibi gider
+      try { r = await kimlikle(false); } catch (e) { yaz(oku().filter(x => x !== ad)); throw e; }
+    }
+    if (!r) r = await asil(girdi, ayar);
+    if (r.status !== 401) return r;
+    let kod = ""; try { kod = (await r.clone().json()).error.kod; } catch (e) {}
+    if (kod !== "KIMLIK_GEREKLI") return r;
+    if (!biliniyor) yaz([...oku(), ad]);
+    return (await kimlikle(biliniyor)) || r;
+  };
+})();
+
 (function pdrKalkanKur() {
   if (typeof window === "undefined" || !window.fetch || window.__pdrKalkanKuruldu) return;
   window.__pdrKalkanKuruldu = true;

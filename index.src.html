@@ -51546,19 +51546,68 @@ const IZINLI_MODELLER = [
 // ("null": program dosyadan açıldığında tarayıcının gönderdiği değer)
 const IZINLI_KAYNAKLAR = ["https://hakanhas1989-ops.github.io", "null"];
 
+// GÜVENLİK (26.12.2026): Yalnızca aşağıdaki e-postayla programa GİRİŞ YAPMIŞ kişi kullanabilir.
+// Site adresi taklit edilebildiği için giriş belgesi Google'ın imzasıyla doğrulanır. Programa başka bir
+// e-postayla giriyorsan: Settings > Variables and Secrets bölümüne IZINLI_EPOSTA adıyla o adresi ekle.
+const VARSAYILAN_EPOSTA = "hakanhas1989@gmail.com";
+const FIREBASE_PROJE = "pdr-program";
+const GOOGLE_ANAHTAR_ADRESI = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
+
+let pdrGoogleAnahtarlari = null, pdrGoogleAnahtarSonu = 0;
+async function pdrGoogleAnahtari(kid) {
+  if (!pdrGoogleAnahtarlari || Date.now() > pdrGoogleAnahtarSonu || !pdrGoogleAnahtarlari.some(k => k.kid === kid)) {
+    const r = await fetch(GOOGLE_ANAHTAR_ADRESI);
+    if (!r.ok) throw new Error("Google anahtarları alınamadı");
+    pdrGoogleAnahtarlari = (await r.json()).keys || [];
+    pdrGoogleAnahtarSonu = Date.now() + 60 * 60 * 1000;
+  }
+  return pdrGoogleAnahtarlari.find(k => k.kid === kid) || null;
+}
+function pdrB64UrlCoz(s) {
+  const d = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(d, c => c.charCodeAt(0));
+}
+// Geçerliyse giriş bilgilerini, değilse null döndürür
+async function pdrKimlikDogrula(belge) {
+  const p = String(belge || "").split(".");
+  if (p.length !== 3) return null;
+  let bas, ic;
+  try {
+    bas = JSON.parse(new TextDecoder().decode(pdrB64UrlCoz(p[0])));
+    ic = JSON.parse(new TextDecoder().decode(pdrB64UrlCoz(p[1])));
+  } catch (e) { return null; }
+  const simdi = Date.now() / 1000;
+  if (bas.alg !== "RS256" || !bas.kid) return null;
+  if (ic.aud !== FIREBASE_PROJE || ic.iss !== "https://securetoken.google.com/" + FIREBASE_PROJE) return null;
+  if (!ic.sub || !(ic.exp > simdi) || !(ic.iat < simdi + 300)) return null;
+  const jwk = await pdrGoogleAnahtari(bas.kid);
+  if (!jwk) return null;
+  const anahtar = await crypto.subtle.importKey("jwk", { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: "RS256", ext: true }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+  let imza; try { imza = pdrB64UrlCoz(p[2]); } catch (e) { return null; }
+  const tamam = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", anahtar, imza, new TextEncoder().encode(p[0] + "." + p[1]));
+  return tamam ? ic : null;
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
     const cors = {
       "Access-Control-Allow-Origin": IZINLI_KAYNAKLAR.includes(origin) ? origin : IZINLI_KAYNAKLAR[0],
       "Access-Control-Allow-Methods": "POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      "Access-Control-Max-Age": "86400",
       "Vary": "Origin",
     };
     const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
     if (request.method !== "POST") return json({ error: { message: "Yalnızca POST kabul edilir." } }, 405);
     if (!IZINLI_KAYNAKLAR.includes(origin)) return json({ error: { message: "İzin verilmeyen kaynak." } }, 403);
+    let kisi = null;
+    try { kisi = await pdrKimlikDogrula((request.headers.get("Authorization") || "").replace(/^Bearer /i, "")); }
+    catch (e) { return json({ error: { message: "Giriş bilgisi şu an doğrulanamadı, biraz sonra tekrar deneyin.", kod: "KIMLIK_DOGRULANAMADI" } }, 503); }
+    if (!kisi) return json({ error: { message: "Giriş bilgisi doğrulanamadı. Programı yenileyip yeniden giriş yapın.", kod: "KIMLIK_GEREKLI" } }, 401);
+    const izinliler = String(env.IZINLI_EPOSTA || VARSAYILAN_EPOSTA).toLowerCase().split(",").map(x => x.trim()).filter(Boolean);
+    if (!izinliler.includes(String(kisi.email || "").toLowerCase())) return json({ error: { message: "Bu hesabın (" + (kisi.email || "e-postasız") + ") yapay zekâ izni yok. Cloudflare'de IZINLI_EPOSTA değişkenine bu adresi ekleyin.", kod: "HESAP_IZINSIZ" } }, 403);
     let b;
     try { b = await request.json(); } catch (e) { return json({ error: { message: "Geçersiz istek." } }, 400); }
     // İnternet araması (asistanın web_ara aracı): Tavily, ayda 1000 ücretsiz arama

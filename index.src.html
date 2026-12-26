@@ -531,7 +531,7 @@ function pdrClearLocalCache() {
   const toRemove = [];
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
-    if (k && k.startsWith("pdr__")) toRemove.push(k);
+    if (k && (k.startsWith("pdr__") || k.startsWith("pdr_bekleyen__"))) toRemove.push(k);
   }
   toRemove.forEach((k) => localStorage.removeItem(k));
   try { indexedDB.deleteDatabase("pdr-kutuphane-metin"); } catch (e) {}   // başka hesabın kütüphane metinleri bu cihazda kalmasın
@@ -915,6 +915,42 @@ window.pdrSifreParolaDegistir = async (eski, yeni) => {
 window.pdrSifreCihazdaUnut = async () => { const user = pdrAuth.currentUser; if (user) await pdrAnahtarUnut(user.uid); };
 // ===== CİHAZDA ŞİFRELEME BİTİŞ =====
 
+// ===== BULUTA ULAŞMAYAN KAYIT KORUMASI =====
+// Her kayıt önce ANINDA bu cihaza yazılır ve "buluta ulaşması bekleniyor" diye işaretlenir; bulut onaylayınca işaret
+// silinir. İşaret dururken uygulama kapanırsa, sonraki açılışta buluttaki ESKİ kopya cihazdaki yeni kaydın üstüne
+// yazılmaz: cihazdaki kopya geçerli sayılır ve buluta yeniden gönderilir.
+const PDR_BEKLEYEN = "pdr_bekleyen__";
+let pdrBekleyenSayac = 0;
+function pdrBekleyenOku(key, uid) { try { const b = JSON.parse(localStorage.getItem(PDR_BEKLEYEN + key) || "null"); return b && b.u === uid && localStorage.getItem("pdr__" + key) !== null ? b : null; } catch (e) { return null; } }
+function pdrBekleyenKoy(key, uid) { const b = { u: uid, t: Date.now(), k: Date.now() + "-" + (++pdrBekleyenSayac) }; try { localStorage.setItem(PDR_BEKLEYEN + key, JSON.stringify(b)); } catch (e) {} return b.k; }
+function pdrBekleyenSil(key, k) { try { if (k) { const b = JSON.parse(localStorage.getItem(PDR_BEKLEYEN + key) || "null"); if (b && b.k !== k) return; } localStorage.removeItem(PDR_BEKLEYEN + key); } catch (e) {} }
+function pdrBekleyenler() { const l = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(PDR_BEKLEYEN)) l.push(k.slice(PDR_BEKLEYEN.length)); } return l; }
+function pdrBulutaGonder(uid, key, value, k) {
+  return pdrFirestoreYaz(uid, key, value).then(ok => { if (ok) pdrBekleyenSil(key, k); }).catch(err => console.log("Firestore yazma hatası:", key, err));
+}
+// Çıkıştan önce yoldaki kayıtların buluta ulaşması kısa süre beklenir
+async function pdrBekleyenBitir(ms) { const son = Date.now() + ms; while (navigator.onLine !== false && pdrBekleyenler().length && Date.now() < son) await new Promise(r => setTimeout(r, 150)); }
+// Açılışta: işaretli kayıtla buluttaki karşılaştırılır. true dönerse cihazdaki kopya korunmuştur.
+function pdrBekleyenCoz(uid, key, bulutDeger, bulutZamani, yolda) {
+  const b = pdrBekleyenOku(key, uid); if (!b) return false;
+  let yerel = localStorage.getItem("pdr__" + key);
+  if (yerel === bulutDeger) {
+    // Önceki oturumdan kalan yazma hâlâ yoldaysa işaret, bulut onaylayınca silinir
+    if (!yolda) pdrBekleyenSil(key); else { try { pdrDb.waitForPendingWrites().then(() => pdrBekleyenSil(key, b.k)).catch(() => {}); } catch (e) {} }
+    return true;
+  }
+  if (key === "pdr-records") {
+    // Başka cihazdan gelen görüşmeler de korunur; bu cihazda silinmiş olanlar geri getirilmez
+    const y = pdrJsonDizi(yerel), c = pdrJsonDizi(bulutDeger); if (!y) return false;
+    const ids = new Set(y.map(r => r && r.id)); let silinen = new Set();
+    try { silinen = new Set((pdrJsonDizi(localStorage.getItem("pdr__pdr-silinen-gorusmeler")) || []).map(x => x.kayit && x.kayit.id)); } catch (e) {}
+    const ek = (c || []).filter(r => r && r.id && !ids.has(r.id) && !silinen.has(r.id));
+    if (ek.length) { yerel = JSON.stringify([...y, ...ek]); try { localStorage.setItem("pdr__" + key, yerel); } catch (e) {} }
+  } else if (bulutZamani && bulutZamani > b.t) { pdrBekleyenSil(key); return false; } // başka cihazda daha sonra değiştirilmiş
+  pdrBulutaGonder(uid, key, yerel, b.k);
+  return true;
+}
+
 async function pdrSyncDown(uid) {
   const lastUid = localStorage.getItem("pdr_last_uid");
   if (!lastUid || lastUid !== uid) {
@@ -943,10 +979,14 @@ async function pdrSyncDown(uid) {
         }
       }
       if (deger !== null) {
+        if (pdrBekleyenCoz(uid, doc.id, deger, d.updatedAt, !!(doc.metadata && doc.metadata.hasPendingWrites))) continue;
         try { localStorage.setItem("pdr__" + doc.id, deger); }
         catch (e) { console.warn("Yerel depolama dolu, atlanıyor:", doc.id, e); }
       }
     }
+    // Buluta hiç ulaşmamış (bulutta belgesi olmayan) kayıtlar da gönderilir
+    const bulutta = new Set(snap.docs.map(d => d.id));
+    pdrBekleyenler().filter(k => !bulutta.has(k)).forEach(k => { const b = pdrBekleyenOku(k, uid); if (b) pdrBulutaGonder(uid, k, localStorage.getItem("pdr__" + k), b.k); });
   } catch (e) { console.log("Firestore indirme hatası:", e); }
 }
 
@@ -982,14 +1022,14 @@ async function pdrFirestoreYaz(uid, key, value) {
   if (PDR_SIFRE.acik && !PDR_SIFRE_MUAF.has(key) && (!PDR_SIFRE.anahtar || PDR_SIFRE.hatali.has(key))) {
     console.warn("Şifreli belgeye yazma engellendi (anahtar yok ya da belge çözülemedi):", key);
     pdrSifreUyariGoster();
-    return;
+    return false;
   }
   if (pdrSifreUygulanir(key)) value = await pdrSifrele(value);
   const ref = pdrDb.collection("users").doc(uid).collection("data").doc(key);
   if (value.length <= PDR_PARCA_LIMIT) {
     await ref.set({ value, chunked: false, updatedAt: Date.now() });
     await pdrEskiParcalariTemizle(uid, key);
-    return;
+    return true;
   }
   const parcaSayisi = Math.ceil(value.length / PDR_PARCA_LIMIT);
   const batch = pdrDb.batch();
@@ -999,6 +1039,7 @@ async function pdrFirestoreYaz(uid, key, value) {
   }
   batch.set(ref, { chunked: true, parcaSayisi, updatedAt: Date.now() });
   await batch.commit();
+  return true;
 }
 
 // Buluttan okur ve şifreliyse bu cihazdaki anahtarla çözer
@@ -1046,6 +1087,7 @@ if (pdrForgotPass) {
 
 if (pdrLogoutBtn) {
   pdrLogoutBtn.addEventListener("click", async () => {
+    await pdrBekleyenBitir(4000);
     await pdrAuth.signOut();
     pdrClearLocalCache();
     localStorage.removeItem("pdr_last_uid");
@@ -1071,7 +1113,7 @@ function pdrInaktiviteSifirla() {
 function pdrInaktiviteKontrolEt() {
   if (!pdrAuth.currentUser) return;
   if (Date.now() - pdrSonEtkilesimZamani >= PDR_INAKTIVITE_SURESI) {
-    pdrAuth.signOut().then(() => {
+    pdrBekleyenBitir(4000).then(() => pdrAuth.signOut()).then(() => {
       pdrClearLocalCache();
       localStorage.removeItem("pdr_last_uid");
       location.reload();
@@ -1197,10 +1239,10 @@ if ("serviceWorker" in navigator) {
 const PDR_SILINEN_ANAHTAR = "pdr-silinen-gorusmeler";
 const PDR_SILINEN_LIMIT = 400;
 function pdrJsonDizi(v) { try { const x = typeof v === "string" ? JSON.parse(v) : v; return Array.isArray(x) ? x : null; } catch (e) { return null; } }
-async function pdrGorusmeKorumasi(value) {
+async function pdrGorusmeKorumasi(value, oncekiHam) {
   const yeni = pdrJsonDizi(value);
   if (!yeni) return value;
-  let onceki = null; try { onceki = pdrJsonDizi(localStorage.getItem("pdr__pdr-records")); } catch (e) {}
+  const onceki = pdrJsonDizi(oncekiHam);
   let bulut = null;
   const user = pdrAuth.currentUser;
   if (user && navigator.onLine !== false) {
@@ -1286,8 +1328,11 @@ window.storage = {
     // yedek olarak kullanılıyor.
     const user = pdrAuth.currentUser;
     if (user) {
+      // Buluta henüz ulaşmamış yeni kayıt varsa cihazdaki kopya günceldir
+      if (pdrBekleyenOku(key, user.uid)) return { key, value: localStorage.getItem("pdr__" + key) };
       try {
         const bulutDeger = await pdrFirestoreOku(user.uid, key);
+        if (pdrBekleyenOku(key, user.uid)) return { key, value: localStorage.getItem("pdr__" + key) }; // okurken kaydedildi
         if (bulutDeger !== null) {
           try { localStorage.setItem("pdr__" + key, bulutDeger); } catch {}
           return { key, value: bulutDeger };
@@ -1304,23 +1349,29 @@ window.storage = {
   },
   set: async (key, value) => {
     let yerelBasarili = true;
-    if (key === "pdr-records") {
-      try { value = await pdrGorusmeKorumasi(value); } catch (e) { console.warn("Görüşme koruması atlandı:", e); }
-    }
-    try {
-      localStorage.setItem("pdr__" + key, value);
-    } catch (e) {
-      yerelBasarili = false;
-      console.warn("Yerel depolama dolu — bu cihazda kapasite doldu, sadece buluta yazılacak:", key, e);
-    }
     const user = pdrAuth.currentUser;
-    if (user) {
-      pdrFirestoreYaz(user.uid, key, value).catch(err => console.log("Firestore yazma hatası:", key, err));
+    const yerelYaz = (v) => {
+      try { localStorage.setItem("pdr__" + key, v); yerelBasarili = true; }
+      catch (e) { yerelBasarili = false; console.warn("Yerel depolama dolu — bu cihazda kapasite doldu, sadece buluta yazılacak:", key, e); }
+    };
+    let oncekiHam = null; if (key === "pdr-records") { try { oncekiHam = localStorage.getItem("pdr__pdr-records"); } catch (e) {} }
+    // Önce cihaza, ağ beklenmeden: uygulama bu anda kapansa bile kayıt kaybolmaz
+    yerelYaz(value);
+    let isaret = null;
+    if (user && yerelBasarili) isaret = pdrBekleyenKoy(key, user.uid); else pdrBekleyenSil(key);
+    if (key === "pdr-records") {
+      let korunan = value;
+      try { korunan = await pdrGorusmeKorumasi(value, oncekiHam); } catch (e) { console.warn("Görüşme koruması atlandı:", e); }
+      // Bu arada daha yeni bir kayıt yapıldıysa eskisi onun üstüne yazmaz
+      const b = isaret && user ? pdrBekleyenOku(key, user.uid) : null;
+      if (b && b.k !== isaret) return { key, value };
+      if (korunan !== value) { value = korunan; yerelYaz(value); if (!yerelBasarili) { pdrBekleyenSil(key); isaret = null; } }
     }
+    if (user) pdrBulutaGonder(user.uid, key, value, isaret);
     return yerelBasarili ? { key, value } : (user ? { key, value } : null);
   },
   delete: async (key) => {
-    localStorage.removeItem("pdr__" + key);
+    localStorage.removeItem("pdr__" + key); pdrBekleyenSil(key);
     const user = pdrAuth.currentUser;
     if (user) {
       pdrDb.collection("users").doc(user.uid).collection("data").doc(key).delete().catch(() => {});
@@ -1855,6 +1906,27 @@ function pdrKalkanDene(metin) {
   const t = pdrKalkanMetin(String(metin || ""), o);
   return { metin: t, sizinti: pdrKalkanSizintiMetin(t), sayilar: { ogrenci: o.sayac, ...o.ek } };
 }
+// ===== AI HATA DİLİ =====
+// Claude'un İngilizce hata metinleri anlaşılır Türkçeye çevrilir; tanınmayan metin olduğu gibi kalır
+function pdrAiHataTr(m) {
+  const t = String((m && m.message) || m || "");
+  if (/credit balance is too low/i.test(t)) return "Claude kredin bitmiş. Anthropic Console → Billing'den kredi ekleyebilir ya da ücretsiz modeli / 🔒 Kapalı Sistem'i kullanabilirsin.";
+  if (/usage limits|spend limit|regain access/i.test(t)) return "Claude'un aylık harcama sınırına ulaşıldı. Sınır ay başında yenilenir; bu arada ücretsiz modeli / 🔒 Kapalı Sistem'i kullanabilirsin.";
+  if (/rate.?limit/i.test(t)) return "Kısa sürede çok istek gitti. Bir dakika bekleyip tekrar dene.";
+  if (/overloaded/i.test(t)) return "Claude şu an yoğun. Biraz sonra tekrar dene (Overloaded).";
+  if (/failed to fetch|networkerror|load failed/i.test(t)) return "İnternet bağlantısı kurulamadı. Bağlantını kontrol edip tekrar dene.";
+  if (/unexpected token|not valid json|unexpected end of json|json\.parse/i.test(t)) return "Yapay zekâ sunucusundan geçerli bir yanıt gelmedi. Biraz sonra tekrar dene.";
+  return t;
+}
+// Claude yanıtındaki metni verir; hata ya da boş yanıtta sessizce "" dönmek yerine hata fırlatır (boş kayıt oluşmasın)
+function pdrAiMetin(data) {
+  if (!data || data.error) throw new Error(pdrAiHataTr(data ? data.error : "Yapay zekâdan yanıt gelmedi."));
+  const t = (Array.isArray(data.content) ? data.content : []).map(b => (b && b.text) || "").join("");
+  if (!t.trim()) throw new Error("Yapay zekâ boş yanıt verdi. Tekrar dene.");
+  return t;
+}
+function pdrAiHataBildir(e) { console.warn("AI:", e); pdrUyariBandi("⚠️ Yapay zekâ işlemi yapılamadı: " + pdrAiHataTr(e) + " Hiçbir şey kaydedilmedi."); }
+
 // ===== AI SUNUCUSU KİMLİĞİ =====
 // Cloudflare sunucusu artık yalnızca giriş yapmış danışmana yanıt verir. İstek 401 / KIMLIK_GEREKLI ile
 // dönerse giriş belgesi eklenip bir kez daha gönderilir ve o sunucu hatırlanır (sonrakilere baştan eklenir).
@@ -1870,6 +1942,12 @@ function pdrKalkanDene(metin) {
     const m = String(girdi && girdi.url ? girdi.url : girdi).match(/^https:\/\/(pdr-api|pdr-asistan|pdr-gemini)\.hakanhas1989\.workers\.dev(?=[\/?#]|$)/);
     if (!m || !ayar) return asil(girdi, ayar);
     const ad = m[1];
+    const son = async (y) => {
+      if (ad !== "pdr-api") return y;
+      let d = null; try { const t = await y.clone().text(); if (t.length < 4000 && t.includes('"error"')) d = JSON.parse(t); } catch (e) {}
+      const eski = d && d.error && typeof d.error === "object" ? d.error.message : null, yeni = eski ? pdrAiHataTr(eski) : null;
+      return yeni && yeni !== eski ? new Response(JSON.stringify({ ...d, error: { ...d.error, message: yeni } }), { status: y.status, headers: { "Content-Type": "application/json" } }) : y;
+    };
     const kimlikle = async (taze) => {
       const u = pdrAuth.currentUser; if (!u) return null;
       const b = new Headers(ayar.headers || {}); b.set("Authorization", "Bearer " + await u.getIdToken(taze));
@@ -1882,11 +1960,11 @@ function pdrKalkanDene(metin) {
       try { r = await kimlikle(false); } catch (e) { yaz(oku().filter(x => x !== ad)); throw e; }
     }
     if (!r) r = await asil(girdi, ayar);
-    if (r.status !== 401) return r;
+    if (r.status !== 401) return son(r);
     let kod = ""; try { kod = (await r.clone().json()).error.kod; } catch (e) {}
     if (kod !== "KIMLIK_GEREKLI") return r;
     if (!biliniyor) yaz([...oku(), ad]);
-    return (await kimlikle(biliniyor)) || r;
+    const r2 = await kimlikle(biliniyor); return r2 ? son(r2) : r;
   };
 })();
 
@@ -7316,7 +7394,7 @@ function DevamsizlikEkrani({ ogrenciler, setOgrenciler, kademe, aktifYil, setTab
       riskTuru: "Devamsızlık", aciklama: `Devamsızlık: ${o.gun} gün (${o.tarih} itibarıyla)${o.neden && o.neden !== "Bilinmiyor" ? " — Neden: " + o.neden : ""}`,
       oncelik: o.gun >= 10 ? "Yüksek" : "Orta", tarih: today(),
     });
-    setAktifOgrenci({ name: o.studentName, className: o.className || "" });
+    setAktifOgrenci({ name: o.studentName, className: o.className || "", numara: o.numara || "" });
     setTab("risk");
   }
 
@@ -7646,7 +7724,7 @@ function DevamsizlikEkrani({ ogrenciler, setOgrenciler, kademe, aktifYil, setTab
           {devamsizOgrenciler.map(o => (
             <div key={pdrOgrAnahtar(o.studentName, o.className, o.numara)}
               style={{ display:"flex", flexDirection:"column", padding:"9px 12px", background:CARD, border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius: 12 }}>
-              <div onClick={()=>{ setAktifOgrenci({ name:o.studentName, className:o.className||"" }); setTab("ogrenciler"); }}
+              <div onClick={()=>{ setAktifOgrenci({ name:o.studentName, className:o.className||"", numara:o.numara||"" }); setTab("ogrenciler"); }}
                 style={{ display:"flex", justifyContent:"space-between", alignItems:"center", cursor:"pointer" }}>
                 <div>
                   <div style={{ display:"flex", alignItems:"center", gap:6 }}>
@@ -8050,7 +8128,7 @@ Yanıt biçimi:
     }),
   });
   const data = await res.json();
-  txt = (data.content && data.content[0] && data.content[0].text) || "";
+  txt = pdrAiMetin(data);
   }
   const j = JSON.parse((txt.match(/\{[\s\S]*\}/) || ["{}"])[0]);
   const duzelt = (o) => {
@@ -22159,7 +22237,7 @@ function ksEkranAyniOgr(el, o) { return el && ksSade(el.getAttribute("data-ad") 
 async function ksEkranSekme(anahtar, o) {
   ksEkranKontrol();
   if (!PDR_EKRAN.setTab) throw new Error("Ekran sürücüsü hazır değil.");
-  if (o && PDR_EKRAN.setAktifOgrenci) PDR_EKRAN.setAktifOgrenci({ name: o.name, className: o.className || "" });
+  if (o && PDR_EKRAN.setAktifOgrenci) PDR_EKRAN.setAktifOgrenci({ name: o.name, className: o.className || "", numara: o.numara || "" });
   PDR_EKRAN.setTab(anahtar);
   await ksEkranBekle(450);
   try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch (e) {}
@@ -22607,7 +22685,7 @@ ${kademe ? "Değerlendirmeyi öğrencinin yaş/gelişim dönemine uygun şekilde
     })
   });
   const data = await res.json();
-  return data.content?.[0]?.text || "";
+  return pdrAiMetin(data);
 }
 
 async function getDenemeAnalizi(studentName, gorusmeler, denemeGirilen, kutuphaneOzetleri = [], sinavTuru = "lgs") {
@@ -22681,7 +22759,7 @@ ${kutuphaneOzetleri.length > 0 ? "Kutuphane referanslarindan (varsa yonetmelik/m
     })
   });
   const data = await res.json();
-  return data.content?.[0]?.text || "";
+  return pdrAiMetin(data);
 }
 
 
@@ -22698,14 +22776,14 @@ async function getScoresFromNotes(studentName, notlar) {
     }),
   });
   const data = await res.json();
-  const text = data.content?.[0]?.text || "{}";
+  const text = pdrAiMetin(data);
   try {
     const clean = text.replace(/```json|```/g, "").trim();
     const parsed = JSON.parse(clean);
     const clamped = {};
     DIMENSIONS.forEach(d => { clamped[d.key] = Math.min(5, Math.max(1, Math.round(parsed[d.key] || 3))); });
     return clamped;
-  } catch { return { ...EMPTY_SCORES }; }
+  } catch { throw new Error("Yapay zekâ puanları okunamadı. Mevcut puanlar değiştirilmedi."); }
 }
 
 async function getP2Analiz({ studentName, className, sinavlar, d2, gecmisYillar, ilgiler, kariyer_hedef, aile_notu, gorusmeler, denemeGirilen, sinavTuru = "lgs" }) {
@@ -22775,7 +22853,7 @@ Sade, PDR diline uygun, somut yaz. Markdown kullanma.`;
     })
   });
   const data = await res.json();
-  return data.content?.[0]?.text || "";
+  return pdrAiMetin(data);
 }
 
 
@@ -23612,7 +23690,7 @@ Bundan sonra, YENI bir satirda, su formatta "Eksik Kalanlar" tespiti ekle:
   let data = null;
   try { data = await res.json(); } catch (e) { throw new Error("Yapay zekâ sunucusundan geçerli bir yanıt gelmedi (HTTP " + res.status + "). Biraz sonra tekrar dene; notun silinmedi."); }
   if (data && data.error) throw new Error("Yapay zekâ hatası: " + (data.error.message || data.error));
-  return data.content?.[0]?.text || "";
+  return pdrAiMetin(data);
 }
 
 async function getProfileAnalysis(studentName, className, scores, notes, kutuphaneOzetleri = []) {
@@ -23669,7 +23747,7 @@ Analiz yaparken:
     }),
   });
   const data = await res.json();
-  return data.content?.[0]?.text || "";
+  return pdrAiMetin(data);
 }
 
 // AI'nin, CAS Performans Testi'nin (PASS kuramına dayalı özgün tarama aracı)
@@ -23713,7 +23791,7 @@ Sade, profesyonel, PDR diline uygun yaz. Markdown veya JSON kullanma.`;
     }),
   });
   const data = await res.json();
-  return data.content?.[0]?.text || "";
+  return pdrAiMetin(data);
 }
 
 // ── Kağıt-Kalem Oturumlarda Davranışsal Gözlem İşaretleri ───────────────────
@@ -23776,7 +23854,7 @@ Sade, profesyonel, PDR diline uygun yaz. Markdown veya JSON kullanma. En fazla 1
     }),
   });
   const data = await res.json();
-  return data.content?.[0]?.text || "";
+  return pdrAiMetin(data);
 }
 
 // ── Storage ───────────────────────────────────────────────────────────────────
@@ -24913,7 +24991,7 @@ SADECE su formatta JSON dondur, baska hicbir sey yazma:
     }),
   });
   const data = await res.json();
-  const text = data.content?.[0]?.text || "{}";
+  const text = pdrAiMetin(data);
   try {
     const temiz = text.replace(/```json|```/g, "").trim();
     return JSON.parse(temiz).bulgular || [];
@@ -28648,7 +28726,7 @@ Analiz yaparken: Her boyutu ilgili teorik çerçeveden yorumla, hangi teoriden b
     }),
   });
   const data = await res.json();
-  return data.content?.[0]?.text || "";
+  return pdrAiMetin(data);
 }
 
 // ── Değerlendirme Bileşeni ────────────────────────────────────────────────────
@@ -28714,7 +28792,7 @@ function DegerlendirmeEkrani({ onTransfer, onClose, records, profiles, profiles2
   const [degOgrenciArama, setDegOgrenciArama] = useState("");
   useEffect(() => {
     if (aktifOgrenci?.name) setOgrenci({ ad: aktifOgrenci.name, sinif: aktifOgrenci.className || "" });
-  }, [aktifOgrenci?.name]);
+  }, [aktifOgrenci?.name, aktifOgrenci?.className]);
   const [aktif, setAktif] = useState(0);
   const [cevaplar, setCevaplar] = useState({});
   const [notlar, setNotlar] = useState({});
@@ -28731,11 +28809,12 @@ function DegerlendirmeEkrani({ onTransfer, onClose, records, profiles, profiles2
   }
 
   async function analizYap() {
-    setYukleniyor(true);
+    setYukleniyor(true); try {
     const sonuc = await getDegerlendirmeAnalysis(ogrenci.ad, ogrenci.sinif, cevaplar, notlar);
     setAnaliz(sonuc);
     setYukleniyor(false);
     setAdim("sonuc");
+  } catch (e) { pdrAiHataBildir(e); } finally { setYukleniyor(false); }
   }
 
   function aktarVeKaydet() {
@@ -29350,6 +29429,14 @@ function pdrSeciliOgr(liste, ad, aktif, alan) {
     if (uy) return uy;
   }
   return ayni[0];
+}
+// Ada göre güncel kaydı bulur. Maskeli soyadlarda aynı ad birden çok öğrencide olabilir: önce numara, sonra sınıf ayırır;
+// ayırt edilemiyorsa yanlış öğrenciyi seçmek yerine undefined döner.
+function pdrGuncelOgr(liste, ad, sinif, numara) {
+  const ayni = (liste || []).filter(o => o && o.name === ad); if (ayni.length <= 1) return ayni[0];
+  const no = String(numara || "").trim(), ks = (l) => l.length === 1 ? l[0] : undefined;
+  if (no) { const l = ayni.filter(o => String(o.numara || "").trim() === no); if (l.length === 1) return l[0]; if (l.length) return ks(l.filter(o => pdrAyniOgrenci(o.name, o.className, ad, sinif))) || l[0]; }
+  return sinif ? ks(ayni.filter(o => pdrAyniOgrenci(o.name, o.className, ad, sinif))) : undefined;
 }
 function pdrOgrAnahtar(name, className, numara) {
   const n = (name || "").trim();
@@ -42666,7 +42753,7 @@ function MudahalePlanEkrani({ kayitliListesi, aktifOgrenci, setAktifOgrenci, mud
   }
   async function handleAiPlan() {
     if (!seciliAd) return;
-    setAiLoading(true);
+    setAiLoading(true); try {
     const notlar = pdrGorusmeListesiMetni(ogrRec);
     const kutuphaneBaglam = await pdrKutuphaneBaglamGetir(kutuphane, `müdahale planı ${notlar}`);
     const kademeMetni = kademeBaglamMetni(kademe);
@@ -42695,7 +42782,7 @@ ${kademe ? "Planı öğrencinin yaş/gelişim dönemine uygun şekilde oluştur.
       })
     });
     const data = await res.json();
-    const analiz = data.content?.[0]?.text || "";
+    const analiz = pdrAiMetin(data);
     const hedefMatch = analiz.match(/HEDEF:\s*(.+)/);
     const adimlarMatch = analiz.match(/MÜDAHALE ADIMLARI:\s*([\s\S]+?)SÜRE:/);
     const sureMatch = analiz.match(/SÜRE:\s*(.+)/);
@@ -42706,6 +42793,7 @@ ${kademe ? "Planı öğrencinin yaş/gelişim dönemine uygun şekilde oluştur.
       sure: sureMatch ? sureMatch[1].trim() : f.sure
     }));
     setAiLoading(false);
+  } catch (e) { pdrAiHataBildir(e); } finally { setAiLoading(false); }
   }
 
   async function handleKaydet() {
@@ -43626,7 +43714,7 @@ function HatirlaticiEkrani({ kayitliListesi, aktifOgrenci, setAktifOgrenci, hati
 
   function handleDuzenle(h) {
     setSeciliAd(h.studentName);
-    setAktifOgrenci({ name: h.studentName, className: h.className || "" });
+    setAktifOgrenci({ name: h.studentName, className: h.className || "", numara: h.numara || "" });
     setForm({ metin: h.metin, tarih: h.tarih, tur: h.tur || "genel", ramTarihi: h.ramTarihi || "" });
     setDuzenlenenId(h.id);
     setFormAcik(true);
@@ -50060,7 +50148,7 @@ function SevkTakipEkrani({ kayitliListesi, aktifOgrenci, setAktifOgrenci, sevkle
   useEffect(() => {
     if (aktifOgrenci?.name) setForm(f=>({...f, studentName:aktifOgrenci.name, className:aktifOgrenci.className||""}));
     else setForm(f=>({...f, studentName:"", className:""}));
-  }, [aktifOgrenci?.name]);
+  }, [aktifOgrenci?.name, aktifOgrenci?.className, aktifOgrenci?.numara]);
 
   const inp = { width:"100%", padding:"9px 11px", border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius: 8, fontSize: 12.5, background:CARD, color:TEXT, outline:"none", boxSizing:"border-box", fontFamily:"inherit" };
   const lbl = { fontSize:11, fontWeight:600, color:MUTED, display:"block", marginBottom:4, textTransform:"uppercase" };
@@ -50241,7 +50329,7 @@ Resmi dil kullan, Markdown kullanma.`}]
       })
     });
     const data = await res.json().catch(() => ({}));
-    const metin = data.content?.[0]?.text || "";
+    const metin = pdrAiMetin(data);
     setAiRapor(metin || ("⚠️ Rapor oluşturulamadı" + (data.error ? ": " + (typeof data.error === "string" ? data.error : data.error.message || "") : ". İnternet bağlantısını kontrol edip tekrar dene.")));
   }
 
@@ -50478,7 +50566,7 @@ Kurallar: Tanı adı yazma, görüşmelerdeki gizli ayrıntıları (aile içi so
       })
     });
     const data = await res.json();
-    let metin = pdrMektupMdTemizle(data.content?.[0]?.text || "").trim();
+    let metin = pdrMektupMdTemizle(pdrAiMetin(data)).trim();
     if (kisaAnonim) metin = metin.split(kisaAnonim).join(seciliAd);
     if (!metin.trim()) { alert("Mektup oluşturulamadı: " + (data?.error?.message || data?.error || "AI boş yanıt verdi") + ". Biraz sonra yeniden deneyin ya da Kapalı Sistem taslağını kullanın."); return; }
     setMektup(metin); setDuzenle(false);
@@ -50914,7 +51002,7 @@ function OzetKarti({ ogrenci, ogrenciSinif, ogrRec, ogrP1, ogrP2, ogrRisk, denem
       denemeAvg, etkinlikHavuzu: ogrenciEtkinlikHavuzu(ogrenciSinif, kademe), kademe: kd, profil1: ogrP1 }));
   }
   async function handleHazirlikNotu() {
-    setHazirlikAiLoading(true);
+    setHazirlikAiLoading(true); try {
     const gorusmeler = pdrGorusmeListesiMetni(ogrRec, { limit: 8 });
     const mudahaleBolum = ogrMudahale.length > 0
       ? "Aktif Müdahale Planı: " + ogrMudahale.map(p => p.hedef).join(", ")
@@ -50959,8 +51047,9 @@ Kısa ve pratik yaz, Markdown kullanma.`}]
       })
     });
     const data = await res.json();
-    setHazirlikNotu(data.content?.[0]?.text || "");
+    setHazirlikNotu(pdrAiMetin(data));
     setHazirlikAiLoading(false);
+  } catch (e) { pdrAiHataBildir(e); } finally { setHazirlikAiLoading(false); }
   }
 
   return (
@@ -51428,7 +51517,7 @@ function IlerlemeYazisi({ ogrenci, ogrenciSinif, ogrRec, ogrP1, denemeGirilen, i
   }
 
   async function handleOlustur() {
-    setLoading(true);
+    setLoading(true); try {
 
     // Seans kronolojisi
     const seanslar = pdrSeansKronolojisi(ogrRec);
@@ -51487,8 +51576,9 @@ Sade, klinik ama sıcak bir dil kullan. Markdown kullanma.`}]
       })
     });
     const data = await res.json();
-    setYazi(data.content?.[0]?.text || "");
+    setYazi(pdrAiMetin(data));
     setLoading(false);
+  } catch (e) { pdrAiHataBildir(e); } finally { setLoading(false); }
   }
 
   return (
@@ -53120,7 +53210,7 @@ Seans Hazırlık Notu: ${ogrHazirlik || "Henüz oluşturulmamış"}
 
   async function handleGenel() {
     if (!seciliAd) return;
-    setLoading(true);
+    setLoading(true); try {
     const veri = tumVeriHazirla(seciliAd, seciliSinif);
     const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", {
       method:"POST", headers:{"Content-Type":"application/json"},
@@ -53153,17 +53243,18 @@ Akademik ama sıcak, yapıcı bir dil kullan. Markdown kullanma.`}]
       })
     });
     const data = await res.json();
-    const cevap = data.content?.[0]?.text || "";
+    const cevap = pdrAiMetin(data);
     const yeniKayit = { id: uid(), tarih: today(), tip: "genel", soru: "Genel Süpervizyon", cevap };
     const updated = pdrSozlukYaz(profNotlari, seciliAd, seciliSinif, [yeniKayit, ...(pdrSozlukOku(profNotlari, seciliAd, seciliSinif)||[])]);
     setProfNotlari(updated);
     await saveProfNotlari(updated);
     setLoading(false);
+  } catch (e) { pdrAiHataBildir(e); } finally { setLoading(false); }
   }
 
   async function handleSoru() {
     if (!seciliAd || !soru.trim()) return;
-    setLoading(true);
+    setLoading(true); try {
     const veri = tumVeriHazirla(seciliAd, seciliSinif);
     const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", {
       method:"POST", headers:{"Content-Type":"application/json"},
@@ -53178,13 +53269,14 @@ Bu soruyu tüm verileri ve Dr. Ayşe Kara'nın değerlendirmelerini göz önünd
       })
     });
     const data = await res.json();
-    const cevap = data.content?.[0]?.text || "";
+    const cevap = pdrAiMetin(data);
     const yeniKayit = { id: uid(), tarih: today(), tip: "soru", soru, cevap };
     const updated = pdrSozlukYaz(profNotlari, seciliAd, seciliSinif, [yeniKayit, ...(pdrSozlukOku(profNotlari, seciliAd, seciliSinif)||[])]);
     setProfNotlari(updated);
     await saveProfNotlari(updated);
     setSoru("");
     setLoading(false);
+  } catch (e) { pdrAiHataBildir(e); } finally { setLoading(false); }
   }
 
   const inp = { width:"100%", padding:"9px 11px", border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius: 8, fontSize: 12.5, background:CARD, color:TEXT, outline:"none", boxSizing:"border-box", fontFamily:"inherit" };
@@ -53395,7 +53487,7 @@ function ProfCevapAlani({ konusmaId, seciliAd, seciliSinif, oncekiVeri, profNotl
 
   async function handleCevapGonder() {
     if (!cevap.trim()) return;
-    setLoading(true);
+    setLoading(true); try {
     const res = await fetch("https://pdr-api.hakanhas1989.workers.dev", {
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({
@@ -53413,7 +53505,7 @@ Bu bilgiyi de göz önünde bulundurarak değerlendirmeni güncelle ve derinleş
       })
     });
     const data = await res.json();
-    const yeniCevap = data.content?.[0]?.text || "";
+    const yeniCevap = pdrAiMetin(data);
     const yeniKayit = {
       id: uid(), tarih: today(), tip: "takip",
       soru: "Takip cevabı: " + cevap.substring(0,50) + "...",
@@ -53425,6 +53517,7 @@ Bu bilgiyi de göz önünde bulundurarak değerlendirmeni güncelle ve derinleş
     setCevap("");
     setGoster(false);
     setLoading(false);
+  } catch (e) { pdrAiHataBildir(e); } finally { setLoading(false); }
   }
 
   if (!goster) return (
@@ -53854,6 +53947,11 @@ function OgrenciYonetim({
   const [planAc, setPlanAc] = useState(false);
   // Başka ekrandan "şu öğrencinin şu sekmesini aç" isteği geldiyse uygula
   useEffect(() => { if (window.__ogrSekmeBekleyen && seciliOgrenci) { setAktifSekme(window.__ogrSekmeBekleyen); window.__ogrSekmeBekleyen = null; } }, [seciliOgrenci, aktifOgrenci?.name, aktifOgrenci?.className]);
+  // Aynı öğrenci zaten açıkken başka sekmesi istendiyse (öğrenci değişmediği için yukarıdaki çalışmaz)
+  useEffect(() => {
+    const h = () => { if (window.__ogrSekmeBekleyen) { setAktifSekme(window.__ogrSekmeBekleyen); window.__ogrSekmeBekleyen = null; } };
+    window.addEventListener("pdr-ogr-sekme", h); return () => window.removeEventListener("pdr-ogr-sekme", h);
+  }, []);
   const [sinifFiltre, setSinifFiltre] = useState("Tümü");
   // Hangi öğrenciye tıklayıp profiline girildiğini saklıyoruz — geri
   // dönüldüğünde doğrudan O ÖĞRENCİNİN satırını scrollIntoView ile
@@ -53972,7 +54070,7 @@ function OgrenciYonetim({
   // girmek/düzeltmek isteyen danışmanlar için ayrı bir yol. "manuel" işareti
   // eklenir ki ileride toplu içe aktarma bu değeri sessizce ezmesin.
   async function handleGdoManuelKaydet() {
-    const deger = gdoDegeri.trim();
+    const deger = gdoDegeri.trim().replace(",", ".");
     if (!deger || isNaN(parseFloat(deger))) return;
     const net = parseFloat(deger);
     // Excel'den içe aktarımda hem "ortalama" HEM "risk" alanı birlikte
@@ -54189,12 +54287,15 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
   async function handleOgrenciEkle() {
     if (!yeniForm.studentName.trim()) return;
     const maskeliAd = pdrSoyadMaskele(yeniForm.studentName.trim());
+    // Aynı öğrenci (ya da aynı sınıfta aynı numara) ikinci kez eklenirse kayıtlar birbirine karışır: önce sorulur
+    const varOlan = ogrenciler.find(o => (!o.yil || o.yil === aktifYil) && (yeniForm.className || yeniForm.numara) && pdrAyniOgrenci(o.studentName, o.className, maskeliAd, yeniForm.className, o.numara, yeniForm.numara));
+    if (varOlan && !window.confirm(`⚠️ Bu öğrenci zaten kayıtlı görünüyor:\n\n${varOlan.studentName} · ${varOlan.className || "sınıf yok"}${varOlan.numara ? " · No: " + varOlan.numara : ""}\n\nYine de eklersen görüşme ve deneme kayıtları birbirine karışabilir. Farklı bir öğrenciyse numarayı kontrol et.\n\nYine de eklensin mi?`)) return;
     const yeni = { id: uid(), ...yeniForm, studentName: maskeliAd, yil: aktifYil, tarih: today() };
     const updated = [yeni, ...ogrenciler];
     setOgrenciler(updated);
     await saveOgrenciler(updated);
     setSeciliOgrenci(maskeliAd);
-    if(setAktifOgrenci) setAktifOgrenci({ name: maskeliAd, className: yeniForm.className });
+    if(setAktifOgrenci) setAktifOgrenci({ name: maskeliAd, className: yeniForm.className, numara: yeniForm.numara || "" });
     setYeniForm({ studentName:"", className:"", numara:"" });
     setFormAcik(false);
   }
@@ -54406,7 +54507,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                                   {h.kayitlar.map(k => {
                                     const anahtar = pdrOgrAnahtar(k.studentName, k.className, k.numara);
                                     return (
-                                  <div key={k.id} data-pdr-ogrenci-satir={anahtar} onClick={() => { donulecekOgrenciRef.current = anahtar; setSeciliOgrenci(k.studentName); if(setAktifOgrenci) setAktifOgrenci({ name:k.studentName, className:k.className||"" }); }}
+                                  <div key={k.id} data-pdr-ogrenci-satir={anahtar} onClick={() => { donulecekOgrenciRef.current = anahtar; setSeciliOgrenci(k.studentName); if(setAktifOgrenci) setAktifOgrenci({ name:k.studentName, className:k.className||"", numara:k.numara||"" }); }}
                                     style={{ background:BG, border:`1px solid ${k.tekrarli ? "#E8C9A0" : BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius: 12, padding:"9px 12px", display:"flex", alignItems:"center", gap:8, cursor:"pointer" }}>
                                     <span style={{ flexShrink:0, lineHeight:1.2, textAlign:"center" }}>
                                       <span style={{ display:"block", fontSize: 11, color:MUTED }}>{k.date}</span>
@@ -54550,7 +54651,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                 <div key={pdrOgrAnahtar(o.studentName, o.className, o.numara)} data-pdr-ogrenci-satir={pdrOgrAnahtar(o.studentName, o.className, o.numara)} style={{ background:CARD, border:`1px solid ${BORDER}`,boxShadow:"0 4px 12px rgba(20,40,32,0.14), 0 1px 3px rgba(20,40,32,0.10)", borderRadius:12, padding:"10px 14px", display:"flex", flexDirection:"column", gap:6 }}>
                   <div style={{ display:"flex", alignItems:"center", gap:8 }}>
                     {/* Tıklanabilir alan: avatar + isim/sınıf/no */}
-                    <div onClick={() => { donulecekOgrenciRef.current = pdrOgrAnahtar(o.studentName, o.className, o.numara); setSeciliOgrenci(o.studentName); if(setAktifOgrenci) setAktifOgrenci({ name: o.studentName, className: o.className || "" }); }}
+                    <div onClick={() => { donulecekOgrenciRef.current = pdrOgrAnahtar(o.studentName, o.className, o.numara); setSeciliOgrenci(o.studentName); if(setAktifOgrenci) setAktifOgrenci({ name: o.studentName, className: o.className || "", numara: o.numara || "" }); }}
                       style={{ display:"flex", alignItems:"center", gap:10, flex:1, cursor:"pointer", minWidth:0 }}>
                       <div style={{ width:34, height:34, borderRadius:"50%", background:ACCENT_LIGHT, color:ACCENT, display:"flex", alignItems:"center", justifyContent:"center", fontWeight:800, fontSize:14, flexShrink:0 }}>
                         {o.studentName.charAt(0).toUpperCase()}
@@ -54929,7 +55030,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                     </div>
                   </div>
                   <div style={{display:"flex", flexWrap:"wrap", gap:4}}>
-                    {Object.entries(sinif7Data.denemeler).map(([no, d]) => {
+                    {Object.entries(sinif7Data.denemeler || {}).map(([no, d]) => {
                       const net = d.toplam_net;
                       const c = net>=55?"#1A8C5B":net>=30?"#B45309":"#C0392B";
                       const bg = net>=55?"#E6F5EE":net>=30?"#FDF6E3":"#FDECEA";
@@ -59950,7 +60051,7 @@ function LgsNetAralikKarti({ ogrenciler, denemeler, aktifYil }) {
   const btn = { flex: 1, padding: "9px 4px", borderRadius: 12, border: "none", color: "#fff", fontSize: 12, fontWeight: 800, cursor: "pointer" };
   return (<div data-testid="lgs-net-aralik" style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 12, padding: 12, marginBottom: 10 }}>
     <button onClick={() => setAcik(a => !a)} style={{ width: "100%", background: "none", border: "none", padding: 0, textAlign: "left", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-      <span style={{ fontSize: 12.5, fontWeight: 800, color: ACCENT }}>🎯 Net Aralığına Göre Çalışma Programı (0–30 · 30–50 · 50–70 · 70+)</span><span style={{ fontSize: 11, color: MUTED }}>{acik ? "▲ Kapat" : "▼ Aç"}</span></button>
+      <span style={{ fontSize: 12.5, fontWeight: 800, color: ACCENT }}>🎯 Net Aralığına Göre Çalışma Programı (0–30 · 30–50 · 50–70 · 70+)</span><span style={{ fontSize: 11, color: MUTED, whiteSpace: "nowrap", flex: "none", marginLeft: 8 }}>{acik ? "▲ Kapat" : "▼ Aç"}</span></button>
     {acik && <div style={{ marginTop: 8 }}>
       <div style={{ fontSize: 11, color: MUTED, lineHeight: 1.5, marginBottom: 8 }}>Öğrenciye hitap eden, isimsiz program: aralığın asıl engeli, altın kurallar, bırak / yerine başla, ders ders odak (🎯 son 3 LGS), haftalık program, deneme stratejisi, kendi kendine konuşma, net haritası. Aralık son 3 denemenin ortancasına göre önerilir; sınırdaki öğrenciye komşu aralığı da verebilirsin.</div>
       {subeler.length > 0 && <label style={{ fontSize: 11, color: TEXT, display: "flex", alignItems: "center", gap: 6, marginBottom: 8 }}>Grup:
@@ -61697,7 +61798,7 @@ function DenemeTabip({ denemeler, setDenemeler, kayitliListesi, aktifOgrenci, se
               </div>
             </div>
             <div style={{display:"flex", flexWrap:"wrap", gap:4}}>
-              {Object.entries(sinif7Data.denemeler).map(([no, d]) => {
+              {Object.entries(sinif7Data.denemeler || {}).map(([no, d]) => {
                 const net = d.toplam_net;
                 const c = net>=55?"#1A8C5B":net>=30?"#B45309":"#C0392B";
                 const bg = net>=55?"#E6F5EE":net>=30?"#FDF6E3":"#FDECEA";
@@ -63588,11 +63689,11 @@ function ProfilMerkez({
   useEffect(() => {
     if (aktifOgrenci?.name) {
       setSeciliAd(aktifOgrenci.name); setSeciliSinif(aktifOgrenci.className || "");
-      setSeciliNumara(kayitliListesi.find(o => pdrAyniOgrenci(o.name, o.className, aktifOgrenci.name, aktifOgrenci.className))?.numara || "");
+      setSeciliNumara(aktifOgrenci.numara || kayitliListesi.find(o => pdrAyniOgrenci(o.name, o.className, aktifOgrenci.name, aktifOgrenci.className))?.numara || "");
     } else {
       setSeciliAd(""); setSeciliSinif(""); setSeciliNumara("");
     }
-  }, [aktifOgrenci?.name]);
+  }, [aktifOgrenci?.name, aktifOgrenci?.className, aktifOgrenci?.numara]);
 
   // Form state
   const [profForm, setProfForm] = useState({ notes:"", scores:{...EMPTY_SCORES}, analysis:"" });
@@ -63680,8 +63781,9 @@ function ProfilMerkez({
       mevcutP1?.analysis ? "ÖNCEKİ ANALİZ:\n" + mevcutP1.analysis : ""
     ].filter(Boolean).join("\n\n");
 
-    setScoresLoading(true);
+    setScoresLoading(true); try {
     const aiSkorlar = await getScoresFromNotes(pdrAnonimKimlik(seciliAd, seciliSinif, seciliNumara), notlar);
+    if (!aiSkorlar || !DIMENSIONS.some(d => Number(aiSkorlar[d.key]) > 0)) throw new Error("Yapay zekâ puanları okunamadı. Mevcut puanlar değiştirilmedi.");
 
     // Ağırlıklı ortalama: görüşme notu varsa %60 AI, %40 değerlendirme; yoksa %100 AI
     let finalSkorlar = aiSkorlar;
@@ -63696,7 +63798,7 @@ function ProfilMerkez({
 
     setProfForm(f => ({ ...f, scores: finalSkorlar }));
     setScoresSet(true);
-    setScoresLoading(false);
+    } catch (e) { pdrAiHataBildir(e); } finally { setScoresLoading(false); }
   }
 
   // 🔒 Kapalı Sistem (yapay zekâsız, cihaz içi) — notlardan puan, P1 ve P2 analizi
@@ -67184,12 +67286,12 @@ function RecordCard({ rec, records, onDelete, onUpdate, bdtAnaliz, setBdtAnaliz,
   // kayitliListesi'nden taze okunan GÜNCEL sınıf/numara ile kaydediyoruz;
   // aksi halde kayıt "kayboluyormuş" gibi görünüyordu (aslında kaydediliyor
   // ama eski sınıf etiketiyle, güncel görünüme hiç düşmüyordu).
-  const guncelOgr = kayitliListesi?.find(o => o.name === rec.studentName);
+  const guncelOgr = pdrGuncelOgr(kayitliListesi, rec.studentName, rec.className, rec.numara);
   const guncelSinif = guncelOgr?.className || rec.className;
   const guncelNumara = guncelOgr?.numara || rec.numara;
   // Düzenlenen kayıt + (grup görüşmesiyse) diğer katılımcılar, güncel sınıf/numaralarıyla
   const pdrDuzenleKatilimcilar = () => [{ name: rec.studentName, className: guncelSinif, numara: guncelNumara },
-    ...(rec.grupKatilimcilari || []).map(ad => { const o = kayitliListesi?.find(x => x.name === ad); const r2 = (records || []).find(r => r.studentName === ad && r.date === rec.date);
+    ...(rec.grupKatilimcilari || []).map(ad => { const r2 = (records || []).find(r => r.studentName === ad && r.date === rec.date); const o = pdrGuncelOgr(kayitliListesi, ad, r2?.className, r2?.numara);
       return { name: ad, className: o?.className || r2?.className || "", numara: o?.numara || r2?.numara || "" }; })];
 
   // AI ile Özeti Güncelle — daha önce (ilk görüşme notu eklenirken) AI
@@ -67203,7 +67305,7 @@ function RecordCard({ rec, records, onDelete, onUpdate, bdtAnaliz, setBdtAnaliz,
   // ikisi de burada da aynı şekilde öneri olarak çıkıyor.
   async function handleAiRewrite() {
     if (!editForm.raw.trim()) return;
-    setAiLoading(true);
+    setAiLoading(true); try {
     const tamCevap = await getAISummary(pdrOzetMetniKur(editForm.raw,
       pdrGorusmeGecmisiMetni(records, rec.studentName, rec.className, rec.numara, rec.id)), rec.studentName, editForm.meetingType || rec.meetingType);
     // Özet ==alt çizgi== ve !!kırmızı!! işaretleriyle gelir: metin temiz kaydedilir, işaretli hâli "bicimli" alanında tutulur
@@ -67265,6 +67367,7 @@ function RecordCard({ rec, records, onDelete, onUpdate, bdtAnaliz, setBdtAnaliz,
       setOnerilenUyumDuzenle(null);
     }
     setAiLoading(false);
+  } catch (e) { pdrAiHataBildir(e); } finally { setAiLoading(false); }
   }
 
   function handleBdtOneriToggle(index) {
@@ -68748,22 +68851,22 @@ const SEMA_DALLARI = [
 // gösterilir. Yeni bir özellik eklendiğinde buraya da bir satır eklenmeli.
 // yeni: true olanlar "YENİ" rozetiyle görünür.
 // Şema en son güncellendiği tarih — içerik değiştirildiğinde bu da güncellenmeli.
-const SEMA_GUNCELLEME = "7 Aralık 2026";
+const SEMA_GUNCELLEME = "26 Aralık 2026";
 const SEMA_ICERIK = {
-  ogrenciler: [["Öğrenci ekle, sınıf listesi / Excel yükle"], ["Soyadı otomatik maskeleme"], ["Akademik yıl seçimi, yıl sonu sınıf atlatma"], ["Akıllı arama: soyadı, kelime sırası, Türkçe harfsiz yazım; tam soyad maskeli adla eşleşir", true], ["Öğrenci kartı: canlı özet ve hedef okul (en çok 5)"], ["LGS Ön Görüşme Formu: yazdır, ekranda doldur, fotoğraftan oku"], ["Formlar sekmesi: form ile görüşmelerin takibi"], ["Öğrenci özeti: İçsel harita (Hangi katta?) — figür, kat geçmişi, isteğe bağlı AI değerlendirmesi", true], ["Alt sekmelerde kayıt sayısı rozeti", true], ["Veli Görüşme Formu: yazdır, ekranda doldur, fotoğraftan oku; aile sistemleri sayfası", true], ["Bütünleştirme Takip Formu (kaynaştırma öğrencileri)", true]],
-  profil_merkez: [["Profil 1 ve Profil 2 (yazılı puanları, yıl sonu ortalamaları)"], ["Düzenlenebilir PDR profil raporu (PDF)"], ["Özet Rapor: 2 sayfa grafik ve tablo"], ["Profil 1: puanlamada kullanılan görüşmeler listesi", true], ["Profil 2: ilgi alanı ve kariyer hedefi görüşme notlarından", true], ["Yazılı notlar: 2. dönem ve yıl sonu", true], ["Rapor: İçsel Harita bölümü, iki yana yaslı metin ve heceleme", true], ["Rapor PDF paylaş / mail (ad yerine numara seçeneği)", true]],
-  sinif_profili: [["Sınıf listesi ve genel durum"], ["Öncelik Listesi"], ["Risk Haritası (MEB formu)"], ["Risk Haritası: Google Form yanıtlarını Excel/CSV ile yükleme"], ["Net Tablosu + Grafiği yazdır"], ["Sınıf Haritası (görüşülenler)"], ["Kaynaştırma tablosu"]],
+  ogrenciler: [["Öğrenci ekle, sınıf listesi / Excel yükle"], ["Soyadı otomatik maskeleme"], ["Akademik yıl seçimi, yıl sonu sınıf atlatma"], ["Akıllı arama: soyadı, kelime sırası, Türkçe harfsiz yazım; tam soyad maskeli adla eşleşir"], ["Öğrenci kartı: canlı özet ve hedef okul (en çok 5)"], ["LGS Ön Görüşme Formu: yazdır, ekranda doldur, fotoğraftan oku"], ["Formlar sekmesi: form ile görüşmelerin takibi"], ["Öğrenci özeti: İçsel harita (Hangi katta?) — figür, kat geçmişi, isteğe bağlı AI değerlendirmesi"], ["Alt sekmelerde kayıt sayısı rozeti"], ["Veli Görüşme Formu: yazdır, ekranda doldur, fotoğraftan oku; aile sistemleri sayfası"], ["Bütünleştirme Takip Formu (kaynaştırma öğrencileri)"], ["LGS Analizi sekmesi: denemeler, beceri ve konu, soru otopsisi, tempo, sınav nabzı, kaygı işaretleri, AI koç", true], ["👤 Öğrenciyle Bak: görüşmede gösterilecek sade ekran ve Deneme Karnem PDF'i", true], ["Alan ve Meslek Keşfi, Meslek Uyum Kartı (79 meslek)", true], ["DORUK Sınav Performans Programı (8 oturum)", true], ["Sınav Laboratuvarı: seçili denemeyi hareketli izle", true], ["Görüşme planı: süreç hedefi, sonraki görüşmenin gündemi, nottan ya da AI ile öneri", true]],
+  profil_merkez: [["Profil 1 ve Profil 2 (yazılı puanları, yıl sonu ortalamaları)"], ["Düzenlenebilir PDR profil raporu (PDF)"], ["Özet Rapor: 2 sayfa grafik ve tablo"], ["Profil 1: puanlamada kullanılan görüşmeler listesi"], ["Profil 2: ilgi alanı ve kariyer hedefi görüşme notlarından"], ["Yazılı notlar: 2. dönem ve yıl sonu"], ["Rapor: İçsel Harita bölümü, iki yana yaslı metin ve heceleme"], ["Rapor PDF paylaş / mail (ad yerine numara seçeneği)"]],
+  sinif_profili: [["Sınıf listesi ve genel durum"], ["Öncelik Listesi"], ["Risk Haritası (MEB formu)"], ["Risk Haritası: Google Form yanıtlarını Excel/CSV ile yükleme"], ["Net Tablosu + Grafiği yazdır"], ["Sınıf Haritası (görüşülenler)"], ["Kaynaştırma tablosu"], ["Öğretmen Raporu (PDF): sınıfın deneme durumu ve rehberlik önerileri", true]],
   devamsizlik: [["Devamsızlık kaydı, 12 neden kategorisi"], ["Ani artış uyarısı"], ["Fotoğraf / ekran görüntüsünden yükleme (cihazda okuma, isim karartma)"]],
-  yeni: [["AI özetli görüşme notu"], ["Grup görüşmesi: öğrenciye özel not ve alt konu"], ["Konu + alt konu (Özel Eğitim dahil)"], ["Form ile görüşme: ilk görüşme, zorbalık, kriz, sınav kaygısı…"], ["Ölçüme dayalı takip: iyi oluş ve seans uyumu"], ["Bilgi kaynağı ayrımı (öğrenci / veli / öğretmen)"], ["Nottan hedef okul ve net yakalama"], ["BDT / Bireyi Tanıma / Uyum otomatik tespiti"], ["Bölümlü not: türe göre bölümler, hazır ifadeler, güçlü yanlar, ödev takibi", true], ["Defter fotoğrafından doldurma: isim yerleri karalanır, en çok 4 sayfa", true], ["Görüşme rehberi: hazırlık kartı ve hızlı işaret çipleri", true], ["Notlarda vurgular ve AI ile biçimlendir (metin değişirse reddedilir)", true], ["AI Özetle: Değerlendirme paragrafı ve hedef okul farkı", true], ["Grup görüşmesi: ortak not değişince diğer katılımcılara da işlenir", true]],
+  yeni: [["AI özetli görüşme notu"], ["Grup görüşmesi: öğrenciye özel not ve alt konu"], ["Konu + alt konu (Özel Eğitim dahil)"], ["Form ile görüşme: ilk görüşme, zorbalık, kriz, sınav kaygısı…"], ["Ölçüme dayalı takip: iyi oluş ve seans uyumu"], ["Bilgi kaynağı ayrımı (öğrenci / veli / öğretmen)"], ["Nottan hedef okul ve net yakalama"], ["BDT / Bireyi Tanıma / Uyum otomatik tespiti"], ["Bölümlü not: türe göre bölümler, hazır ifadeler, güçlü yanlar, ödev takibi"], ["Defter fotoğrafından doldurma: isim yerleri karalanır, en çok 4 sayfa"], ["Görüşme rehberi: hazırlık kartı ve hızlı işaret çipleri"], ["Notlarda vurgular ve AI ile biçimlendir (metin değişirse reddedilir)"], ["AI Özetle: Değerlendirme paragrafı ve hedef okul farkı"], ["Grup görüşmesi: ortak not değişince diğer katılımcılara da işlenir"], ["Öğretmen görüşmesi türü ayrı sayılır", true], ["Serbest nottan bölümlü notu doldurma", true]],
   hatirlatici: [["Metinden tarih algılama (\"haftaya çarşamba\")"], ["Sabah ve öğleden sonra telefon bildirimi"], ["Hassas hatırlatma metni şifreli saklanır"]],
-  gorusme_takvimi: [["Ay / hafta görünümü"], ["Veli ve öğretmen görüşmeleri de sayılır", true]],
-  mudahale: [["AI destekli bireysel plan"], ["Oturum takibi ve Gelişim Hızı"], ["Müdahale programlarından oturum önerisi"], ["Tüm kütüphaneden ihtiyaca göre en çok 5 oturum önerisi", true]],
-  belgeler: [["Sevk yazısı, dönem raporu, veli mektubu"], ["Bütün yazdırılabilir sayfalarda Paylaş / Mail (PDF cihazda üretilir)", true]],
+  gorusme_takvimi: [["Ay / hafta görünümü"], ["Veli ve öğretmen görüşmeleri de sayılır"]],
+  mudahale: [["AI destekli bireysel plan"], ["Oturum takibi ve Gelişim Hızı"], ["Müdahale programlarından oturum önerisi"], ["Tüm kütüphaneden ihtiyaca göre en çok 5 oturum önerisi"]],
+  belgeler: [["Sevk yazısı, dönem raporu, veli mektubu"], ["Bütün yazdırılabilir sayfalarda Paylaş / Mail (PDF cihazda üretilir)"], ["Bütün PDF ve çıktılarda beyin logosu", true]],
   etki_analizi: [["Müdahale/grup çalışmasının ön-son test puanlarıyla etki analizi"], ["Anlamlılık, etki büyüklüğü, öğrenci bazında güvenilir değişim"], ["Rapora hazır metin, grafik ve yazdırma"]],
   evrak_takip: [["Yıl boyu evrak listesi, hedef tarih, geciken/yaklaşan uyarısı"], ["Programdaki kayıtlardan ipucu (risk haritası, sevk, görüşme sayıları)"]],
-  net_haritasi: [["Net gelişimi ve kazanım trendi"], ["Hata tipi ve boş bırakma analizi"], ["Yanlış Analizi kalıcı, geçmişi tutuluyor"], ["Belgeden okunan netler Deneme'ye de kaydedilir"], ["Deneme Değerlendirme Raporu"], ["Hata haritası: yanlış nedenleri tüm denemelerde, haftanın önceliği, son 3 deneme gidişatı", true]],
-  konu_haritasi: [["Konu bazlı çalışma takibi, 8. sınıf 266 kazanım"], ["Konu başına beklenen soru ve öncelik listesi"], ["Bu hafta derslerde (tahmini) + kitap sayfası; Din Kültürü ve İngilizce dahil", true], ["LGS Beceri Haritası (17 beceri)"], ["Ön Koşul Köprüsü ve psikoeğitim rehberi"], ["Geçmiş LGS 2022–2026: Çözdür ve beceri analizi"], ["MEBİ denemeleri ve MEB örnek soruları analizi"], ["Tahmin paneli ve 2027 LGS Tahmini Deneme"], ["Soru üzerinde çözüm yolu (AI / Gemini)"], ["Ders Kitabı analizi (6 ders): kavram ve sayfaya göre çıkmış soru"], ["MEB Yaprak Testleri: 68 test, 1031 soru analizi"], ["Soru 'neden' kutusu: zorlaştıran etkenler, seçenek yakınlığı"], ["Kitaptan Tekrar Planı (deneme yanlışlarına göre)"], ["2026-27 Kasım örnek soruları ve MEBİ Kasım denemesi", true]],
-  deneme: [["Deneme sonuçları, toplu Excel"], ["Geçmiş dönem ortalaması, yüzdelik dilim"], ["Net Yükseltme Kontrol Listesi"], ["LGS Çalışma Programı (kişisel, haftalık)"], ["Aylık Çalışma Programı (Kolay / Orta / Zor)"], ["MEBİ sonuç Excel/PDF yükleme: ders ders doğru-yanlış-boş, sözel ve sayısal ayrı dosyalar birleşir (cihazda okunur)", true], ["Öğrenci deneme kartında doğru/yanlış/boş ve yorum; deneme gidişatı grafiği"], ["Net Aralığı Programı (0-30, 30-50, 50-70, 70+ öğrenci belgeleri)"], ["Deneme Karşılaştırma: yükselen / düşen öğrenciler, şube tablosu", true], ["Çalışma programı: hata konuları öncelikli, hedef okula göre aylık net", true]],
+  net_haritasi: [["Net gelişimi ve kazanım trendi"], ["Hata tipi ve boş bırakma analizi"], ["Yanlış Analizi kalıcı, geçmişi tutuluyor"], ["Belgeden okunan netler Deneme'ye de kaydedilir"], ["Deneme Değerlendirme Raporu"], ["Hata haritası: yanlış nedenleri tüm denemelerde, haftanın önceliği, son 3 deneme gidişatı"]],
+  konu_haritasi: [["Konu bazlı çalışma takibi, 8. sınıf 266 kazanım"], ["Konu başına beklenen soru ve öncelik listesi"], ["Bu hafta derslerde (tahmini) + kitap sayfası; Din Kültürü ve İngilizce dahil"], ["LGS Beceri Haritası (17 beceri)"], ["Ön Koşul Köprüsü ve psikoeğitim rehberi"], ["Geçmiş LGS 2022–2026: Çözdür ve beceri analizi"], ["MEBİ denemeleri ve MEB örnek soruları analizi"], ["Tahmin paneli ve 2027 LGS Tahmini Deneme"], ["Soru üzerinde çözüm yolu (AI / Gemini)"], ["Ders Kitabı analizi (6 ders): kavram ve sayfaya göre çıkmış soru"], ["MEB Yaprak Testleri: 68 test, 1031 soru analizi"], ["Soru 'neden' kutusu: zorlaştıran etkenler, seçenek yakınlığı"], ["Kitaptan Tekrar Planı (deneme yanlışlarına göre)"], ["2026-27 Kasım örnek soruları ve MEBİ Kasım denemesi"], ["Karma sorular: iki konuyu birlikte isteyenler", true], ["Tempo'da soyut metin / zihinde canlandırma karşılaştırması", true]],
+  deneme: [["Deneme sonuçları, toplu Excel"], ["Geçmiş dönem ortalaması, yüzdelik dilim"], ["Net Yükseltme Kontrol Listesi"], ["LGS Çalışma Programı (kişisel, haftalık)"], ["Aylık Çalışma Programı (Kolay / Orta / Zor)"], ["MEBİ sonuç Excel/PDF yükleme: ders ders doğru-yanlış-boş, sözel ve sayısal ayrı dosyalar birleşir (cihazda okunur)"], ["Öğrenci deneme kartında doğru/yanlış/boş ve yorum; deneme gidişatı grafiği"], ["Net Aralığı Programı (0-30, 30-50, 50-70, 70+ öğrenci belgeleri)"], ["Deneme Karşılaştırma: yükselen / düşen öğrenciler, şube tablosu"], ["Çalışma programı: hata konuları öncelikli, hedef okula göre aylık net"], ["Okul Raporu (PDF): müdür ve müdür yardımcısı için", true], ["LGS 2026 gerçek puan formülü ve 'Netim artarsa ne olur?'", true], ["Deneme zorluğu Türkiye sıralamasından; 'Bu hangi sınav?' seçimi", true]],
   kazanimlar: [["Etkinlik kartından ilgili PDF sayfasına git"], ["Sınıf rehberlik planı: bu hafta / sıradaki etkinlik kartı"]],
   testler: [["Burdon Dikkat Testi"], ["D2, Frankfurter, Stroop, Çeldiricili Dikkat (ÇDT)"], ["Okul Olgunluğu Taraması, Sesli Okuma Akıcılığı"], ["Bender, Frostig, Gesell, Porteus"], ["WISC-R, Cattell 2A/3A, Metropolitan, Goodenough-Harris"], ["Bir İnsan Çiz (Koppitz), Louisa Düss"], ["SCAS-Çocuk, CDI, Beck, Conners, BEİER"], ["Mesleki Eğilim, Kuder, 16PF"], ["BİLPRO, CAS, otizm taraması, ÖÖG ön-tarama"], ["Dikkat Güçlendirme, Okuma-Yazma Destek, Kaynaştırma (BEP)"], ["Düzey taramaları (grafikli analiz)"], ["Tekrarlanan testlerde değişim karşılaştırması"], ["Tarama Sonuçları sütunu (ders bazında işlevsel düzey)"], ["Boş form yazdır: ÖÖG, CAST, PASS, SCAS, Sınav Kaygısı…"]],
   risk: [["Risk listesi ve vaka adımları"], ["Birleşik Sinyal, Takip Boşluğu, Veli Görüşülmedi"], ["AI / Manuel sonuç değerlendirmesi"]],
@@ -68774,14 +68877,14 @@ const SEMA_ICERIK = {
   turbo_pilot: [["12 oturumluk bireysel DEHB programı (5-8. sınıf)"], ["Oturum planı, köprü soruları, hafta görevi"], ["Ekranda 5 öz düzenleme oyunu"], ["Pilot puanı ve Günlük Rapor Kartı grafiği"], ["Hedef davranış ön / ara / son"], ["Veliye haftalık not çıktısı"]],
   oog_mudahale: [["4 seviye, okuma-yazma + matematik (48 ünite)"], ["Tablette çalışma modu"], ["Kâğıt-kalem formu ve cevap anahtarı"], ["PASS/CAS eşleştirme, BEP hedef karşılıkları"], ["Oturum kâğıdı ve veli ev kartı PDF"], ["DDK ilerleme grafiği ve karar kuralı"]],
   prof_danisma: [["Süpervizyon soru-cevap"], ["Asistan önerilerini kayıt öncesi inceleme"]],
-  asistan: [["Yazarak iş ver: özet, liste, hazırlık, rapor"], ["Kayıt eklemeden önce onay ister"], ["Grafik, diyagram ve infografik çizer"], ["Excel dosyasını tanıyıp ilgili sekmeye aktarır"], ["İş defteri: uzun işi 'devam et' ile sürdürür"], ["Akademik takip ve soru çözüm yolu"], ["Psikoeğitim metinleri: 18 konu, öğrenci/veli (sağ alt menü 🧠)", true], ["Claude / ücretsiz model seçimi"], ["Öyküler ve fıkralar (34 öykü, 18 fıkra)", true], ["Ücretsiz modeller: Gemini, yedek sırası Gemma → Qwen → Llama", true], ["Web araması (öğrenci adı içeren sorgu engellenir)"], ["Turbo Pilot özeti ve sıradaki oturum", true]],
+  asistan: [["Yazarak iş ver: özet, liste, hazırlık, rapor"], ["Kayıt eklemeden önce onay ister"], ["Grafik, diyagram ve infografik çizer"], ["Excel dosyasını tanıyıp ilgili sekmeye aktarır"], ["İş defteri: uzun işi 'devam et' ile sürdürür"], ["Akademik takip ve soru çözüm yolu"], ["Psikoeğitim metinleri: 18 konu, öğrenci/veli (sağ alt menü 🧠)"], ["Claude / ücretsiz model seçimi"], ["Öyküler ve fıkralar (34 öykü, 18 fıkra)"], ["Ücretsiz modeller: Gemini, yedek sırası Gemma → Qwen → Llama"], ["Web araması (öğrenci adı içeren sorgu engellenir)"], ["Turbo Pilot özeti ve sıradaki oturum"], ["Öğrencinin denemesini soru soru inceler (kaçan sorular, tempo, otopsi)", true]],
   grup_calismalari: [["Sınıf / okul grup etkinlikleri"]],
   kriz: [["Kriz müdahale kayıtları"]],
   sosyometri: [["3 kriterli sosyometri"], ["Kâğıt form PDF ve hızlı giriş"]],
   sinif_sunumu: [["Sınıfa / veliye gösterilebilir net sunumu"], ["Tam ekran sunum"]],
   istatistik: [["Görüşme ve kapsam istatistikleri"], ["Aylara göre kırılım"], ["Aylık görüşme grafiği (öğrenci / veli / toplam)"], ["Okulumda kimlerle görüştüm? (piktogram: her figür öğrenci, renk ana konu)"], ["Kim neyle geliyor? (kesişim grafikleri: sınıfa göre konular, düzeliyorlar mı, net aralığına göre, risk haritası, kaygı programı)"], ["Ne işe yaradı? (müdahale programlarının ölçülen etkisi)"]],
   isci_raporu: [["Günlük öncelikler"], ["Veri Bekçisi"], ["Akademik uyarılar"], ["Açılış kartı: bugün dikkat isteyenler"]],
-  ayarlar: [["Kademe ve sınav türü"], ["Yedek al / geri yükle (birleştirme modu)"], ["Yedek hatırlatma (30 gün)"], ["Kayıp Kayıt Bul (son silinenler)"], ["Gizlilik kalkanı ve cihazda şifreleme"], ["Ekran düzeni bekçisi"], ["Bildirim ayarları"], ["Asistan mikrofonu buradan açılır", true]],
+  ayarlar: [["Kademe ve sınav türü"], ["Yedek al / geri yükle (birleştirme modu)"], ["Yedek hatırlatma (30 gün)"], ["Kayıp Kayıt Bul (son silinenler)"], ["Gizlilik kalkanı ve cihazda şifreleme"], ["Ekran düzeni bekçisi"], ["Bildirim ayarları"], ["Asistan mikrofonu buradan açılır"]],
 };
 
 function SemaEkrani({ setTab, tab, kademe }) {
@@ -69026,7 +69129,7 @@ export default function App() {
     return { name: "", className: "" };
   });
   useEffect(() => {
-    const h = (e) => { const d = e.detail || {}; if (!d.ad) return; window.__testBekleyen = d; setAktifOgrenci(a => (a && a.name === d.ad) ? a : { ...(a || {}), name: d.ad, className: d.sinif || "" }); setTab("testler"); };
+    const h = (e) => { const d = e.detail || {}; if (!d.ad) return; window.__testBekleyen = d; setAktifOgrenci(a => (a && a.name === d.ad && (!d.sinif || a.className === d.sinif)) ? a : { name: d.ad, className: d.sinif || "", numara: d.numara || "" }); setTab("testler"); };
     window.addEventListener("pdr-zm-test", h); return () => window.removeEventListener("pdr-zm-test", h);
   }, []);
   // Cihazdaki ayarları bulutla eşitle: açılışta, dakikada bir ve uygulama arka plana geçerken
@@ -69039,7 +69142,7 @@ export default function App() {
   }, []);
   // İstatistik'teki okul başları vb. yerlerden öğrenci kartını açar (istenen alt sekmeyle)
   useEffect(() => {
-    const h = (e) => { const d = e.detail || {}; if (!d.ad) return; window.__ogrSekmeBekleyen = d.sekme || "ozet"; setAktifOgrenci({ name: d.ad, className: d.sinif || "", numara: d.numara || "" }); setTab("ogrenciler"); try { window.scrollTo(0, 0); } catch (er) {} };
+    const h = (e) => { const d = e.detail || {}; if (!d.ad) return; window.__ogrSekmeBekleyen = d.sekme || "ozet"; setAktifOgrenci({ name: d.ad, className: d.sinif || "", numara: d.numara || "" }); setTab("ogrenciler"); setTimeout(() => window.dispatchEvent(new Event("pdr-ogr-sekme")), 60); try { window.scrollTo(0, 0); } catch (er) {} };
     window.addEventListener("pdr-ogrenci-ac", h); return () => window.removeEventListener("pdr-ogrenci-ac", h);
   }, []);
   // Özet → LGS Analizi → "Ayrıntıya git": ilgili ekranı aynı öğrenciyle açar, ilgili karta kaydırır
@@ -69056,7 +69159,7 @@ export default function App() {
     window.addEventListener("pdr-otopsi-ac", h); return () => window.removeEventListener("pdr-otopsi-ac", h);
   }, []);
   useEffect(() => {
-    const h = (e) => { const d = e.detail || {}; if (!d.ad) return; window.__zmBekleyen = d; setAktifOgrenci(a => (a && a.name === d.ad) ? a : { ...(a || {}), name: d.ad, className: d.sinif || "" }); setTab("mudahale"); };
+    const h = (e) => { const d = e.detail || {}; if (!d.ad) return; window.__zmBekleyen = d; setAktifOgrenci(a => (a && a.name === d.ad && (!d.sinif || a.className === d.sinif)) ? a : { name: d.ad, className: d.sinif || "", numara: d.numara || "" }); setTab("mudahale"); };
     window.addEventListener("pdr-zm-program", h); return () => window.removeEventListener("pdr-zm-program", h);
   }, []);
   useEffect(() => {
@@ -69068,19 +69171,19 @@ export default function App() {
   useEffect(() => {
     if (aktifOgrenci?.name) {
       const bulunan = kayitliListesi.find(o => pdrAyniOgrenci(o.name, o.className, aktifOgrenci.name, aktifOgrenci.className));
-      setForm(f => ({ ...f, studentName: aktifOgrenci.name, className: aktifOgrenci.className || "", numara: bulunan?.numara || "" }));
+      setForm(f => ({ ...f, studentName: aktifOgrenci.name, className: aktifOgrenci.className || "", numara: aktifOgrenci.numara || bulunan?.numara || "" }));
     }
-  }, [aktifOgrenci?.name]);
+  }, [aktifOgrenci?.name, aktifOgrenci?.className, aktifOgrenci?.numara]);
   const [riskForm, setRiskForm] = useState({ studentName: "", className: "", numara: "", riskTuru: "", aciklama: "", oncelik: "Orta", tarih: today() });
   const [riskOgrenciArama, setRiskOgrenciArama] = useState("");
   useEffect(() => {
     if (aktifOgrenci?.name) {
       const bulunan = kayitliListesi.find(o => pdrAyniOgrenci(o.name, o.className, aktifOgrenci.name, aktifOgrenci.className));
-      setRiskForm(f => ({ ...f, studentName: aktifOgrenci.name, className: aktifOgrenci.className || "", numara: bulunan?.numara || "" }));
+      setRiskForm(f => ({ ...f, studentName: aktifOgrenci.name, className: aktifOgrenci.className || "", numara: aktifOgrenci.numara || bulunan?.numara || "" }));
     } else {
       setRiskForm(f => ({ ...f, studentName: "", className: "", numara: "" }));
     }
-  }, [aktifOgrenci?.name]);
+  }, [aktifOgrenci?.name, aktifOgrenci?.className, aktifOgrenci?.numara]);
   const [riskAiLoading, setRiskAiLoading] = useState(false);
   const [denemeAiLoading, setDenemeAiLoading] = useState(false);
   const [denemeAnaliz, setDenemeAnaliz] = useState({});
@@ -69377,12 +69480,12 @@ export default function App() {
   // aktifOgrenci değişince formu güncelle
   useEffect(() => {
     if (aktifOgrenci?.name) {
-      const bulunanNumara = kayitliListesi.find(o => pdrAyniOgrenci(o.name, o.className, aktifOgrenci.name, aktifOgrenci.className))?.numara || "";
+      const bulunanNumara = aktifOgrenci.numara || kayitliListesi.find(o => pdrAyniOgrenci(o.name, o.className, aktifOgrenci.name, aktifOgrenci.className))?.numara || "";
       setForm(f => ({ ...f, studentName: aktifOgrenci.name, className: aktifOgrenci.className || "", numara: bulunanNumara }));
     } else {
       setForm({ studentName: "", className: "", numara: "", meetingType: "Öğrenci", topic: "", altKonu: "", ekKonular: [], raw: "", summary: "", bolum: {}, tarih: today() });
     }
-  }, [aktifOgrenci?.name]);
+  }, [aktifOgrenci?.name, aktifOgrenci?.className, aktifOgrenci?.numara]);
 
   function startListening() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -69543,7 +69646,7 @@ export default function App() {
     // Grup görüşmesinde her gösterge yalnız dayanağında adı geçen öğrenciye gider
     const uyumSahip = onerilenUyum.map(o => { const sh = pdrGrupMaddeSahipleri(o.dayanak, tumKatilimcilar, tumKatilimcilar[0]); return { ...o, dayanak: sh.metin, sahipler: sh.sahipler.map(x => x.name) }; });
     const yeniKayitlar = tumKatilimcilar.filter(k => uyumSahip.some(o => o.sahipler.includes(k.name))).map(k => {
-      const guncelOgr = kayitliListesi?.find(o => o.name === k.name);
+      const guncelOgr = pdrGuncelOgr(kayitliListesi, k.name, k.className, k.numara);
       const guncelSinif = guncelOgr?.className || k.className;
       const guncelNumara = guncelOgr?.numara || k.numara;
       const benim = uyumSahip.filter(o => o.sahipler.includes(k.name));
@@ -70180,6 +70283,13 @@ export default function App() {
     });
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, "tr"));
   }, [ogrenciler, records, profiles, profiles2, kademe]);
+  // Açılışta öğrenci listesi formdan sonra yüklenir: boş kalan okul numarası liste gelince tamamlanır
+  useEffect(() => {
+    if (!kayitliListesi.length || !aktifOgrenci?.name) return;
+    const no = aktifOgrenci.numara || pdrGuncelOgr(kayitliListesi, aktifOgrenci.name, aktifOgrenci.className)?.numara; if (!no) return;
+    const tamamla = (f) => !f.numara && f.studentName === aktifOgrenci.name && (f.className || "") === (aktifOgrenci.className || "") ? { ...f, numara: no } : f;
+    setForm(tamamla); setRiskForm(tamamla);
+  }, [kayitliListesi.length > 0]);
   // PDR Asistanı ekran sürücüsü sekme değiştirebilsin ve öğrenci seçebilsin
   useEffect(() => { PDR_EKRAN.setTab = setTab; PDR_EKRAN.setAktifOgrenci = setAktifOgrenci; PDR_EKRAN.tab = tab; PDR_EKRAN.sekmeAciklama = SEKME_ACIKLAMALARI; });
   // Kapalı sistemin görüşme dışı veri kaynağı (BDT, bireyi tanıma, testler, yıl sonu ortalamaları, denemeler, devamsızlık)
@@ -72256,8 +72366,8 @@ function pdrBaslangicSekmesi() {
                   const sayi = riskListesi.filter(r => !r.kapandi && r.oncelik === lvl).length;
                   return (
                     <div key={lvl} style={{ flex: 1, background: "rgba(255,255,255,0.12)", borderRadius: 12, padding: "10px 8px", textAlign: "center" }}>
-                      <div style={{ fontSize: 20, fontWeight: 800, color: c }}>{sayi}</div>
-                      <div style={{ fontSize: 11, color: "#fff", opacity: 0.85, fontWeight: 600, marginTop: 2 }}>{lvl}</div>
+                      <div style={{ fontSize: 20, fontWeight: 800, color: "#fff" }}>{sayi}</div>
+                      <div style={{ fontSize: 11, color: "#fff", fontWeight: 700, marginTop: 2 }}><span style={{ display: "inline-block", width: 9, height: 9, borderRadius: 9, background: c, border: "1.5px solid #fff", marginRight: 5 }} />{lvl}</div>
                     </div>
                   );
                 })}
@@ -72749,7 +72859,7 @@ function pdrBaslangicSekmesi() {
                     const gorusuldu = kapsamGorusulenSet.has(pdrOgrAnahtar(o.studentName, o.className, o.numara));
                     return (
                     <div key={pdrOgrAnahtar(o.studentName, o.className, o.numara)}
-                      onClick={()=>{ setAktifOgrenci({ name:o.studentName, className:o.className||"" }); setTab("yeni"); }}
+                      onClick={()=>{ setAktifOgrenci({ name:o.studentName, className:o.className||"", numara:o.numara||"" }); setTab("yeni"); }}
                       style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "7px 10px", background: gorusuldu ? "#E6F5EE" : "#FFF8E7", borderRadius: 8, cursor:"pointer" }}>
                       <div>
                         <span style={{ fontSize: 12.5, fontWeight: 600, color: TEXT }}>{o.studentName}</span>

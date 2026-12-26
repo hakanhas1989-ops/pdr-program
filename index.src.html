@@ -57087,6 +57087,132 @@ function PdrDenemeSoruSatiri({ d, onceki, an, kaynastirma }) {
     {A && cz && !F && !kaynastirma && <div style={{ color: MUTED }}>İki denemenin cevapları da yüklenirse öğrencinin aynı zorluktaki sorularda gelişimi burada görünür.</div>}
   </div>);
 }
+// ===== ÖĞRENCİYLE BAK BAŞLANGIÇ =====
+// Görüşmede öğrenciye gösterilen sade tam ekran + öğrenciye verilen PDF. Danışmana özel yorumlar (kaygı işareti, odak kopması, risk) burada HİÇ yer almaz.
+// Hepsi cihazda hesaplanır. Seçilen "neden kaçırdım" nedenleri soru otopsisine (Sınav Zihni) kaydedilir.
+function lgsBakSon(l) { const m = {}; (l || []).forEach(k => { m[k.kitapcik.slice(-3)] = k; }); return ["soz", "say"].filter(x => m[x]).map(x => m[x]); }
+function lgsBakVeri(kayitlar, oncekiler) {
+  const oku = (l) => lgsBakSon(l).flatMap(k => { const qs = lgsSorular().filter(q => q.kitapcik === k.kitapcik);
+    return [...new Set(qs.map(q => q.ders))].sort((a, b) => LGS_KITAPCIK_DERS_SIRA.indexOf(a) - LGS_KITAPCIK_DERS_SIRA.indexOf(b)).map(ders => {
+      const im = (k.isaret || {})[ders] || {}, sk = String((k.siklar || {})[ders] || ""), an = lgsCevapAnahtari(k.kitapcik, ders);
+      if (k.siklar && !sk && !Object.keys(im).length) return null; // bu ders girilmemiş
+      const s = qs.filter(q => q.ders === ders).sort((a, b) => a.no - b.no).map(q => { const c = (sk[q.no - 1] || "").toUpperCase(); return { ders, no: q.no, konu: q.konu || "", z: q.zorluk || 0, i: im[q.no] || "", sen: "ABCD".includes(c) ? c : "", dogru: an[q.no - 1] || "", kit: k.kitapcik, tarih: k.tarih, q }; });
+      const y = s.filter(x => x.i === "y").length, b = s.filter(x => x.i === "b").length, d = s.length - y - b;
+      return { ders, s, d, y, b, n: s.length, net: Math.round((d - y / 3) * 100) / 100 }; }).filter(Boolean); });
+  const D = oku(kayitlar), O = oku(oncekiler); if (!D.length) return null;
+  D.forEach(x => { const o = O.find(z => z.ders === x.ders); x.onceki = o ? o.net : null; });
+  const top = (l) => Math.round(l.reduce((t, x) => t + x.d - x.y / 3, 0) * 100) / 100, ayni = O.length > 0 && D.every(x => x.onceki != null);
+  const kacan = D.flatMap(x => x.s.filter(q => q.i)), dogruL = D.flatMap(x => x.s.filter(q => !q.i));
+  const K = {}; D.forEach(x => x.s.forEach(q => { if (!q.konu) return; const k = K[q.ders + "|" + q.konu] = K[q.ders + "|" + q.konu] || { ders: q.ders, konu: q.konu, n: 0, d: 0 }; k.n++; if (!q.i) k.d++; }));
+  const tamKonu = Object.values(K).filter(k => k.n >= 2 && k.d === k.n).sort((a, b) => b.n - a.n).slice(0, 5);
+  const artan = D.filter(x => x.onceki != null && x.net - x.onceki >= 1).sort((a, b) => (b.net - b.onceki) - (a.net - a.onceki)), enIyi = D.slice().sort((a, b) => b.net / b.n - a.net / a.n)[0];
+  // Bu haftanın 5 sorusu: önce kolay ve orta; bir dersten en çok 2, bir konudan 1
+  const zs = (q) => q.z || 5, sira = kacan.slice().sort((a, b) => zs(a) - zs(b) || (a.i === b.i ? 0 : a.i === "y" ? -1 : 1)), bes = [], say = {}, kn = new Set();
+  sira.forEach(q => { const k = q.ders + q.konu; if (bes.length < 5 && (say[q.ders] || 0) < 2 && !kn.has(k)) { bes.push(q); say[q.ders] = (say[q.ders] || 0) + 1; kn.add(k); } });
+  sira.forEach(q => { if (bes.length < 5 && !bes.includes(q)) bes.push(q); });
+  return { D, toplam: top(D), onceki: ayni ? top(O.filter(o => D.some(x => x.ders === o.ders))) : null, kacan, dogru: dogruL.length, zorDogru: dogruL.filter(q => q.z >= 3).length, tamKonu, artan, enIyi: enIyi && enIyi.net > 0 ? enIyi : null, bes, kolayKacan: kacan.filter(q => q.z === 1 || q.z === 2).length, aKitapcik: /A kitapçığı/.test(lgsKitapcikAd(kayitlar[0].kitapcik)) };
+}
+const lgsBakF = (v) => v == null ? "—" : String(Math.round(v * 100) / 100).replace(".", ",").replace("-", "−");
+const lgsBakSirali = (l) => l.slice().sort((a, b) => (a.z || 5) - (b.z || 5) || a.no - b.no);
+// Öğrencinin gördüğü olumlu cümleler
+function lgsBakIyi(V) {
+  const l = [];
+  if (V.onceki != null && V.toplam - V.onceki >= 1) l.push(`Toplam netin ${lgsBakF(V.toplam - V.onceki)} arttı.`);
+  V.artan.slice(0, 2).forEach(x => l.push(`${x.ders} netin ${lgsBakF(x.net - x.onceki)} arttı.`));
+  if (V.enIyi && !V.artan.slice(0, 2).includes(V.enIyi)) l.push(`En iyi dersin: ${V.enIyi.ders} (${V.enIyi.n} soruda ${V.enIyi.d} doğru).`);
+  if (V.tamKonu.length) l.push(`Bütün sorularını doğru yaptığın konular: ${V.tamKonu.map(k => k.konu).join(", ")}.`);
+  if (V.zorDogru) l.push(`Zor ya da çok zor ${V.zorDogru} soruyu doğru yaptın.`);
+  if (!l.length) l.push(`${V.dogru} soruyu doğru yaptın.`);
+  return l;
+}
+function lgsBakNedenSay(sz, kayitlar) {
+  const c = {}; lgsBakSon(kayitlar).forEach(k => { const o = (sz || []).find(x => x.kitapcik === k.kitapcik && x.cozdurTarih === k.tarih); (o ? o.sorular || [] : []).forEach(s => { if (s.kopma && s.sonuc !== "d") c[s.kopma] = (c[s.kopma] || 0) + 1; }); });
+  return Object.entries(c).sort((a, b) => b[1] - a[1]);
+}
+function LgsBakCevap({ q, b }) {
+  return q.i === "b" ? <span style={{ whiteSpace: "nowrap" }}>boş{q.dogru ? <> · doğrusu <b style={{ color: "#15803D" }}>{q.dogru}</b></> : null}</span>
+    : <span style={{ whiteSpace: "nowrap" }}>{q.sen ? <>sen <b style={{ color: "#C0392B" }}>{q.sen}</b></> : "yanlış"}{q.dogru ? <> · doğrusu <b style={{ color: "#15803D", fontSize: b }}>{q.dogru}</b></> : null}</span>;
+}
+// Öğrenciye verilen kâğıt
+function LgsBakKagit({ V, ad, denemeAd, oncekiAd, sz, kayitlar, yer }) {
+  const R = "#0F766E", f = lgsBakF, th = { background: R, color: "#fff", padding: "5px 6px", fontSize: 11, border: `1px solid ${R}` }, td = { border: "1px solid #CBD5E1", padding: "4px 6px", fontSize: 11.5, textAlign: "center" }, tb = { width: "100%", borderCollapse: "collapse" };
+  const bas = (t, a) => <div style={{ margin: "13px 0 6px", borderBottom: `2px solid ${R}`, paddingBottom: 3, pageBreakAfter: "avoid" }}><b style={{ fontSize: 14, color: R }}>{t}</b>{a ? <span style={{ fontSize: 10.5, color: "#64748B" }}> · {a}</span> : null}</div>;
+  const nd = lgsBakNedenSay(sz, kayitlar), dg = (x) => x == null ? "—" : Math.abs(x) < 0.05 ? "aynı" : (x > 0 ? "▲ +" : "▼ ") + f(x), r = (x) => x == null || Math.abs(x) < 0.05 ? "#64748B" : x > 0 ? "#15803D" : "#B45309", on = V.D.some(x => x.onceki != null);
+  return (<div style={{ fontFamily: "Arial, Helvetica, sans-serif", color: "#1E293B", fontSize: 12, lineHeight: 1.45, textAlign: "left" }}>
+    <div style={{ borderBottom: `3px solid ${R}`, paddingBottom: 6 }}><div style={{ fontSize: 20, fontWeight: 800, color: R }}>Deneme Karnem</div><div style={{ fontSize: 12.5 }}><b>{ad}</b> · {denemeAd} · {today()}</div></div>
+    {bas("Netlerim", on ? `önceki deneme: ${oncekiAd}` : "")}
+    <table style={tb}><thead><tr><th style={{ ...th, textAlign: "left" }}>Ders</th><th style={th}>Doğru</th><th style={th}>Yanlış</th><th style={th}>Boş</th><th style={th}>Net</th>{on ? <th style={th}>Önceki</th> : null}{on ? <th style={th}>Değişim</th> : null}</tr></thead><tbody>
+      {V.D.map(x => <tr key={x.ders}><td style={{ ...td, textAlign: "left", fontWeight: 700 }}>{x.ders}</td><td style={td}>{x.d}</td><td style={td}>{x.y}</td><td style={td}>{x.b}</td><td style={{ ...td, fontWeight: 800 }}>{f(x.net)}</td>{on ? <td style={td}>{f(x.onceki)}</td> : null}{on ? <td style={{ ...td, color: r(x.onceki == null ? null : x.net - x.onceki), fontWeight: 700 }}>{dg(x.onceki == null ? null : x.net - x.onceki)}</td> : null}</tr>)}
+      <tr style={{ background: "#F0FDFA" }}><td style={{ ...td, textAlign: "left", fontWeight: 800 }}>Toplam</td><td style={td}>{V.D.reduce((t, x) => t + x.d, 0)}</td><td style={td}>{V.D.reduce((t, x) => t + x.y, 0)}</td><td style={td}>{V.D.reduce((t, x) => t + x.b, 0)}</td><td style={{ ...td, fontWeight: 800 }}>{f(V.toplam)}</td>{on ? <td style={td}>{f(V.onceki)}</td> : null}{on ? <td style={{ ...td, color: r(V.onceki == null ? null : V.toplam - V.onceki), fontWeight: 800 }}>{dg(V.onceki == null ? null : V.toplam - V.onceki)}</td> : null}</tr></tbody></table>
+    {yer ? <div style={{ fontSize: 11.5, color: "#475569", marginTop: 4 }}>{yer}</div> : null}
+    {bas("İyi yaptıklarım")}{lgsBakIyi(V).map((t, i) => <div key={i} style={{ marginBottom: 2 }}>✓ {t}</div>)}
+    {bas("Bu hafta dönüp çözeceğim sorular", "önce kendin çöz, sonra cevabına bak")}
+    <table style={tb}><tbody>{V.bes.map((q, i) => <tr key={i} data-bak-bes><td style={{ ...td, width: 26, fontSize: 15 }}>☐</td><td style={{ ...td, textAlign: "left" }}><b>{q.ders} {q.no}. soru</b>{q.konu ? ` · ${q.konu}` : ""}</td><td style={{ ...td, width: 70, color: LGS_ZORLUK_RENK[q.z], fontWeight: 700 }}>{LGS_ZORLUK_AD[q.z]}</td><td style={{ ...td, width: 150, color: "#94A3B8", fontSize: 10.5 }}>çözdüğüm gün: …… / ……</td></tr>)}</tbody></table>
+    {nd.length ? <>{bas("Neden kaçırdım?", "görüşmede kendi söylediklerim")}<table style={tb}><tbody>{nd.slice(0, 4).map(([k, n]) => <tr key={k} data-bak-kagit-neden><td style={{ ...td, textAlign: "left", width: "34%" }}><b>{SZ_ZINCIR_OGR[k] || k}</b> <span style={{ color: "#64748B" }}>({n} soru)</span></td><td style={{ ...td, textAlign: "left" }}>{szOneriSade(SZ_ZINCIR_ONERI[k])}</td></tr>)}</tbody></table></> : null}
+    {bas("Kaçırdığım soruların tamamı", "her derste kolaydan zora")}
+    {V.D.filter(x => x.y + x.b).map(x => { const l = lgsBakSirali(x.s.filter(q => q.i)), h = Math.ceil(l.length / 2); return <div key={x.ders} style={{ marginBottom: 7, pageBreakInside: l.length <= 24 ? "avoid" : "auto" }}><div style={{ fontWeight: 800, color: R, pageBreakAfter: "avoid" }}>{x.ders} <span style={{ fontWeight: 400, color: "#64748B", fontSize: 10.5 }}>({x.y} yanlış, {x.b} boş)</span></div>
+      <table style={{ ...tb, tableLayout: "fixed" }}><tbody>{[...Array(h).keys()].map(i => <tr key={i}>{[l[i], l[h + i]].map((q, c) => <td key={c} style={{ ...td, textAlign: "left", fontSize: 10.5, padding: "3px 6px", border: q ? "1px solid #E2E8F0" : "none" }}>{q ? <><b>{q.no}.</b> {q.konu || "—"} <span style={{ color: LGS_ZORLUK_RENK[q.z] }}>· {LGS_ZORLUK_AD[q.z]}</span><span style={{ float: "right" }}><LgsBakCevap q={q} /></span></> : null}</td>)}</tr>)}</tbody></table></div>; })}
+    <div style={{ fontSize: 9.5, color: "#94A3B8", marginTop: 8 }}>{V.aKitapcik ? "Soru numaraları A kitapçığına göredir. " : ""}Zorluk düzeyleri tahminidir. Yanlış yapmak öğrenmenin parçasıdır: her çözdüğün eski yanlış, yeni bir nettir.</div>
+  </div>);
+}
+function LgsOgrenciyleBak({ ad, sinif, numara, kayitlar, oncekiler, denemeAd, oncekiAd, sz, onSz, nets, dersler }) {
+  const [acik, setAcik] = useState(false), [ders, setDers] = useState(null), [soru, setSoru] = useState(null), [yerAc, setYerAc] = useState(false), [pdf, setPdf] = useState(null), [durum, setDurum] = useState(""), [mesaj, setMesaj] = useState("");
+  const V = useMemo(() => acik ? lgsBakVeri(kayitlar, oncekiler) : null, [acik, kayitlar, oncekiler]);
+  useEffect(() => { if (!acik) return; const e = document.body.style.overflow; document.body.style.overflow = "hidden"; return () => { document.body.style.overflow = e; }; }, [acik]);
+  useEffect(() => { setPdf(null); setDurum(""); }, [sz, yerAc, kayitlar, acik]);
+  const ilk = String(ad || "").trim().split(/\s+/)[0] || "", R = "#0F766E", f = lgsBakF, id = "ogrenciyle-bak-kagit";
+  const lp = nets && (dersler || []).length ? lgs26DersPuan(nets) : null, os = nets ? pdrMebiOkulSiraCoz(nets._okulSira) : null;
+  const yer = !yerAc ? "" : [lp ? `LGS 2026 karşılığı (tahmin): ≈ ${Math.round(lp.puan)} puan, %${f(lp.yuzdelik)}` : "", os ? `Okul sıram: ${os.s} / ${os.n}` : ""].filter(Boolean).join(" · ") || "Bu denemede puan ve sıra bilgisi yok.";
+  const oturum = (q) => (sz || []).find(o => o.kitapcik === q.kit && o.cozdurTarih === q.tarih), neden = (q) => { const o = oturum(q), s = o && (o.sorular || []).find(x => x.ders === q.ders && +x.no === q.no); return s ? s.kopma || "" : ""; };
+  // Nedeni soru otopsisine işler: aynı denemenin otopsisi varsa ona, yoksa yeni kayda. Danışmanın girdiği öbür alanlara dokunmaz.
+  const nedenSec = async (q, k) => { setMesaj("");
+    try { const tum = await loadSinavZihni(), l = (pdrSozlukOku(tum, ad, sinif, numara) || []).slice(), i = l.findIndex(o => o.kitapcik === q.kit && o.cozdurTarih === q.tarih);
+      const o = i >= 0 ? { ...l[i], sorular: (l[i].sorular || []).slice() } : { id: "sz_" + Date.now().toString(36), tarih: today(), deneme: `${lgsKitapcikAd(q.kit)} (${q.tarih})`, kitapcik: q.kit, cozdurTarih: q.tarih, sorular: [], dusunceler: [], not: "" };
+      const j = o.sorular.findIndex(x => x.ders === q.ders && +x.no === q.no), yeni = j >= 0 && o.sorular[j].kopma === k ? "" : k;
+      if (j >= 0) o.sorular[j] = { ...o.sorular[j], kopma: yeni }; else o.sorular.push({ id: q.ders + q.no, ders: q.ders, no: q.no, sonuc: q.i, kopma: yeni, ipucu: [LGS_ZORLUK_AD[q.z], q.konu, q.q.olumsuz && "olumsuz kök", q.q.gorsel && "görselli", q.q.uzun && "uzun metin"].filter(Boolean).join(" · ") });
+      if (i >= 0) l[i] = o; else l.push(o);
+      await window.storage.set("pdr-sinav-zihni", JSON.stringify(pdrSozlukYaz(tum, ad, sinif, l, numara))); onSz && onSz(l); window.dispatchEvent(new Event("pdr-sinav-zihni-degisti"));
+    } catch (e) { setMesaj("Kaydedilemedi, tekrar dener misin?"); } };
+  const kopya = () => { const k = document.getElementById(id).cloneNode(true); k.removeAttribute("id"); return k; }, dosya = "Deneme_Karnem_" + ilk.replace(/[^\p{L}\p{N}]/gu, "");
+  const hazirla = async () => { setPdf(null); setDurum("⏳ PDF hazırlanıyor…"); try { const x = await pdrRaporPdfUret(kopya(), dosya); setPdf(x); setDurum("✅ PDF hazır"); } catch (e) { setDurum("⚠️ " + ((e && e.message) || "PDF hazırlanamadı")); } };
+  const bas = (t) => <div style={{ fontSize: 19, fontWeight: 800, color: R, margin: "20px 0 8px" }}>{t}</div>;
+  const cip = (a) => ({ padding: "9px 14px", borderRadius: 20, border: `2px solid ${a ? R : "#CBD5E1"}`, background: a ? R : "#fff", color: a ? "#fff" : "#334155", fontSize: 15, fontWeight: 700, cursor: "pointer" });
+  const secD = V && (V.D.find(x => x.ders === ders && x.y + x.b) || V.D.find(x => x.y + x.b));
+  return (<>
+    <button data-testid="ogrenciyle-bak-ac" onClick={() => setAcik(true)} style={{ display: "block", width: "100%", padding: "11px 12px", marginBottom: 8, borderRadius: 12, border: "none", background: R, color: "#fff", fontSize: 14, fontWeight: 800, cursor: "pointer" }}>👤 Öğrenciyle Bak <span style={{ fontWeight: 400, fontSize: 12 }}>· göster ya da PDF ver</span></button>
+    {acik && ReactDOM.createPortal(<div data-testid="ogrenciyle-bak" style={{ position: "fixed", inset: 0, zIndex: 100000, background: "#F8FAFC", overflowY: "auto", WebkitOverflowScrolling: "touch", color: "#1E293B", textAlign: "left" }}>
+      <div style={{ position: "sticky", top: 0, zIndex: 2, background: R, color: "#fff", padding: "calc(12px + env(safe-area-inset-top)) 16px 12px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}><div><div style={{ fontSize: 20, fontWeight: 800 }}>{ilk}</div><div style={{ fontSize: 13, opacity: .9 }}>{denemeAd}</div></div><button data-testid="ogrenciyle-bak-kapat" onClick={() => setAcik(false)} style={{ background: "rgba(255,255,255,.18)", border: "none", color: "#fff", borderRadius: 20, padding: "9px 15px", fontSize: 15, fontWeight: 700, cursor: "pointer" }}>✕ Kapat</button></div>
+      <div style={{ maxWidth: 760, margin: "0 auto", padding: "6px 16px calc(60px + env(safe-area-inset-bottom))" }}>
+        {!V ? <div style={{ fontSize: 16, padding: 20 }}>Bu denemede gösterilecek cevap yok.</div> : <>
+          {bas("Netlerin")}
+          <div style={{ background: "#fff", border: "1px solid #CCFBF1", borderRadius: 16, padding: "14px 16px", display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap" }}><span data-testid="bak-toplam" style={{ fontSize: 38, fontWeight: 800, color: R }}>{f(V.toplam)}</span><span style={{ fontSize: 16 }}>toplam net · {V.dogru} doğru</span>{V.onceki != null && <span style={{ fontSize: 16, fontWeight: 700, color: V.toplam >= V.onceki ? "#15803D" : "#B45309" }}>önceki {f(V.onceki)}</span>}</div>
+          {yer && <div data-testid="bak-yer" style={{ fontSize: 14.5, color: "#475569", marginTop: 6 }}>{yer}</div>}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 8, marginTop: 8 }}>{V.D.map(x => <div key={x.ders} data-bak-ders={x.ders} style={{ background: "#fff", border: "1px solid #E2E8F0", borderRadius: 14, padding: "10px 12px" }}><div style={{ fontSize: 14.5, fontWeight: 700 }}>{x.ders}</div><div style={{ fontSize: 23, fontWeight: 800, color: R }}>{f(x.net)} <span style={{ fontSize: 13, fontWeight: 400, color: "#64748B" }}>/ {x.n}</span></div><div style={{ fontSize: 13, color: "#475569" }}>{x.d} doğru · {x.y} yanlış · {x.b} boş</div>{x.onceki != null && <div style={{ fontSize: 13, color: x.net > x.onceki ? "#15803D" : "#64748B", fontWeight: x.net > x.onceki ? 700 : 400 }}>önceki {f(x.onceki)}{x.net > x.onceki ? " ▲" : ""}</div>}</div>)}</div>
+          {bas("İyi yaptıkların")}
+          <div data-testid="bak-iyi" style={{ background: "#F0FDF4", border: "1px solid #BBF7D0", borderRadius: 16, padding: "12px 16px", fontSize: 16, lineHeight: 1.55 }}>{lgsBakIyi(V).map((t, i) => <div key={i}>✓ {t}</div>)}</div>
+          {V.kacan.length > 0 && <>
+            {bas("Birlikte bakalım")}
+            <div style={{ fontSize: 15, lineHeight: 1.5, marginBottom: 8 }}>{V.kolayKacan ? <>Kaçırdığın soruların <b>{V.kolayKacan}</b> tanesi kolay ya da orta. En çabuk net bunlardan gelir, onlarla başlayalım.</> : "Kaçırdığın sorular zor sorular. Birer birer bakalım."} Soruya dokun, neden kaçırdığını seç.</div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 7, marginBottom: 10 }}>{V.D.filter(x => x.y + x.b).map(x => <button key={x.ders} data-bak-sec={x.ders} onClick={() => { setDers(x.ders); setSoru(null); }} style={cip(secD && secD.ders === x.ders)}>{x.ders} ({x.y + x.b})</button>)}</div>
+            {mesaj && <div style={{ fontSize: 15, color: "#B45309", marginBottom: 6 }}>{mesaj}</div>}
+            {secD && lgsBakSirali(secD.s.filter(q => q.i)).map(q => { const a = soru === q.no, nd = neden(q); return (<div key={q.no} data-bak-soru={q.no} style={{ background: "#fff", border: `1.5px solid ${a ? R : "#E2E8F0"}`, borderLeft: `7px solid ${LGS_ZORLUK_RENK[q.z]}`, borderRadius: 14, marginBottom: 8 }}>
+              <button onClick={() => setSoru(a ? null : q.no)} style={{ display: "flex", width: "100%", gap: 12, alignItems: "center", background: "none", border: "none", padding: "11px 13px", textAlign: "left", cursor: "pointer", color: "#1E293B" }}><span style={{ fontSize: 24, fontWeight: 800, minWidth: 34 }}>{q.no}</span><span style={{ flex: 1 }}><span style={{ display: "block", fontSize: 16.5, fontWeight: 700 }}>{q.konu || "Konu belirtilmemiş"}</span><span style={{ fontSize: 14.5, color: "#475569" }}><span style={{ color: LGS_ZORLUK_RENK[q.z], fontWeight: 700 }}>{LGS_ZORLUK_AD[q.z]}</span> · <LgsBakCevap q={q} b={17} /></span>{nd && !a ? <span data-bak-neden-yazi style={{ display: "block", fontSize: 14, color: R, fontWeight: 700 }}>✓ {SZ_ZINCIR_OGR[nd]}</span> : null}</span></button>
+              {a && <div style={{ padding: "0 13px 13px" }}><div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>Bu soruda ne oldu?</div><div style={{ display: "flex", flexDirection: "column", gap: 6 }}>{SZ_ZINCIR.map(([k]) => <button key={k} data-bak-neden={k} onClick={() => nedenSec(q, k)} style={{ textAlign: "left", padding: "10px 12px", borderRadius: 11, border: `1.5px solid ${nd === k ? R : "#CBD5E1"}`, background: nd === k ? "#CCFBF1" : "#fff", fontSize: 15, fontWeight: nd === k ? 700 : 400, color: "#1E293B", cursor: "pointer" }}>{nd === k ? "✓ " : ""}{SZ_ZINCIR_OGR[k]}</button>)}</div>
+                {nd && <div data-testid="bak-oneri" style={{ marginTop: 8, background: "#FFFBEB", border: "1px solid #FDE68A", borderRadius: 11, padding: "10px 12px", fontSize: 15, lineHeight: 1.5 }}><b>Bir dahaki sefere:</b> {szOneriSade(SZ_ZINCIR_ONERI[nd])}</div>}</div>}
+            </div>); })}
+            {bas("Bu hafta dönüp çözeceğin sorular")}
+            <div data-testid="bak-bes" style={{ background: "#fff", border: "1px solid #E2E8F0", borderRadius: 16, padding: "10px 16px", fontSize: 16, lineHeight: 1.7 }}>{V.bes.map((q, i) => <div key={i}>☐ <b>{q.ders} {q.no}</b>{q.konu ? ` · ${q.konu}` : ""}</div>)}</div></>}
+          <div style={{ marginTop: 24, borderTop: "1px solid #CBD5E1", paddingTop: 14 }}>
+            {pdf ? <button data-testid="bak-gonder" onClick={async () => { const s = await pdrRaporPdfGonder(pdf, "Deneme Karnem", ""); setDurum(s === "paylasildi" ? "✅ Paylaşıldı" : s === "indirildi" ? "✅ PDF indirildi" : "✅ PDF hazır"); }} style={{ ...cip(true), width: "100%", borderRadius: 14, background: "#15803D", borderColor: "#15803D" }}>📤 PDF'i gönder / kaydet</button> : <button data-testid="bak-pdf" disabled={durum.startsWith("⏳")} onClick={hazirla} style={{ ...cip(true), width: "100%", borderRadius: 14 }}>📄 Öğrenciye PDF hazırla</button>}
+            {durum && <div data-testid="bak-durum" style={{ fontSize: 14, marginTop: 6, color: "#475569" }}>{durum}</div>}
+            <label style={{ display: "block", marginTop: 12, fontSize: 13, color: "#64748B" }}><input data-testid="bak-yer-ac" type="checkbox" checked={yerAc} onChange={e => setYerAc(e.target.checked)} /> Puan, yüzdelik ve okul sırası da görünsün</label>
+          </div>
+          <div id={id} style={{ display: "none" }}><LgsBakKagit V={V} ad={ad} denemeAd={denemeAd} oncekiAd={oncekiAd} sz={sz} kayitlar={kayitlar} yer={yer} /></div>
+        </>}
+      </div></div>, document.body)}
+  </>);
+}
+// ===== ÖĞRENCİYLE BAK BİTİŞ =====
 function PdrLgsAnalizKutusu({ ad, sinif, numara, liste, dersler, okulD, testKayitlari, profil, onSekme, sekme, kaygiK }) {
   const lgsMi = (dersler || []).some(d => d.key === "mat") && (dersler || []).some(d => d.key === "turkce");
   const an = ad ? pdrOgrAnahtar(ad, sinif, numara) : null;
@@ -57176,7 +57302,9 @@ function PdrLgsAnalizKutusu({ ad, sinif, numara, liste, dersler, okulD, testKayi
       </div> : null;
       const sI = secO === "hepsi" ? otL.length - 1 : otL.findIndex(x => x.o === secO), oncekiO = sI > 0 ? otL[sI - 1] : null;
       const soruKars = oncekiO ? <LgsSoruKarsilastirma cz={cz} oA={oncekiO.o} oB={otL[sI].o} adA={otAd(oncekiO)} adB={otAd(otL[sI])} kaynastirma={pdrKaynastirmaMi(ad, sinif, numara)} /> : null;
-      return <div data-testid="lgs-analiz-tempo">{secici}{soruKars}{secO !== "hepsi" && <LabDugme key={secO} cz={cz} k={kl[kl.length - 1]} sz={sz} />}{birlesik}{kl.map((k, i) => { const T = lgsTempoAnaliz(k); if (!T) return null; const ai = lgsTempoAiOku(an, k);
+      const bakG = otL[sI], bakNo = bakG ? lgsOturumNo(bakG.o) : null, bakD = bakNo != null ? l.find(x => +x.no === bakNo) : null;
+      const bak = bakG ? <LgsOgrenciyleBak key={"bak|" + an + "|" + bakG.o} ad={ad} sinif={sinif} numara={numara} kayitlar={bakG.l} oncekiler={oncekiO ? oncekiO.l : null} denemeAd={otAd(bakG)} oncekiAd={oncekiO ? otAd(oncekiO) : ""} sz={sz} onSz={setSz} nets={bakD ? bakD.nets : null} dersler={dersler} /> : null;
+      return <div data-testid="lgs-analiz-tempo">{secici}{bak}{soruKars}{secO !== "hepsi" && <LabDugme key={secO} cz={cz} k={kl[kl.length - 1]} sz={sz} />}{birlesik}{kl.map((k, i) => { const T = lgsTempoAnaliz(k); if (!T) return null; const ai = lgsTempoAiOku(an, k);
         return <div key={k.kitapcik + "|" + (k.tarih || "") + "|" + i} style={{ ...kutu, marginBottom: 8 }}>
           <div style={{ fontWeight: 800, color: "#0F3D2E", fontSize: 13, marginBottom: 2, textAlign: "left" }}>{lgsKitapcikAd(k.kitapcik).replace(" Bölüm (A kitapçığı)", "")} <span style={{ fontWeight: 400, color: MUTED, fontSize: 11.5 }}>· {k.tarih}{T.sirali ? ` · çözüm sırası: ${T.girilen.join(" → ")}` : ""}</span></div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "2px 10px", fontSize: 10.5, color: MUTED, marginBottom: 4, textAlign: "left" }}>{[1, 2, 3, 4].map(z => <span key={z}><span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 9, background: LGS_ZORLUK_RENK[z], marginRight: 3 }} />{LGS_ZORLUK_AD[z]}</span>)}<span><b style={{ color: "#C0392B" }}>✕</b> yanlış</span><span>◌ boş</span><span><span style={{ background: "#E9D5FF", borderRadius: 6, padding: "0 4px" }}>lila</span> art arda kaçırma</span></div>
@@ -68730,6 +68858,8 @@ export default function App() {
       if (d.kaydir) { let n = 0; const t = setInterval(() => { const el = document.querySelector(`[data-testid="${d.kaydir}"]`); if (el || ++n > 15) { clearInterval(t); if (el) try { el.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (er) {} } }, 300); } else { try { window.scrollTo(0, 0); } catch (er) {} } };
     window.addEventListener("pdr-lgs-git", h); return () => window.removeEventListener("pdr-lgs-git", h);
   }, []);
+  // "Öğrenciyle Bak" ekranında seçilen nedenler: açık ekranların eski kopyası üstüne yazmasın
+  useEffect(() => { const h = () => loadSinavZihni().then(setSinavZihni); window.addEventListener("pdr-sinav-zihni-degisti", h); return () => window.removeEventListener("pdr-sinav-zihni-degisti", h); }, []);
   // Konu Haritası → Çözdür'den soru otopsisine geçiş (seçili öğrenci aynı kalır)
   useEffect(() => {
     const h = (e) => { const d = e.detail || {}; if (!d.anahtar) return; window.__otopsiBekleyen = d; if (d.ad) setAktifOgrenci({ name: d.ad, className: d.sinif || "", numara: d.numara || "" }); setTab("net_haritasi"); try { window.scrollTo(0, 0); } catch (er) {} };

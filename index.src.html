@@ -58637,10 +58637,10 @@ async function pdrMebiPdfOku(file) {
     });
     // Türkiye sırası: soldan ilk "sıra/katılımcı" (Gen. Sıra; il/ilçe/okul sıraları sonra gelir ve daha küçüktür)
     const siraMetin = r.slice().sort((a, b) => a.x - b.x).map(o => o.s).join(" ").replace(/\s*\/\s*/g, "/");
-    const sira = pdrMebiSiraCoz(siraMetin);
+    const trSira = pdrMebiSiraCoz(siraMetin);
     // Okul sırası: satırdaki en son "sıra/katılımcı" (Gen., Ham, İl, İlçe sıralarından sonra gelir)
-    const kesirler = siraMetin.match(/\d{1,7}\/\d{1,7}/g) || [], okulSira = sira && kesirler.length >= 2 ? pdrMebiOkulSiraCoz(kesirler[kesirler.length - 1]) : null;
-    sonuc.push({ ad, sinif, no, puan, sira, okulSira, nets, dyb, supheli, toplam: +Object.values(nets).reduce((t, v) => t + (parseFloat(v) || 0), 0).toFixed(2) });
+    const kesirler = siraMetin.match(/\d{1,7}\/\d{1,7}/g) || [], okulSira = trSira && kesirler.length >= 2 ? pdrMebiOkulSiraCoz(kesirler[kesirler.length - 1]) : null;
+    sonuc.push({ ad, sinif, no, puan, sira: trSira, okulSira, nets, dyb, supheli, toplam: +Object.values(nets).reduce((t, v) => t + (parseFloat(v) || 0), 0).toFixed(2) });
   });
   return { satirlar: sonuc, atlanan, sayfa: pdf.numPages, dersSiraBaslikta: !!dersSira, dersler: sira.map(d => d.key) };
 }
@@ -58748,10 +58748,11 @@ function DenemeGuncelYilTopluYukle({ sinavTuru, ogrenciler, denemeler, setDeneme
       const mevcut = pdrSozlukOku(yeni, o.studentName, o.className, o.numara) || {};
       // Sözel ve sayısal ayrı dosyalarda gelir: yalnız bu dosyadaki dersler yazılır, öbür bölüm korunur
       const tam = (pdfOnizleme.dersler || []).length >= 6, eski = tam ? {} : { ...(mevcut[denemeNo] || {}) };
-      delete eski._topluNet;
+      delete eski._topluNet; if (pdrBuYilMebiNo(denemeNo) == null) { delete eski._sira; delete eski._yuzdelik; }
       const puan = x.puan != null ? x.puan : eski._puan;
       // MEBİ sırası → MEBİ'ye girenler arasındaki yüzdelik (sıra / katılımcı × 100; LGS yüzdeliği değildir); yeni dosyada yoksa eskisi korunur
-      const sira = x.sira ? { _sira: `${x.sira.s}/${x.sira.n}`, _yuzdelik: +(100 * x.sira.s / x.sira.n).toFixed(2) } : (eski._sira ? { _sira: eski._sira, _yuzdelik: eski._yuzdelik } : {});
+      // Geçmiş yılın (ya da MEBİ dışı) sınavıysa Türkiye sırası alınmaz: o yılın katılımcılarına göredir
+      const sira = pdrBuYilMebiNo(denemeNo) == null ? {} : x.sira ? { _sira: `${x.sira.s}/${x.sira.n}`, _yuzdelik: +(100 * x.sira.s / x.sira.n).toFixed(2) } : (eski._sira ? { _sira: eski._sira, _yuzdelik: eski._yuzdelik } : {});
       const okulSira = x.okulSira ? { _okulSira: `${x.okulSira.s}/${x.okulSira.n}` } : (eski._okulSira ? { _okulSira: eski._okulSira } : {});
       yeni[key] = { ...mevcut, [denemeNo]: { ...eski, ...x.nets, girisTarihi: today(), _kaynak: pdfOnizleme.tur || "MEBİ PDF", ...(puan != null ? { _puan: puan } : {}), ...sira, ...okulSira, _dyb: { ...(eski._dyb || {}), ...x.dyb } } };
       islenen++;
@@ -58866,7 +58867,9 @@ function DenemeGuncelYilTopluYukle({ sinavTuru, ogrenciler, denemeler, setDeneme
         <div data-testid="mebi-pdf-onizleme" style={{ marginTop:10, background:"#F5F3FF", border:"1px solid #C4B5FD", borderRadius: 12, padding:10, fontSize: 12.5 }}>
           <div style={{ fontWeight:800, color:"#5B21B6", marginBottom:4 }}>{pdfOnizleme.tur === "MEBİ Excel" ? "📗" : "📄"} {pdfOnizleme.dosya}{pdfOnizleme.sayfa ? ` · ${pdfOnizleme.sayfa} sayfa` : ""} · {pdfOnizleme.satir.length} öğrenci okundu</div>
           <div data-testid="mebi-bolum" style={{ marginBottom:3 }}>📚 <b>{pdrMebiBolum(dl)}</b>{yarim ? <span style={{ color:"#5B21B6" }}> — öbür bölümü de yükleyince aynı denemede birleşir{obur ? ` (${obur} öğrencide öbür bölüm zaten yüklü)` : ""}.</span> : null}</div>
-          {pdfOnizleme.dosyaNo && pdfOnizleme.dosyaNo !== denemeNo && <div data-testid="mebi-no-uyari" style={{ color:"#B45309", marginBottom:3 }}>⚠️ Dosya adında "Deneme {pdfOnizleme.dosyaNo}" yazıyor, sen Deneme {denemeNo} seçtin. <button onClick={() => setDenemeNo(pdfOnizleme.dosyaNo)} style={{ border:"1px solid #F5C58A", background:"#fff", color:"#B45309", borderRadius:6, fontSize:11, fontWeight:700, padding:"1px 6px", cursor:"pointer" }}>Deneme {pdfOnizleme.dosyaNo} yap</button></div>}
+          {pdrBuYilMebiNo(denemeNo) == null && <div data-testid="mebi-gecmis-not" style={{ color:"#92400E", marginBottom:3 }}>📅 Deneme {denemeNo}: <b>{pdrDenemeTanimAd(denemeNo)}</b>. Dosyadaki Türkiye sırası alınmaz.</div>}
+          {pdfOnizleme.dosyaNo && pdrDenemeTanim(denemeNo) && pdrDenemeTanim(denemeNo) !== "yok" && pdrMebiBilgi(pdrDenemeTanim(denemeNo)).sira !== pdfOnizleme.dosyaNo && <div data-testid="mebi-tanim-uyari" style={{ color:"#B45309", marginBottom:3 }}>⚠️ Dosya adında "Deneme {pdfOnizleme.dosyaNo}" yazıyor, "Bu hangi sınav?" kutusunda ise {pdrDenemeTanimAd(denemeNo)} seçili. Doğru dosya mı, kontrol et.</div>}
+          {pdfOnizleme.dosyaNo && !pdrDenemeTanim(denemeNo) && pdfOnizleme.dosyaNo !== denemeNo && <div data-testid="mebi-no-uyari" style={{ color:"#B45309", marginBottom:3 }}>⚠️ Dosya adında "Deneme {pdfOnizleme.dosyaNo}" yazıyor, sen Deneme {denemeNo} seçtin. <button onClick={() => setDenemeNo(pdfOnizleme.dosyaNo)} style={{ border:"1px solid #F5C58A", background:"#fff", color:"#B45309", borderRadius:6, fontSize:11, fontWeight:700, padding:"1px 6px", cursor:"pointer" }}>Deneme {pdfOnizleme.dosyaNo} yap</button></div>}
           <div>✓ <b>{es.length}</b> öğrenci kayıtlı öğrencilerle eşleşti{esm.length ? <> · ⚠️ <b>{esm.length}</b> eşleşmedi (kaydedilmeyecek)</> : null}</div>
           {ust.length > 0 && <div style={{ color:"#B45309", marginTop:2 }}>⚠️ {ust.length} öğrencide Deneme {denemeNo} zaten dolu — üzerine yazılacak.</div>}
           {sup.length > 0 && <div style={{ color:"#B45309", marginTop:2 }}>⚠️ {sup.length} satırda doğru/yanlış/boş toplamı ya da net tutmadı; kaydetmeden önce kontrol et.</div>}

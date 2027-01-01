@@ -1973,7 +1973,16 @@ function pdrAiHataBildir(e) { console.warn("AI:", e); pdrUyariBandi("⚠️ Yapa
     const kimlikle = async (taze) => {
       const u = pdrAuth.currentUser; if (!u) return null;
       const b = new Headers(ayar.headers || {}); b.set("Authorization", "Bearer " + await u.getIdToken(taze));
-      return asil(girdi, { ...ayar, headers: b });
+      // Sunucu o anda Google'dan giriş anahtarını alamadıysa (geçici) kısa beklemelerle yeniden denenir; kilit aynı kalır
+      let y = await asil(girdi, { ...ayar, headers: b });
+      for (const bekle of [1500, 3500]) {
+        if (y.status !== 503) break;
+        let k = ""; try { k = (await y.clone().json()).error.kod; } catch (e) {}
+        if (k !== "KIMLIK_DOGRULANAMADI" || (ayar.signal && ayar.signal.aborted)) break;
+        await new Promise(ok => setTimeout(ok, bekle));
+        y = await asil(girdi, { ...ayar, headers: b });
+      }
+      return y;
     };
     const biliniyor = oku().includes(ad);
     let r = null;
@@ -21568,7 +21577,8 @@ async function ksAsistanModelCagir(ayar, sistem, mesajlar, iptal) {
   // Cloudflare geçici hata verdiyse (ör. "4002 could not route request", kapasite dolu, zaman aşımı):
   // kısa bir beklemeyle aynı modeli bir kez daha dene; yine olmazsa başka bir ücretsiz modelle yanıtla
   // Gemini'de her hata (kota dolu, model kapalı) yedeğe geçiş sebebidir
-  const geciciHata = (x) => hatali(x) && (pdrAsistanGeminiMi(x.model) || [429, 500, 502, 503, 504].includes(x.res.status) || /4002|3040|route|capacity|kapasite|timeout|high demand|overloaded/i.test(x.ham || ""));
+  // Giriş doğrulaması geçemediyse başka model denemek işe yaramaz (hepsi aynı kilitten geçer)
+  const geciciHata = (x) => hatali(x) && !/KIMLIK_DOGRULANAMADI/.test(x.ham || "") && (pdrAsistanGeminiMi(x.model) || [429, 500, 502, 503, 504].includes(x.res.status) || /4002|3040|route|capacity|kapasite|timeout|high demand|overloaded/i.test(x.ham || ""));
   if (!claudeMi && geciciHata(r)) {
     // Zaman aşımı (524: model 100 sn içinde bitiremedi) ve kota dolu (429) aynı modelde tekrar denenmez — danışman boşuna beklemesin
     // Gemini "yoğun" (503 / high demand) çoğu zaman birkaç saniyelik bir dalgalanmadır: 4 sn, olmazsa 8 sn bekleyip aynı modeli yeniden dene
@@ -51763,15 +51773,29 @@ const VARSAYILAN_EPOSTA = "hakanhas1989@gmail.com";
 const FIREBASE_PROJE = "pdr-program";
 const GOOGLE_ANAHTAR_ADRESI = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 
-let pdrGoogleAnahtarlari = null, pdrGoogleAnahtarSonu = 0;
+// Aynı anahtarların ikinci resmî adresi: ilki yanıt vermezse denenir
+const GOOGLE_ANAHTAR_YEDEK = "https://www.googleapis.com/robot/v1/metadata/jwk/securetoken@system.gserviceaccount.com";
+
+let pdrGoogleAnahtarlari = null, pdrGoogleAnahtarSonu = 0, pdrGoogleAnahtarAlindi = 0;
 async function pdrGoogleAnahtari(kid) {
-  if (!pdrGoogleAnahtarlari || Date.now() > pdrGoogleAnahtarSonu || !pdrGoogleAnahtarlari.some(k => k.kid === kid)) {
-    const r = await fetch(GOOGLE_ANAHTAR_ADRESI);
-    if (!r.ok) throw new Error("Google anahtarları alınamadı");
-    pdrGoogleAnahtarlari = (await r.json()).keys || [];
-    pdrGoogleAnahtarSonu = Date.now() + 60 * 60 * 1000;
+  const bul = () => (pdrGoogleAnahtarlari || []).find(k => k.kid === kid) || null;
+  if (bul() && Date.now() < pdrGoogleAnahtarSonu) return bul();
+  // Google'a ulaşma ara sıra başarısız oluyor: iki adres sırayla, kısa beklemelerle en çok 4 kez denenir
+  let neden = "";
+  for (const [n, adres] of [GOOGLE_ANAHTAR_ADRESI, GOOGLE_ANAHTAR_YEDEK, GOOGLE_ANAHTAR_ADRESI, GOOGLE_ANAHTAR_YEDEK].entries()) {
+    if (n) await new Promise(ok => setTimeout(ok, 300 * n));
+    try {
+      const r = await fetch(adres, { signal: AbortSignal.timeout(5000) });
+      if (!r.ok) { neden = "Google " + r.status; continue; }
+      const l = (await r.json()).keys;
+      if (!Array.isArray(l) || !l.length) { neden = "Google boş yanıt"; continue; }
+      pdrGoogleAnahtarlari = l; pdrGoogleAnahtarAlindi = Date.now(); pdrGoogleAnahtarSonu = Date.now() + 60 * 60 * 1000;
+      return bul();
+    } catch (e) { neden = "Google bağlantı: " + (e && e.name ? e.name : "hata"); }
   }
-  return pdrGoogleAnahtarlari.find(k => k.kid === kid) || null;
+  // Yenilenemedi: bu anahtar daha önce Google'dan alınmışsa (en çok 12 saat) imza yine onunla doğrulanır; yoksa istek geçirilmez
+  if (bul() && Date.now() - pdrGoogleAnahtarAlindi < 12 * 60 * 60 * 1000) return bul();
+  throw new Error(neden || "Google anahtarları alınamadı");
 }
 function pdrB64UrlCoz(s) {
   const d = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
@@ -51814,7 +51838,7 @@ export default {
     if (!IZINLI_KAYNAKLAR.includes(origin)) return json({ error: { message: "İzin verilmeyen kaynak." } }, 403);
     let kisi = null;
     try { kisi = await pdrKimlikDogrula((request.headers.get("Authorization") || "").replace(/^Bearer /i, "")); }
-    catch (e) { return json({ error: { message: "Giriş bilgisi şu an doğrulanamadı, biraz sonra tekrar deneyin.", kod: "KIMLIK_DOGRULANAMADI" } }, 503); }
+    catch (e) { return json({ error: { message: "Giriş bilgisi şu an doğrulanamadı (" + ((e && e.message) || "bilinmeyen neden") + "), biraz sonra tekrar deneyin.", kod: "KIMLIK_DOGRULANAMADI" } }, 503); }
     if (!kisi) return json({ error: { message: "Giriş bilgisi doğrulanamadı. Programı yenileyip yeniden giriş yapın.", kod: "KIMLIK_GEREKLI" } }, 401);
     const izinliler = String(env.IZINLI_EPOSTA || VARSAYILAN_EPOSTA).toLowerCase().split(",").map(x => x.trim()).filter(Boolean);
     if (!izinliler.includes(String(kisi.email || "").toLowerCase())) return json({ error: { message: "Bu hesabın (" + (kisi.email || "e-postasız") + ") yapay zekâ izni yok. Cloudflare'de IZINLI_EPOSTA değişkenine bu adresi ekleyin.", kod: "HESAP_IZINSIZ" } }, 403);

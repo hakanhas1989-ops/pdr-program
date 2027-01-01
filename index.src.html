@@ -2116,7 +2116,7 @@ function pdrAiSecenekleri() {
     { id: "varsayilan", ad: "Claude Sonnet 4.6 — varsayılan", kisa: "Sonnet 4.6", tur: "claude", model: null },
     { id: "claude-haiku-5-5", ad: "Claude Haiku 5.5 — hızlı, en ucuz", kisa: "Haiku 5.5", tur: "claude", model: "claude-haiku-5-5" },
     { id: "claude-sonnet-5-5", ad: "Claude Sonnet 5.5 — en güçlü", kisa: "Sonnet 5.5", tur: "claude", model: "claude-sonnet-5-5" },
-    ...PDR_ASISTAN_MODELLER.ucretsiz.filter(m => !m.gemini).map(m => ({ id: m.id, ad: "🆓 " + m.ad, kisa: m.ad.split(" — ")[0].replace(/\s*\(.*\)/, ""), tur: "ucretsiz", model: m.id })),
+    ...PDR_ASISTAN_MODELLER.ucretsiz.filter(m => !m.gemini && !m.elle).map(m => ({ id: m.id, ad: "🆓 " + m.ad, kisa: m.ad.split(" — ")[0].replace(/\s*\(.*\)/, ""), tur: "ucretsiz", model: m.id })),
   ];
 }
 function pdrAiAyarOku() { try { return { secim: "varsayilan", yedek: true, ...(JSON.parse(localStorage.getItem("pdr_ai_model") || "{}")) }; } catch (e) { return { secim: "varsayilan", yedek: true }; } }
@@ -8080,7 +8080,7 @@ async function pdrNotAiUcretsiz(alan, sistem, metin) {
   // Gemma seçiliyse veri Google'a (Gemini ücretsiz katmanı veriyi ürün geliştirmede kullanır) gönderilmez: Gemma → Qwen → Llama (hepsi Cloudflare).
   // Yalnız sayı giden özelliklerde (çalışma programı, tempo) Gemini de yedek olur: Gemma → Gemini → Qwen
   const gemma = (PDR_NOT_AI_MODELLER.find(m => m.id === "gemma") || {}).model, gemini = (PDR_NOT_AI_MODELLER.find(m => m.id === "gemini") || {}).model, sayisal = alan === "plan" || alan === "tempo";
-  const desteksiz = pdrAsistanDesteksizler(), cf = PDR_ASISTAN_MODELLER.ucretsiz.filter(m => !m.gemini && !m.gizli).map(m => m.id).filter(id => !desteksiz.includes(id));
+  const desteksiz = pdrAsistanDesteksizler(), cf = PDR_ASISTAN_MODELLER.ucretsiz.filter(m => !m.gemini && !m.gizli && !m.elle).map(m => m.id).filter(id => !desteksiz.includes(id));
   const sira = [...new Set((pdrAsistanGeminiMi(sec.model) ? [sec.model, gemma, ...cf] : sayisal ? [sec.model, gemini, ...cf] : [sec.model, ...cf]).filter(Boolean))].slice(0, 3);
   let r = null, ilkHata = null;
   try {
@@ -17612,6 +17612,9 @@ const PDR_ASISTAN_MODELLER = {
     // Qwen4-35B-A3B (4 Aralık 2026, açık model) henüz Cloudflare Workers AI'da yok; eklenince buraya ve
     // PDR_ASISTAN_WORKER_KODU içindeki IZINLI_MODELLER listesine "@cf/qwen/..." kimliğiyle eklenecek.
     { id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", ad: "Llama 3.3 70B" },
+    // GPT-OSS 120B (02.01.2027, deneme): elle:true → yalnız asistanda danışman seçerse kullanılır; otomatik yedek sırasına,
+    // genel AI model listesine ve görüşme notu akışlarına girmez. Aynı pdr-asistan worker'ından geçer (kalkan + giriş kilidi aynı).
+    { id: "@cf/openai/gpt-oss-120b", ad: "GPT-OSS 120B (OpenAI, Cloudflare) — deneme, yalnız elle seçilir", elle: true },
     // Qwen3 30B, Cloudflare 20 Kasım 2026'da kapattığı için listeden çıkarıldı.
     // Inkling 2 Small denendi: Workers Free planında kullanılamıyor (hata 5035, ücretli plan istiyor) — eklenmedi.
   ],
@@ -21587,7 +21590,7 @@ async function ksAsistanModelCagir(ayar, sistem, mesajlar, iptal) {
     if (ayar.yedekZinciri !== false && geciciHata(r)) {
       // Sırayla: Gemma 4 → Qwen 3.8 → Llama 3.3 (worker'ın izin vermediği bilinen modeller atlanır)
       const desteksiz = pdrAsistanDesteksizler();
-      const diger = PDR_ASISTAN_MODELLER.ucretsiz.filter(m => !m.gemini).map(m => m.id).filter(id => id !== r.model && !desteksiz.includes(id));
+      const diger = PDR_ASISTAN_MODELLER.ucretsiz.filter(m => !m.gemini && !m.elle).map(m => m.id).filter(id => id !== r.model && !desteksiz.includes(id));
       yedekNeden = r.__ilkHata ? r.__ilkHata : hataOzeti(r);
       for (const id of diger) {
         ksAsistanDurdu(iptal); r = await istek(id); yedek = true;
@@ -51747,6 +51750,7 @@ const IZINLI_MODELLER = [
   "@cf/google/gemma-4-26b-a4b-it",
   "@cf/qwen/qwen3.8-27b",
   "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+  "@cf/openai/gpt-oss-120b",
 ];
 // Yalnızca programın açıldığı yerlerden gelen isteklere izin verilir
 // ("null": program dosyadan açıldığında tarayıcının gönderdiği değer)
@@ -51833,8 +51837,25 @@ export default {
     const mesajlar = (Array.isArray(b.messages) ? b.messages : []).slice(-30)
       .map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content || "").slice(0, 40000) }));
     const messages = b.system ? [{ role: "system", content: String(b.system).slice(0, 60000) }, ...mesajlar] : mesajlar;
+    const sinir = Math.min(parseInt(b.max_tokens) || 2000, 8000);
     try {
-      const r = await env.AI.run(model, { messages, max_tokens: Math.min(parseInt(b.max_tokens) || 2000, 8000) });
+      // GPT-OSS farklı bir istek biçimi kullanır ve önce "düşünür"; düşünme bölümü programa gönderilmez, yalnız yanıt alınır
+      if (model.startsWith("@cf/openai/gpt-oss")) {
+        let g;
+        try { g = await env.AI.run(model, { ...(b.system ? { instructions: String(b.system).slice(0, 60000) } : {}), input: mesajlar, reasoning: { effort: "low" }, max_output_tokens: sinir }); }
+        catch (e) {
+          // Yalnız istek biçimi kabul edilmediyse eski biçimle denenir; kota/kapasite hatası olduğu gibi bildirilir
+          if (!/5006|schema|oneOf|required propert|invalid (input|request)|bad input/i.test(String(e && e.message))) throw e;
+          g = await env.AI.run(model, { messages, max_tokens: sinir });
+        }
+        const sec = g && g.choices && g.choices[0];
+        const yazi = Array.isArray(g && g.output)
+          ? g.output.filter(x => x && x.type === "message").flatMap(x => Array.isArray(x.content) ? x.content : []).filter(x => x && x.type === "output_text").map(x => x.text || "").join("")
+          : sec && sec.message ? sec.message.content || "" : typeof (g && g.response) === "string" ? g.response : "";
+        const k = (g && g.usage) || {}, kesik = (g && g.status === "incomplete") || (sec && sec.finish_reason === "length");
+        return json({ content: [{ type: "text", text: String(yazi) }], stop_reason: kesik ? "max_tokens" : "end_turn", usage: { input_tokens: k.input_tokens || k.prompt_tokens || 0, output_tokens: k.output_tokens || k.completion_tokens || 0 }, model });
+      }
+      const r = await env.AI.run(model, { messages, max_tokens: sinir });
       const text = (r && (r.response ?? (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content))) ?? (typeof r === "string" ? r : "");
       const u = (r && r.usage) || {};
       const bitis = r && r.choices && r.choices[0] && r.choices[0].finish_reason;
@@ -52702,6 +52723,7 @@ function AsistanEkrani({
             {PDR_ASISTAN_MODELLER.ucretsiz.filter(m => !m.gizli).map(m => <option key={m.id} value={m.id}>{m.ad}</option>)}
           </select>
           {pdrAsistanGeminiMi(ayar.ucretsizModel) && <div data-testid="asistan-gemini-not" style={{ fontSize: 11, color: "#9A3412", background: "#FFF7ED", border: "1px solid #FDBA74", borderRadius: 8, padding: "6px 8px", marginBottom: 8, lineHeight: 1.45 }}>🆓 Gemini, çözüm yolunda kullanılan 'pdr-gemini' worker'ı üzerinden Google'ın ücretsiz katmanına gider (aşağıdaki worker adresi bunu etkilemez). Günlük istek sınırı vardır; dolarsa ya da yanıt vermezse Gemma ile yanıtlanır. Google ücretsiz katmanda içeriği kendi geliştirmesi için kullanabilir; öğrenci, veli, okul adları gizlilik kalkanıyla kodlanarak gider.</div>}
+          {ayar.ucretsizModel === "@cf/openai/gpt-oss-120b" && <div data-testid="asistan-gptoss-not" style={{ fontSize: 11, color: "#1E40AF", background: "#EFF6FF", border: "1px solid #BFDBFE", borderRadius: 8, padding: "6px 8px", marginBottom: 8, lineHeight: 1.45 }}>🆓 GPT-OSS, Cloudflare'deki 'pdr-asistan' worker'ında çalışır; ChatGPT'ye bir şey gitmez. Gizlilik kalkanı ve giriş kilidi aynen geçerlidir. İlk kullanımdan önce aşağıdaki 📖 kurulumdan worker kodunu kopyalayıp Cloudflare'de yenile.</div>}
           <div style={{ fontSize: 11, color: MUTED, marginBottom: 3 }}>Worker adresi</div>
           <input value={ayar.ucretsizUrl} onChange={e => ayarDegis({ ucretsizUrl: e.target.value.trim() })} style={{ ...inp, marginBottom: 10, fontSize: 12.5 }} />
 

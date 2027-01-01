@@ -21539,7 +21539,8 @@ async function ksAsistanModelCagir(ayar, sistem, mesajlar, iptal) {
     const gem = !claudeMi && pdrAsistanGeminiMi(model), url = modelUrl(model);
     if (!claudeMi) pdrAsistanKalkanaEkle(url);
     // Gemini önce "düşünür"; düşünme de sınırdan yer, bu yüzden sınır geniş tutulur
-    const govde = { model, max_tokens: claudeMi ? 4000 : gem ? 8000 : 6000, system: sistem, messages: gem ? pdrAsistanGeminiMesaj(mesajlar) : mesajlar, __kalkanGenis: true, __asistan: true };
+    const gptOss = !claudeMi && /gpt-oss/.test(model); // GPT-OSS yanıttan önce düşünür: sayı ve kayıt işlerinde doğruluk için orta düzey + geniş sınır
+    const govde = { model, ...(gptOss ? { dusunme: "medium" } : {}), max_tokens: claudeMi ? 4000 : gem || gptOss ? 8000 : 6000, system: sistem, messages: gem ? pdrAsistanGeminiMesaj(mesajlar) : mesajlar, __kalkanGenis: true, __asistan: true };
     if (onbellekAcik) {
       govde.system = [{ type: "text", text: sistem, cache_control: { type: "ephemeral" } }];
       govde.messages = mesajlar.map((m, i) => i === mesajlar.length - 1 && typeof m.content === "string"
@@ -21854,6 +21855,7 @@ async function pdrAsistanCalistir({ gecmis, ayar, ctx, olay, onayIste, enFazlaTu
   const supervizyon = [];                 // ekranda gösterilecek süpervizör notları
   const supDuzeltilen = new Set();        // kayıttan önce bir kez düzelttirilen araçlar
   const kullanilanAraclar = new Set();
+  const denemeDuzeltilen = new Set(), gorulenOgr = new Set(); let denBas = -1, denYanit = false; // deneme bilgisi denetimi: her kayıt aracı ve son yanıt en çok bir kez düzelttirilir
   const aracSonuclari = {};             // süpervizöre dayanak olarak (ör. MEB raporu verisi)
   let supYanitYapildi = false, supRevizyonBas = -1, sonOgr = null;
   const supTopla = (y) => { toplamGiris += y.giris; toplamCikis += y.cikis; toplamUcret += y.ucretGiris ?? y.giris; toplamOnb += y.onbellek || 0; };
@@ -21906,7 +21908,7 @@ async function pdrAsistanCalistir({ gecmis, ayar, ctx, olay, onayIste, enFazlaTu
         try { if (!/⚠ KRİTİK/.test(oz)) { const X = ksSupBaglam(ksAsistanGirdi(ctx, o)); if (X.c.kritikTurler.length) oz = `⚠ KRİTİK: ${X.c.kritikTurler.join(", ")} ile ilgili ifadeler var — önce güvenlik.\n` + oz; } } catch (e) {}
         oz = ksAsistanKisalt(oz, 4500);
         if (/⚠ KRİTİK/.test(oz)) kritik = true;
-        sonOgr = o; kullanilanAraclar.add("ogrenci_ozeti"); aracSonuclari.ogrenci_ozeti = oz;
+        sonOgr = o; gorulenOgr.add(pdrOgrAnahtar(o.name, o.className, o.numara)); kullanilanAraclar.add("ogrenci_ozeti"); aracSonuclari.ogrenci_ozeti = oz;
         olay({ tip: "arac", ad: "ogrenci_ozeti", ogrenci: ksAsistanEtiket(o), ogrKimlik: { name: o.name, className: o.className || "", numara: o.numara || "" }, sonuc: oz });
         gecmis.push({ role: "assistant", content: `<arac>{"ad": "ogrenci_ozeti", "girdi": {"ogrenci": ${JSON.stringify(o.name)}, "sinif": ${JSON.stringify(o.className || "")}}}</arac>` });
         gecmis.push({ role: "user", content: `<sonuc ad="ogrenci_ozeti">\n(Program bu özeti isteğinle birlikte hazırladı; ogrenci_ara ve ogrenci_ozeti'yi tekrar çağırma.)\n${oz}\n</sonuc>` });
@@ -21940,6 +21942,18 @@ async function pdrAsistanCalistir({ gecmis, ayar, ctx, olay, onayIste, enFazlaTu
         yanit = ksAsistanBirlestir(birikmis, yanit);
         gecmis.splice(devamBas, gecmis.length - devamBas, { role: "assistant", content: yanit });
       }
+      // 📊 Yanıttaki deneme numarası/net/yanlış sayısı kayıtlara uymuyorsa danışmana gitmeden önce modele bir kez düzelttirilir
+      if (denBas >= 0) { gecmis.splice(denBas, gecmis.length - denBas, { role: "assistant", content: yanit }); denBas = -1; }
+      let denOgr = gorulenOgr.size === 1 ? sonOgr : null;
+      if (!gorulenOgr.size) { // araç çağrılmadan verilen yanıt: mesajda adı geçen ya da (deneme soruluyorsa) sohbette son konuşulan öğrenci
+        try { denOgr = ksAsistanMesajOgrencisi(sonKullanici, ctx); if (!denOgr && /deneme|\bnet/i.test(sonKullanici)) { const k = pdrAsistanSohbetOgrencisi(PDR_ASISTAN_SOHBET.gorunen); if (k) denOgr = ksAsistanOgrenciBul(ctx, k.name, k.className).tek || null; } } catch (e) { denOgr = null; }
+      }
+      const denemeUy = denOgr ? ksAsistanDenemeUyumsuz(yanit, sonKullanici, ctx, denOgr) : [];
+      if (denemeUy.length && !denYanit && !y.kesinKesildi && tur < enFazlaTur - 1) {
+        denYanit = true; denBas = gecmis.length - 1; birikmis = ""; devamBas = -1; devamSay = 0;
+        gecmis.push({ role: "user", content: `(Program denetimi: yanıtındaki deneme bilgisi kayıtlara uymuyor.\n${denemeUy.map(x => "- " + x).join("\n")}\nDOĞRU KAYIT:\n${pdrDenemeDogruMetin(pdrSozlukOku(ctx.denemeler, denOgr.name, denOgr.className, denOgr.numara), aktifDersler(ctx.sinavTuru))}\nDanışmana düzeltilmiş TAM yanıtı yaz; emin olmadığın sayıyı çıkar. Bu denetimden söz etme, araç çağırma.)` });
+        continue;
+      }
       // Süpervizörün istediği düzeltme geldiyse: geçmişte yalnız düzeltilmiş yanıt kalsın
       if (supRevizyonBas >= 0) { gecmis.splice(supRevizyonBas, gecmis.length - supRevizyonBas, { role: "assistant", content: yanit }); supRevizyonBas = -1; const sn = supervizyon[supervizyon.length - 1]; if (sn) sn.duzeltildi = true; }
       else if (supRevizyonBas === -2) { supRevizyonBas = -1; const sn = supervizyon[supervizyon.length - 1]; if (sn) sn.duzeltildi = true; }
@@ -21966,6 +21980,7 @@ async function pdrAsistanCalistir({ gecmis, ayar, ctx, olay, onayIste, enFazlaTu
           supervizyon.push({ asama: "yanıt", karar: "HATA", notlar: ["Süpervizör yanıt veremedi; yanıt incelenmeden gösterildi."], guclu: "" });
         }
       }
+      if (denemeUy.length) yanit += `\n\n⚠️ Bu yanıttaki deneme bilgisi kayıtlara uymuyor, dikkate alma: ${denemeUy.join(" ")}`;
       if (y.kesinKesildi) yanit += "\n\n(…yanıt çok uzun olduğu için kısaltıldı; devamını istersen \"devam et\" yaz.)";
       return bitir(yanit);
     }
@@ -21991,8 +22006,16 @@ async function pdrAsistanCalistir({ gecmis, ayar, ctx, olay, onayIste, enFazlaTu
         kullanilanAraclar.add(c.ad);
         if (a.ogrenciIster || c.girdi.ogrenci) {
           const b = ksAsistanOgrenciBul(ctx, c.girdi.ogrenci, c.girdi.sinif);
-          if (b.tek) { ogr = b.tek; sonOgr = b.tek; }
+          if (b.tek) { ogr = b.tek; sonOgr = b.tek; gorulenOgr.add(pdrOgrAnahtar(ogr.name, ogr.className, ogr.numara)); }
           else if (a.ogrenciIster || a.yazma || a.ekran) sonuc = b.aday ? `Birden çok öğrenci eşleşti, "sinif" ekleyerek tekrar dene:\n${b.aday.map(ksAsistanEtiket).join("\n")}` : `"${c.girdi.ogrenci || ""}" adında kayıtlı öğrenci bulunamadı. ogrenci_ara aracıyla arayabilirsin.`;
+        }
+        // 📊 Nota kayıtta olmayan deneme bilgisi yazıldıysa form açılmadan/onaya sunulmadan önce modele bir kez düzelttirilir
+        if (sonuc === undefined && ogr && (a.yazma || a.ekran) && c.girdi && typeof c.girdi.ozet === "string" && !denemeDuzeltilen.has(c.ad)) {
+          const du = ksAsistanDenemeUyumsuz(c.girdi.ozet, sonKullanici, ctx, ogr);
+          if (du.length) {
+            denemeDuzeltilen.add(c.ad);
+            sonuc = `Kayıt yapılmadı, form doldurulmadı: nottaki deneme bilgisi kayıtlara uymuyor.\n${du.map(x => "- " + x).join("\n")}\nDOĞRU KAYIT (yalnız bunu kullan):\n${pdrDenemeDogruMetin(pdrSozlukOku(ctx.denemeler, ogr.name, ogr.className, ogr.numara), aktifDersler(ctx.sinavTuru))}\nozet metnini bu kayda göre düzelt, emin olmadığın sayıyı çıkar ve ${c.ad} aracını YENİDEN çağır. Danışmana soru sorma.`;
+          }
         }
         // 🎓 Kayıttan önce süpervizör: planı inceler, önemli eksik varsa bir kez düzelttirir; risk kaydında not düşer
         let supNot = "";
@@ -23347,6 +23370,19 @@ function pdrNotDenemeKontrol(metin, kayit, dersler) {
       [...k.matchAll(re)].forEach(m => { const v = +(m[1] || m[2]); if (v > en) ekle(`Notta ${v} ${ad} yazıyor; kayıtlardaki denemelerin hiçbirinde bu kadar ${ad} yok (en çok ${en}).`); }); });
   });
   return u.slice(0, 5);
+}
+// Modele düzeltme için verilen doğru kayıt (adsız; yalnız sayılar)
+function pdrDenemeDogruMetin(kayit, dersler) {
+  const d = kayit || {}, l = [], kac = (x) => String(Math.round(x * 100) / 100).replace(".", ",");
+  for (let n = 1; n <= DENEME_SAYISI; n++) { const k = d[n]; if (!k) continue; const topl = k._topluNet != null && k._topluNet !== "", top = topl ? parseFloat(k._topluNet) : dersler.reduce((a, x) => a + (parseFloat(k[x.key]) || 0), 0);
+    const z = k._dyb || {}, t = ["d", "y", "b"].map(a => Object.values(z).reduce((c, v) => c + (+(v && v[a]) || 0), 0));
+    l.push(`Deneme ${n}: toplam ${kac(top)} net${Object.keys(z).length ? ` (${t[0]} doğru, ${t[1]} yanlış, ${t[2]} boş)` : ""}${topl ? "" : "; " + dersler.filter(x => k[x.key] !== undefined && k[x.key] !== "").map(x => `${x.label || x.key} ${kac(parseFloat(k[x.key]) || 0)}${z[x.key] ? ` (${z[x.key].d}D ${z[x.key].y}Y ${z[x.key].b}B)` : ""}`).join(", ")}`); }
+  return (l.length ? l.join("\n") : "Bu yıl kayıtlı deneme yok.") + "\nBaşka deneme YOK. Çözüm süresi (dakika) kaydı da yok; süreyle ilgili sayı yazma.";
+}
+// Asistanın yazdığı metindeki uymayan deneme bilgileri; danışmanın kendi mesajında söyledikleri sayılmaz
+function ksAsistanDenemeUyumsuz(metin, sonKullanici, ctx, o) {
+  try { if (!o || !ctx) return []; const k = pdrSozlukOku(ctx.denemeler, o.name, o.className, o.numara), ds = aktifDersler(ctx.sinavTuru), soz = pdrNotDenemeKontrol(sonKullanici, k, ds);
+    return pdrNotDenemeKontrol(metin, k, ds).filter(x => !soz.includes(x)); } catch (e) { return []; }
 }
 function pdrFormMetni(form) { const l = []; pdrIsimGez(form || {}, t => { l.push(t); return t; }); return l.join("\n"); }
 function NotDenemeUyarisi({ form, denemeler, sinavTuru }) {
@@ -51894,15 +51930,19 @@ export default {
     }
     if (!env.AI) return json({ error: { message: "Workers AI bağlantısı eklenmemiş (Settings > Bindings > Workers AI, ad: AI)." } }, 500);
     const model = IZINLI_MODELLER.includes(b.model) ? b.model : IZINLI_MODELLER[0];
+    // Llama'nın okuyabildiği metin daha kısa: onda baştaki kurallar + sondaki danışman kuralları/tarih korunur, yalnız orta kısım kısaltılır
+    const kisa = model.includes("llama"), ham = String(b.system || "");
+    const sistem = kisa && ham.length > 60000 ? ham.slice(0, 48000) + "\n(…)\n" + ham.slice(-11900) : ham.slice(0, 120000);
     const mesajlar = (Array.isArray(b.messages) ? b.messages : []).slice(-30)
-      .map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content || "").slice(0, 40000) }));
-    const messages = b.system ? [{ role: "system", content: String(b.system).slice(0, 60000) }, ...mesajlar] : mesajlar;
+      .map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content || "").slice(0, kisa ? 40000 : 70000) }));
+    const messages = sistem ? [{ role: "system", content: sistem }, ...mesajlar] : mesajlar;
     const sinir = Math.min(parseInt(b.max_tokens) || 2000, 8000);
     try {
       // GPT-OSS farklı bir istek biçimi kullanır ve önce "düşünür"; düşünme bölümü programa gönderilmez, yalnız yanıt alınır
       if (model.startsWith("@cf/openai/gpt-oss")) {
         let g;
-        try { g = await env.AI.run(model, { ...(b.system ? { instructions: String(b.system).slice(0, 60000) } : {}), input: mesajlar, reasoning: { effort: "low" }, max_output_tokens: sinir }); }
+        const effort = ["low", "medium", "high"].includes(b.dusunme) ? b.dusunme : "medium";
+        try { g = await env.AI.run(model, { ...(sistem ? { instructions: sistem } : {}), input: mesajlar, reasoning: { effort }, max_output_tokens: sinir }); }
         catch (e) {
           // Yalnız istek biçimi kabul edilmediyse eski biçimle denenir; kota/kapasite hatası olduğu gibi bildirilir
           if (!/5006|schema|oneOf|required propert|invalid (input|request)|bad input/i.test(String(e && e.message))) throw e;

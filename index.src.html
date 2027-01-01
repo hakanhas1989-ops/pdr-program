@@ -23192,7 +23192,8 @@ KURALLAR:
 - Özel adları (MEBİ, LGS, EBA, BİLSEM, RAM, okul ve platform adları) değiştirmeden aynen yaz; benzer bir kelimeye çevirme.
 - Seçenekli bölümlerde yalnız listedeki ifadeleri aynen kullan; notta açıkça karşılığı olanları seç.
 - Metin alanlarını danışmanın kısaltmalarını açarak kısa, düzgün cümlelerle yaz; anlamı değiştirme.
-- Notta bir kişi adı geçiyorsa (öğrenci, arkadaş, öğretmen, aile) adı yazma, yerine rolünü yaz (ör. "sınıf arkadaşı", "annesi") ya da "[isim]" yaz.
+- Kişi adı yazma. Görüşülen öğrencinin kendisi için "öğrenci" yaz. Başka bir kişinin rolü notta belliyse rolünü yaz (ör. "sınıf arkadaşı", "annesi"); belli değilse "[isim]" yaz.
+- Adı kapatılmış birden fazla farklı kişi olduğu nottan açıkça anlaşılıyorsa "[isim 1]", "[isim 2]" diye numarala ve aynı kişi için hep aynı numarayı kullan. Ayıramıyorsan "[isim]" yaz ve bunu "belirsiz" dizisinde belirt.
 - Hiçbir bölüme oturmayan cümleleri "ek" alanına yaz.
 - Okuyamadığın ya da emin olmadığın kelime/yerleri "belirsiz" dizisine kısa maddeler olarak yaz (ör. "2. satırdaki kelime 'kaygı' olabilir").
 - Görüntü el yazısı not değilse ya da okunamıyorsa "okunabilir": false yaz.
@@ -23265,6 +23266,69 @@ function pdrDefterUygula(form, ai) {
   }
   const ek = metin(ai && ai.ek);
   return { form: { ...form, bolum: nb, raw: ek ? ekle(form.raw, ek) : form.raw }, dolan, ek: !!ek };
+}
+// 👤 Nottaki [isim] yerlerini doldurma (01.01.2027). Tamamen cihazda çalışır, yapay zekâya bir şey gitmez.
+const PDR_ISIM_YER = /\[\s*[iİıI][sS][iİıI][mM]\s*[-.]?\s*(\d{0,2})\s*\](?:(['’])([a-zçğıöşü]+)|([a-zçğıöşü]+))?/g;
+const PDR_ISIM_EK = (() => { const o = {}; const k = (t, l) => l.split(" ").forEach(x => { o[x] = t; });
+  k("in", "in ın un ün nin nın nun nün"); k("i", "i ı u ü yi yı yu yü ni nı nu nü"); k("e", "e a ye ya ne na"); k("den", "den dan ten tan nden ndan"); k("de", "de da te ta nde nda"); k("le", "le la yle yla"); k("ler", "ler lar"); k("deki", "deki daki teki taki"); return o; })();
+// Ada uygun ek: Ayşe → Ayşe'nin, Murat → Murat'ın. Küçük harfle yazılan rolde kesme konmaz: "arkadaşı" → arkadaşının, arkadaşına
+// Telefon klavyesi ilk harfi büyütür: "Servisteki arkadaşı" yine rol sayılır; küçük yazılmış tek ad ("ayşe") büyütülür
+const pdrIsimDuzelt = (v) => { const ad = String(v || "").replace(/\s+/g, " ").trim(); if (!ad) return ""; const k = ad.split(" "), son = k[k.length - 1];
+  const rol = /^(arkadaş|anne|baba|abla|abi|ağabey|kardeş|kuzen|öğretmen|müdür|şoför|teyze|hala|amca|dayı|dede|hostes|komşu|öğrenci)/.test(son.toLocaleLowerCase("tr")) || (k.length > 1 && son[0] === son[0].toLocaleLowerCase("tr") && k.slice(1).every(x => x[0] === x[0].toLocaleLowerCase("tr")) && /[ıiuü]$/.test(son));
+  return rol ? ad[0].toLocaleLowerCase("tr") + ad.slice(1) : k.map(x => x[0].toLocaleUpperCase("tr") + x.slice(1)).join(" "); };
+function pdrIsimEkle(ad, ek) {
+  if (!ek) return ad;
+  const kucuk = ad.toLocaleLowerCase("tr"), unluler = kucuk.match(/[aeıioöuüâîû]/g) || ["e"], son = unluler[unluler.length - 1].replace("â", "a").replace("î", "i").replace("û", "u");
+  const unlu = /[aeıioöuüâîû]$/.test(kucuk), I = { a: "ı", ı: "ı", o: "u", u: "u", e: "i", i: "i", ö: "ü", ü: "ü" }[son], E = "aıou".includes(son) ? "a" : "e", D = /[fstkçşhp]$/.test(kucuk) ? "t" : "d";
+  const ozel = ad[0] !== ad[0].toLocaleLowerCase("tr"), rol = !ozel && /[ıiuü]$/.test(kucuk), n = rol ? "n" : "", ara = ozel ? "'" : "";
+  const t = PDR_ISIM_EK[ek], y = { in: (unlu ? "n" : "") + I + "n", i: (unlu ? (rol ? "n" : "y") : "") + I, e: (unlu ? (rol ? "n" : "y") : "") + E, den: n + D + E + "n", de: n + D + E, deki: n + D + E + "ki", le: (unlu ? "y" : "") + "l" + E, ler: "l" + E + "r" }[t];
+  return ad + ara + (y || ek);
+}
+// Listedeki ad nota yazılırken: soyadı gizli saklanan öğrencide yıldızlı parça alınmaz ("AYŞE KA****" → Ayşe)
+const pdrIsimKisa = (ad) => pdrKalkanBasHarf(String(ad || "").split(/\s+/).filter(k => k && !k.includes("*")).join(" ") || String(ad || ""));
+// Formdaki yazı alanlarını (bölümler, serbest not, özet) hep aynı sırayla gezer
+function pdrIsimGez(form, f) {
+  const gez = v => typeof v === "string" ? f(v) : Array.isArray(v) ? v.map(gez) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, gez(x)])) : v;
+  return { ...form, bolum: gez(form.bolum || {}), raw: gez(form.raw || ""), summary: gez(form.summary || "") };
+}
+function pdrIsimYerleri(form) {
+  const l = []; pdrIsimGez(form || {}, t => { t.replace(PDR_ISIM_YER, (m, no, k, e1, e2, yer) => { const b = Math.max(0, yer - 22), s = yer + m.length + 26; l.push({ no: no || "", once: (b > 0 ? "…" : "") + t.slice(b, yer), yer: m, sonra: t.slice(yer + m.length, s) + (s < t.length ? "…" : "") }); return m; }); return t; });
+  return l;
+}
+// sec(no, sıra) → ad; boş dönerse o yer olduğu gibi kalır
+function pdrIsimDoldur(form, sec) {
+  let i = -1;
+  return pdrIsimGez(form, t => t.replace(PDR_ISIM_YER, (m, no, k, e1, e2, yer) => {
+    i++; const ad = pdrIsimDuzelt(sec(no || "", i)); if (!ad) return m;
+    const ek = e1 || e2 || "", cumleBasi = !t.slice(0, yer).trim() || /[.!?:\n]\s*$/.test(t.slice(0, yer)), y = pdrIsimEkle(ad, ek);
+    return cumleBasi && t.trim() !== m ? y[0].toLocaleUpperCase("tr") + y.slice(1) : y;
+  }));
+}
+function IsimDoldurKutusu({ form, setForm, ogrenciler }) {
+  const [adlar, setAdlar] = useState({}), [ayri, setAyri] = useState({}), [odak, setOdak] = useState(""), [geri, setGeri] = useState(null);
+  const yerler = useMemo(() => pdrIsimYerleri(form), [form.bolum, form.raw, form.summary]);
+  const tamamMi = geri && !yerler.length;
+  if (!yerler.length && !tamamMi) return null;
+  const geriBtn = geri && <button data-testid="isim-geri" onClick={() => { setForm(f => ({ ...f, bolum: geri.bolum, raw: geri.raw, summary: geri.summary })); setGeri(null); }} style={{ background: "none", border: "none", color: "#6D28D9", fontWeight: 800, fontSize: 12.5, cursor: "pointer", padding: "4px 0" }}>↶ Geri al</button>;
+  // Geri al yalnız doldurmadan sonra not değişmediyse sunulur; yoksa sonradan yazılanlar silinirdi
+  const taze = geri && geri.sonra === JSON.stringify([form.bolum, form.raw, form.summary]);
+  if (!yerler.length) return taze ? <div data-testid="isim-tamam" style={{ background: "#ECFDF5", borderRadius: 9, padding: "6px 9px", fontSize: 12.5, marginBottom: 8, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}><span>✓ İsimler dolduruldu. Kaydetmeden önce bir göz at.</span>{geriBtn}</div> : null;
+  const gruplar = [...new Set(yerler.map(y => y.no))], anah = (no, i) => ayri[no] ? `#${i}` : no || "tek";
+  const satirlar = gruplar.flatMap(no => { const l = yerler.map((y, i) => ({ ...y, i })).filter(y => y.no === no); return ayri[no] ? l.map(y => ({ k: `#${y.i}`, ad: "Kim?", l: [y], no })) : [{ k: no || "tek", ad: no ? `Kişi ${no}` : "Kim?", l, no }]; });
+  const dolu = satirlar.some(x => String(adlar[x.k] || "").trim());
+  const doldur = () => { const y = pdrIsimDoldur(form, (no, i) => adlar[anah(no, i)]); setGeri({ bolum: form.bolum, raw: form.raw, summary: form.summary, sonra: JSON.stringify([y.bolum, y.raw, y.summary]) }); setForm(f => ({ ...f, bolum: y.bolum, raw: y.raw, summary: y.summary })); setAdlar({}); setAyri({}); setOdak(""); };
+  return <div data-testid="isim-kutusu" style={{ background: "#FAF5FF", border: "1.5px solid #C4B5FD", borderRadius: 11, padding: 10, marginBottom: 9, textAlign: "left" }}>
+    <div style={{ fontSize: 12.5, fontWeight: 800, color: "#5B21B6" }}>👤 Notta {yerler.length} yerde isim boş</div>
+    <div style={{ fontSize: 11, color: MUTED, marginTop: 1 }}>İsmi bir kez yaz, hepsi dolsun. Bu işlem yalnız bu cihazda yapılır.</div>
+    {satirlar.map(x => { const v = adlar[x.k] || "", bul = odak === x.k && v.trim().length >= 2 ? (ogrenciler || []).filter(o => o && o.name && pdrAdAra(o.name, v) && pdrIsimKisa(o.name) !== v).slice(0, 5) : []; return <div key={x.k} style={{ marginTop: 8 }}>
+      {x.l.slice(0, 4).map(y => <div key={y.i} style={{ fontSize: 11.5, color: "#334155", lineHeight: 1.4 }}>{y.once}<mark style={{ background: "#DDD6FE", color: "#5B21B6", fontWeight: 700, borderRadius: 4 }}>{y.yer}</mark>{y.sonra}</div>)}{x.l.length > 4 && <div style={{ fontSize: 11, color: MUTED }}>ve {x.l.length - 4} yer daha</div>}
+      <input data-testid="isim-gir" data-isim={x.k} aria-label={x.ad} value={v} placeholder={`${x.ad} (isim ya da "servisteki arkadaşı")`} onFocus={() => setOdak(x.k)} onChange={e => { const d = e.target.value; setOdak(x.k); setAdlar(a => ({ ...a, [x.k]: d })); }} style={{ width: "100%", boxSizing: "border-box", marginTop: 4, padding: "8px 10px", borderRadius: 9, border: "1px solid #C4B5FD", fontSize: 13, background: "#fff", color: "#0F172A" }} />
+      {bul.length > 0 && <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 4 }}>{bul.map(o => <button key={pdrOgrAnahtar(o.name, o.className, o.numara)} data-testid="isim-oneri" onClick={() => { setAdlar(a => ({ ...a, [x.k]: pdrIsimKisa(o.name) })); setOdak(""); }} style={{ fontSize: 12, fontWeight: 600, color: "#5B21B6", background: "#EDE9FE", border: "1px solid #DDD6FE", borderRadius: 9, padding: "5px 9px", cursor: "pointer" }}>{pdrKalkanBasHarf(o.name)} · {o.className}</button>)}</div>}
+      {!ayri[x.no] && x.l.length > 1 && <button data-testid="isim-ayir" onClick={() => setAyri(a => ({ ...a, [x.no]: true }))} style={{ background: "none", border: "none", padding: "5px 0 0", color: "#6D28D9", fontSize: 11.5, fontWeight: 700, cursor: "pointer", textDecoration: "underline" }}>Farklı kişiler, ayrı ayrı yazayım</button>}
+    </div>; })}
+    <button data-testid="isim-doldur" disabled={!dolu} onClick={doldur} style={{ width: "100%", marginTop: 9, padding: 9, borderRadius: 9, border: "none", background: "#7C3AED", color: "#fff", fontWeight: 800, fontSize: 13, cursor: dolu ? "pointer" : "default", opacity: dolu ? 1 : .45 }}>✓ Yerlerine yaz</button>
+    {taze && geriBtn}
+  </div>;
 }
 function DefterFotoAktar({ form, setForm, onDoldu }) {
   const [acik, setAcik] = useState(false);
@@ -23356,7 +23420,7 @@ function DefterFotoAktar({ form, setForm, onDoldu }) {
         {sonuc.model && <div style={{ fontSize: 11, color: MUTED }}>Okuyan: {sonuc.model}</div>}
         {sonuc.dolan.length ? <div><b>Dolduruldu:</b> {sonuc.dolan.join(", ")}{sonuc.ek ? " · bölümlere oturmayanlar serbest nota eklendi" : ""}.</div> : <div>Bölümlere yerleştirilecek bilgi bulunamadı{sonuc.ek ? "; okunanlar serbest nota eklendi" : ""}.</div>}
         {sonuc.belirsiz.length > 0 && <div style={{ color: "#B45309", marginTop: 3 }}><b>Kontrol et:</b> {sonuc.belirsiz.join(" · ")}</div>}
-        <div style={{ color: MUTED, marginTop: 3 }}>Henüz kaydedilmedi. Bölümleri kontrol edip düzelt, sonra kaydet.</div>
+        <div style={{ color: MUTED, marginTop: 3 }}>Henüz kaydedilmedi. Bölümleri kontrol edip düzelt, sonra kaydet.{pdrIsimYerleri(form).length > 0 ? " [isim] yazan yerleri üstteki 👤 kutudan tek seferde doldurabilirsin." : ""}</div>
       </div>}
     </div>
   );
@@ -70588,6 +70652,9 @@ export default function App() {
       if (!pdrFormDoluSayisi(formSab, gorusmeFormu) && !(form.summary.trim() || hamNot.trim())) { alert("⚠️ Formda yanıtlanmış bir soru yok. En az bir soruyu işaretle ya da not yaz."); return; }
     }
     else if (!(form.summary.trim() || hamNot.trim())) { alert("⚠️ Not metni boş — lütfen görüşme notunu yazın."); return; }
+    // [isim] kalmışsa hatırlat; danışman isterse yine de öyle kaydeder
+    const bosIsim = pdrIsimYerleri(form).length;
+    if (bosIsim && !window.confirm(`👤 Notta ${bosIsim} yerde hâlâ [isim] yazıyor.\n\nTamam: böyle kaydet\nİptal: dönüp ismi yaz`)) { setTimeout(() => { try { const k = document.querySelector('[data-testid="isim-kutusu"]'); if (k) k.scrollIntoView({ block: "center" }); } catch (e) {} }, 60); return; }
     // AI ile özetlenmemişse (kullanıcı "AI Özetle" demeden direkt kaydetmek
     // istiyorsa), ham metni özet olarak kullan — kaydetmek için AI şart değil.
     // "tarih" alanı sadece form üzerinde kullanılıyor — kayıt her yerde "date"
@@ -72266,6 +72333,7 @@ function pdrBaslangicSekmesi() {
                   </div>
                 </div>
               )}
+              <IsimDoldurKutusu form={form} setForm={setForm} ogrenciler={ogrenciler} />
               {/* 📝 Bölümlü not — form ile görüşmede yalnız doluysa gösterilir */}
               {(!gorusmeFormu || pdrBolumMetni(form.bolum, form.meetingType, form.topic)) && <BolumluNot form={form} setForm={setForm} records={records} />}
               {/* Ham not */}

@@ -67071,6 +67071,67 @@ function OkulDenemeRaporuKarti({ denemeler, kayitliListesi, dersler, ogrenciler,
 // Sınıf rehber öğretmenine verilecek deneme raporu (yazdır / PDF): seçilen deneme için sınıf özeti, ders ders sınıf durumu,
 // şube karşılaştırması (kendi şubesi vurgulu), sınıfın öğrenci net tablosu (seçilen denemenin ders netleri + yılın bütün denemeleri)
 // ve şubeye özel rehberlik önerileri. Hepsi cihazda hesaplanır; yazdırmada inline stil kullanılır (raporIndir innerHTML'i kopyalar).
+// ===== SINIF DENEME ÇİZELGESİ (elde taşınacak çıktı): her öğrenci için bu yılın denemeleri ders ders D/Y/B + net, yanında geçen yılın toplam netleri =====
+function sinifCizelgeVeri(ogrenciler, denemeler, nolar) {
+  return (ogrenciler || []).map(o => {
+    const ad = o.studentName || o.name || "", d = pdrSozlukOku(denemeler, ad, o.className, o.numara) || {}, g = d["7sinif"] || {}, gecmis = {};
+    Object.entries(g.denemeler || {}).forEach(([no, v]) => { const n = parseFloat(v && v.toplam_net); if (!isNaN(n)) gecmis[+no] = n; });
+    const gv = Object.values(gecmis), ort = parseFloat(g.ortalama);
+    return { ad, numara: o.numara || "", buYil: Object.fromEntries(nolar.filter(n => d[n]).map(n => [n, d[n]])), gecmis, gecmisOrt: gv.length ? gv.reduce((a, b) => a + b, 0) / gv.length : !isNaN(ort) && ort > 0 ? ort : null };
+  }).sort((a, b) => a.ad.localeCompare(b.ad, "tr"));
+}
+function sinifCizelgeNolar(ogrenciler, denemeler) {
+  const s = new Set(); (ogrenciler || []).forEach(o => { const d = pdrSozlukOku(denemeler, o.studentName || o.name, o.className, o.numara) || {}; for (let n = 1; n <= DENEME_SAYISI; n++) if (d[n]) s.add(n); });
+  return [...s].sort((a, b) => a - b);
+}
+function sinifCizelgeHtml(siniflar, dersler, nolar) {
+  const E = (t) => String(t == null ? "" : t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const f = (x, b = 1) => x == null || isNaN(x) ? "" : (Math.round(x * 10 ** b) / 10 ** b).toString().replace(".", ",");
+  const say = (v) => v == null || v === "" ? "" : v, top = (k, nets) => k.reduce((t, d) => t + (parseFloat(nets[d.key]) || 0), 0), toplu = (n) => n._topluNet !== undefined && n._topluNet !== null && n._topluNet !== "";
+  const gNo = [...new Set(siniflar.flatMap(x => x.ogr.flatMap(o => Object.keys(o.gecmis).map(Number))))].sort((a, b) => a - b), gVar = siniflar.some(x => x.ogr.some(o => o.gecmisOrt != null));
+  // Sütun genişlikleri (mm): dikey A4'e sığmazsa yatay
+  const olcu = (w) => w[2] + dersler.length * 3 * w[0] + w[1] + gNo.length * w[3] + (gVar ? w[4] : 0), W = [[5.1, 10, 8, 7.2, 8.5], [4.6, 9, 6, 6.3, 7.4]].find(w => olcu(w) + 30 <= 196) || [5.1, 10, 8, 7.2, 8.5];
+  const [wDyb, wNet, wNo, wG, wO] = W, sabit = olcu(W), yatay = sabit + 30 > 196, en = yatay ? 283 : 196, boy = yatay ? 196 : 283;
+  const kalan = en - sabit, wNot = kalan - 34 >= 16 ? Math.min(46, kalan - 34) : 0, wAd = kalan - wNot;
+  const bolum = (x, si) => {
+    const satirSay = x.ogr.reduce((t, o) => t + Math.max(1, nolar.length), 0) + nolar.length;
+    // Sayfa sayısını artırmayan en büyük satır yüksekliği
+    const sayfa = (h) => Math.ceil(satirSay * h / (boy - 27)), enAz = sayfa(4.05), h = [6.2, 5.8, 5.4, 5, 4.7, 4.4, 4.2, 4.05].find(v => sayfa(v) === enAz) || 4.05, pt = h >= 5.4 ? 8.6 : h >= 4.7 ? 8.1 : 7.6;
+    const satir = (o, no, i) => {
+      const n = o.buYil[no], z = (n && n._dyb) || {}, ilk = i === 0, rs = ` rowspan="${Math.max(1, nolar.length)}"`, tpl = n && toplu(n);
+      const ders = !n ? `<td class="yok" colspan="${dersler.length * 3}">girmedi</td>` : tpl && !Object.keys(z).length ? `<td class="yok" colspan="${dersler.length * 3}">yalnız toplam net kayıtlı</td>` : dersler.map(d => { const v = z[d.key]; return v ? `<td class="d k">${say(v.d)}</td><td class="y">${say(v.y)}</td><td class="b">${say(v.b)}</td>` : `<td class="yok k" colspan="3">${n[d.key] !== undefined && n[d.key] !== "" && n[d.key] !== null ? f(parseFloat(n[d.key])) + " net" : ""}</td>`; }).join("");
+      const net = n ? f(tpl ? parseFloat(n._topluNet) : top(dersler, n)) : "";
+      return `<tr>${ilk ? `<td class="ad"${rs}>${E(o.ad)}</td>` : ""}<td class="no">D${no}</td>${ders}<td class="net">${net}</td>${ilk ? gNo.map((g, j) => `<td class="g${j ? "" : " k"}"${rs}>${f(o.gecmis[g])}</td>`).join("") + (gVar ? `<td class="g o"${rs}>${f(o.gecmisOrt)}</td>` : "") + (wNot ? `<td${rs}></td>` : "") : ""}</tr>`;
+    };
+    const ort = (l) => { const v = l.filter(a => a != null && !isNaN(a)); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+    const ortSatir = nolar.map((no, i) => { const l = x.ogr.map(o => o.buYil[no]).filter(Boolean), ilk = i === 0, rs = ` rowspan="${nolar.length}"`;
+      return `<tr class="ort">${ilk ? `<td class="ad"${rs}>SINIF ORTALAMASI</td>` : ""}<td class="no">D${no}</td>${dersler.map(d => { const v = l.map(n => n._dyb && n._dyb[d.key]).filter(Boolean); return v.length ? ["d", "y", "b"].map((k, j) => `<td class="${k}${j ? "" : " k"}">${f(ort(v.map(a => +a[k] || 0)))}</td>`).join("") : `<td class="yok k" colspan="3">${l.some(n => !toplu(n)) ? f(ort(l.filter(n => !toplu(n)).map(n => parseFloat(n[d.key]) || 0))) + " net" : ""}</td>`; }).join("")}<td class="net">${f(ort(l.map(n => toplu(n) ? parseFloat(n._topluNet) : top(dersler, n))))}</td>${ilk ? gNo.map((g, j) => `<td class="g${j ? "" : " k"}"${rs}>${f(ort(x.ogr.map(o => o.gecmis[g])))}</td>`).join("") + (gVar ? `<td class="g o"${rs}>${f(ort(x.ogr.map(o => o.gecmisOrt)))}</td>` : "") + (wNot ? `<td${rs}></td>` : "") : ""}</tr>`; }).join("");
+    const aciklama = nolar.map(n => { const a = pdrDenemeTanimAd(n); return `D${n}: ${a ? E(a) : `Deneme ${n}`}`; }).join(" · ");
+    return `<section style="${si ? "break-before:page;" : ""}--h:${h}mm;--pt:${pt}pt"><table style="width:${en}mm"><colgroup><col style="width:${wAd}mm"><col style="width:${wNo}mm">${dersler.map(() => `<col style="width:${wDyb}mm"><col style="width:${wDyb}mm"><col style="width:${wDyb}mm">`).join("")}<col style="width:${wNet}mm">${gNo.map(() => `<col style="width:${wG}mm">`).join("")}${gVar ? `<col style="width:${wO}mm">` : ""}${wNot ? `<col style="width:${wNot}mm">` : ""}</colgroup>
+<thead><tr><th class="bas" colspan="${2 + dersler.length * 3 + 1 + gNo.length + (gVar ? 1 : 0) + (wNot ? 1 : 0)}"><b>${E(x.ad)} · Deneme Çizelgesi</b> <span>${x.ogr.length} öğrenci · ${E(today())} · ${aciklama}</span></th></tr>
+<tr><th rowspan="2" class="sol">Öğrenci</th><th rowspan="2"></th>${dersler.map(d => `<th colspan="3" class="k">${E(d.label || d.ad || d.key)}</th>`).join("")}<th rowspan="2" class="nk">Net</th>${gNo.length || gVar ? `<th class="gk k" colspan="${gNo.length + (gVar ? 1 : 0)}">Geçen yıl net</th>` : ""}${wNot ? `<th rowspan="2">Not</th>` : ""}</tr>
+<tr>${dersler.map(() => `<th class="k">D</th><th>Y</th><th>B</th>`).join("")}${gNo.map((g, j) => `<th class="gk${j ? "" : " k"}">${g}</th>`).join("")}${gVar ? `<th class="gk">Ort</th>` : ""}</tr></thead>
+${x.ogr.map((o, oi) => `<tbody class="${oi % 2 ? "cift" : ""}">${nolar.map((no, i) => satir(o, no, i)).join("")}</tbody>`).join("")}<tbody>${ortSatir}</tbody></table></section>`;
+  };
+  return `<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Deneme Çizelgesi</title><style>@page{size:A4 ${yatay ? "landscape" : "portrait"};margin:7mm}*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;color:#0F172A;margin:0}@media screen{section{padding:8px;overflow-x:auto}}table{border-collapse:collapse;table-layout:fixed;font-size:var(--pt)}thead{display:table-header-group}tbody{break-inside:avoid;page-break-inside:avoid;}tbody tr:last-child td,tbody tr:first-child td[rowspan]{border-bottom:1.1pt solid #127C56}tr{height:var(--h);break-inside:avoid}td,th{border:.4pt solid #C9D6CF;padding:0 .3mm;text-align:center;line-height:1.05;overflow:hidden;white-space:nowrap}th{background:#127C56;color:#fff;font-size:7.4pt;height:4.4mm;border-color:#3E9A77}th.bas{background:#fff;color:#127C56;text-align:left;border:none;font-size:11.5pt;padding:0 0 1mm;white-space:normal;height:auto}th.bas span{font-size:7.6pt;font-weight:400;color:#475569;margin-left:2mm}th.sol,td.ad{text-align:left;padding-left:1mm}td.ad{font-weight:700;white-space:normal;overflow-wrap:anywhere}td.k,th.k{border-left:1.1pt solid #127C56}.cift td{background:#F2F8F5}td.no{color:#475569;font-size:.88em}td.d{color:#0F7A4E}td.y{color:#C0392B}td.b{color:#64748B}td.net{font-weight:800;border-left:1.1pt solid #127C56;border-right:1.1pt solid #127C56}td.g{color:#4338CA;font-size:${wG < 7 ? .84 : .94}em}td.o{font-weight:700}th.gk{background:#4F46E5;border-color:#7C75F0}td.yok{color:#94A3B8;font-size:.9em}.ort td{background:#E3F2EA;font-size:.76em}.ort td.net,.ort td.ad,.ort td.g{font-size:.92em}</style></head><body>${siniflar.map(bolum).join("")}</body></html>`;
+}
+function SinifCizelgeKarti({ sinif, tumu, denemeler, sinavTuru }) {
+  useDenemeTanim();
+  const dersler = aktifDersler(sinavTuru), sinifOgr = (tumu || []).filter(o => o.className === sinif), duzey = parseInt(String(sinif || ""), 10);
+  const duzeyOgr = isNaN(duzey) ? [] : (tumu || []).filter(o => parseInt(String(o.className || ""), 10) === duzey), subeler = [...new Set(duzeyOgr.map(o => o.className))].sort((a, b) => a.localeCompare(b, "tr", { numeric: true }));
+  const nolar = useMemo(() => sinifCizelgeNolar(sinifOgr, denemeler), [tumu, denemeler, sinif]), [kapali, setKapali] = useState([]);
+  if (!sinifOgr.length || !nolar.length) return null;
+  const sec = nolar.filter(n => !kapali.includes(n));
+  const yazdir = (l) => { const N = l.length > 1 ? sinifCizelgeNolar(duzeyOgr, denemeler).filter(n => !kapali.includes(n)) : sec; ootBelgeAc(sinifCizelgeHtml(l.map(s => ({ ad: s, ogr: sinifCizelgeVeri((tumu || []).filter(o => o.className === s), denemeler, N) })), dersler, N), l.length > 1 ? `${duzey}. Sınıflar Deneme Çizelgesi` : `${sinif} Deneme Çizelgesi`); };
+  const btn = (dolu) => ({ flex: 1, padding: "9px 8px", borderRadius: 8, border: `1.5px solid ${ACCENT}`, background: dolu ? ACCENT : "#fff", color: dolu ? "#fff" : ACCENT, fontWeight: 800, fontSize: 12.5, cursor: sec.length ? "pointer" : "default", opacity: sec.length ? 1 : .45 });
+  return <div data-testid="sinif-cizelge" style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 12, padding: 12, marginBottom: 10 }}>
+    <div style={{ fontSize: 12.5, fontWeight: 800, color: TEXT }}>📋 Deneme Çizelgesi (sınıfa götürmek için)</div>
+    <div style={{ fontSize: 11, color: MUTED, margin: "3px 0 8px", lineHeight: 1.45 }}>Her öğrencinin bu yılki denemeleri ders ders doğru, yanlış, boş ve toplam net; yanında geçen yılın netleri. Yeni deneme yüklenince kendiliğinden eklenir.</div>
+    <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginBottom: 8 }}><span style={{ fontSize: 11.5, color: MUTED }}>Denemeler:</span>{nolar.map(n => { const a = sec.includes(n); return <button key={n} data-cizelge-no={n} aria-pressed={a} onClick={() => setKapali(k => a ? [...k, n] : k.filter(x => x !== n))} style={{ padding: "4px 10px", borderRadius: 8, border: `1px solid ${a ? ACCENT : BORDER}`, background: a ? "#E8F5EE" : "#fff", color: a ? ACCENT : MUTED, fontWeight: 800, fontSize: 12, cursor: "pointer" }}>{a ? "✓ " : ""}D{n}</button>; })}</div>
+    <div style={{ display: "flex", gap: 6 }}><button data-testid="cizelge-yazdir" disabled={!sec.length} onClick={() => yazdir([sinif])} style={btn(true)}>🖨️ {sinif} yazdır / PDF</button>{subeler.length > 1 && <button data-testid="cizelge-duzey" disabled={!sec.length} onClick={() => yazdir(subeler)} style={btn(false)}>🖨️ Bütün {duzey}. sınıflar</button>}</div>
+    <div style={{ fontSize: 10.5, color: MUTED, marginTop: 6 }}>Bütün öğrencilerin sonucu aynı kâğıtta; sizde kalsın, sınıfa asılmasın.</div>
+  </div>;
+}
 function OgretmenDenemeRaporuKarti({ sinif, kayitli, denemeler, sinavTuru }) {
   const dersler = aktifDersler(sinavTuru);
   // Sınıf profilindeki öğrenci kayıtlarında ad "studentName" alanında
@@ -67452,6 +67513,8 @@ function SinifProfili({ ogrenciler, setOgrenciler, records, riskListesi, aktifYi
           borderRadius: 8, fontSize:12.5, fontWeight: 600, color:ACCENT, cursor:"pointer",
           display:"flex", alignItems:"center", justifyContent:"center", gap:6,
         }}>🖨️ Net Tablosu + Grafiği Yazdır / PDF</button>
+
+        <SinifCizelgeKarti sinif={seciliSinif} tumu={yilOgrencileri} denemeler={denemeler} sinavTuru={sinavTuru} />
 
         <OgretmenDenemeRaporuKarti sinif={seciliSinif} kayitli={yilOgrencileri} denemeler={denemeler} sinavTuru={sinavTuru} />
 

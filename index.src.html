@@ -54593,6 +54593,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
   };
   const ogrP2 = profiles2.find(p => pdrAyniOgrenci(p.studentName, p.className, seciliOgrenci, seciliOgrenciSinif, p.numara, seciliOgrenciNumara));
   const ogrDeneme = pdrSozlukOku(denemeler, seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara) || {};
+  const geEk = geEkBilgi({ ad: seciliOgrenci, sinif: seciliOgrenciSinif, no: seciliOgrenciNumara, ogr: pdrSeciliOgr(tumOgrenciler, seciliOgrenci, aktifOgrenci, "studentName"), profil2: pdrKisiBul(profiles2, seciliOgrenci, seciliOgrenciSinif, seciliOgrenciNumara), bireyiTanima, riskListesi, deneme: ogrDeneme, sinavTuru });
   const sinif7Data = ogrDeneme["7sinif"] || null;
   const ogrRisk = riskListesi.filter(r => pdrAyniOgrenci(r.studentName, r.className, seciliOgrenci, seciliOgrenciSinif, r.numara, seciliOgrenciNumara) && !r.kapandi);
   const denemeGirilen = Object.entries(ogrDeneme).filter(([no]) => no !== "7sinif").sort((a,b)=>a[0]-b[0]).map(([no,nets])=>({
@@ -55015,6 +55016,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                 kaynastirma: pdrSeciliOgr(tumOgrenciler, seciliOgrenci, aktifOgrenci, "studentName")?.kaynastirma || []
               });
             }} style={{ background:ACCENT, color:"#fff", border:"none", borderRadius:8, padding:"6px 12px", fontSize:11, fontWeight: 600, cursor:"pointer" }}>📄 Rapor</button>
+            {ogrRec.length > 0 && <GorusmeEvrakDugme kayitlar={ogrRec} ogrenci={{ ad: seciliOgrenci, sinif: seciliOgrenciSinif, no: seciliOgrenciNumara }} ek={geEk} etiket="🖨️ Görüşme Dosyası" style={{ background:"#5B3F9E", color:"#fff", border:"none", borderRadius:8, padding:"6px 12px", fontSize:11, fontWeight: 600, cursor:"pointer" }} />}
           </div>
 
           {sinifGuncelleAcik && (
@@ -55224,6 +55226,7 @@ SADECE şu JSON formatında cevap ver, başka hiçbir şey yazma:
                 border:"none", borderRadius: 12, fontSize: 12.5, fontWeight: 600,
                 cursor:"pointer", marginBottom:12
               }}>+ Yeni Görüşme Notu Ekle</button>
+              {ogrRec.length > 0 && <GorusmeEvrakDugme kayitlar={ogrRec} ogrenci={{ ad: seciliOgrenci, sinif: seciliOgrenciSinif, no: seciliOgrenciNumara }} ek={geEk} etiket="🖨️ Görüşme Dosyasını Yazdır" style={{ width:"100%", padding:"9px", background:"#EFEAF9", color:"#5B3F9E", border:"1px solid #CFC3EE", borderRadius: 12, fontSize: 12.5, fontWeight: 600, cursor:"pointer", marginBottom:12 }} />}
               <PdrGorusmePlani key={seciliOgrenci + "|" + seciliOgrenciSinif + "|" + seciliOgrenciNumara + (planAc ? "|a" : "")} basAcik={planAc} ogr={gpOgr} ogrenci={gpKim} kayitlar={ogrRec} profil1={ogrP1} kademe={kademe}
                 mudahaleler={gpMudahale} onKaydet={gpKaydet} onSoruIsaret={soruIsaretle} />
 
@@ -68500,6 +68503,127 @@ function pdrGorusmeTarihTasi(rec, eskiTarih, yeniTarih, guncelRecords, listeler)
   return { tasindi, atlandi: false, listeler: out };
 }
 
+// ───────── 🖨️ Görüşme evrakı: tek görüşme formu + öğrenci görüşme dosyası ─────────
+// Çıktı cihazda hazırlanır, AI kullanılmaz, hiçbir yere gönderilmez. Başlıklar MEB görüşme formlarıyla uyumludur.
+const GE_ETIKET = [
+  ["gelis", /^(görüşme|geliş|yönlendirme|başvuru)( nedeni| şekli)$/i],
+  ["calisma", /^(görüşmede yapılan(lar)?|yapılan(lar)?( çalışma(lar)?| müdahale(ler)?| uygulama(lar)?)?|uygulanan (çalışma|teknik|yöntem|müdahale)(lar|ler)?|müdahale(ler)?|veliye verilenler|öğretmene önerilenler|verilen bilgi ve öneri(ler)?)$/i],
+  ["sonuc", /^(sonuç|karar|kararlar|plan|plan ve takip|karar ve plan|sonuç ve (öneri|öneriler|plan|karar)|sonuç, öneri ve plan|öneri|öneriler|planlanan(lar)?|verilen ödev( \/ görev)?|sonraki (görüşme|adım|adımlar)|bir sonraki (görüşme|adım)|takip|takip planı)$/i],
+];
+function geSatirAyir(metin) {
+  const S = { gelis: [], ozet: [], calisma: [], sonuc: [] }; let bol = "ozet";
+  String(metin || "").replace(/(?<!\*)\*\*(?!\*)/g, "").split(/\n/).forEach(l0 => {
+    const l = l0.replace(/^\s*(?:[-•*]|#{1,4})\s+/, "").trim(); if (!l) return;
+    const m = /^(?:[^\p{L}\d]*)([\p{L}][\p{L} /,()-]{1,44}?)\s*[:：]\s*(.*)$/u.exec(l), ad = m ? m[1].trim() : l.replace(/^[^\p{L}]+/u, "").trim();
+    const e = GE_ETIKET.find(x => x[1].test(ad));
+    if (e && (m || ad === l.replace(/^[^\p{L}]+/u, "").trim())) {
+      bol = e[0]; const v = m ? m[2].trim() : ""; if (!v) return;
+      if (bol === "gelis" && v.length > 90) { S.ozet.push(`${ad}: ${v}`); bol = "ozet"; }
+      else S[bol].push(bol === "sonuc" && /ödev|sonraki|planlanan/i.test(ad) ? `${ad}: ${v}` : v[0].toLocaleUpperCase("tr") + v.slice(1));
+      return;
+    }
+    if (m || bol === "gelis") bol = "ozet";
+    S[bol].push(l);
+  });
+  return S;
+}
+function geIcerik(rec) {
+  const S = geSatirAyir(rec.summary || rec.raw || "");
+  // Özet AI ile yeniden yazıldıysa bölümlü nottaki çalışma / plan / geliş şekli oradan tamamlanır
+  if (rec.bolum) { const B = geSatirAyir(pdrBolumMetni(rec.bolum, rec.meetingType, rec.topic)); ["gelis", "calisma", "sonuc"].forEach(k => { if (!S[k].length) S[k] = B[k]; }); }
+  if (String(rec.ozelNot || "").trim()) S.ozet.push("Öğrenciye özel not: " + String(rec.ozelNot).trim().replace(/\s*\n\s*/g, " "));
+  const kendi = String(rec.studentName || "").trim().split(/\s+/)[0];
+  const adlar = [...new Set((rec.grupKatilimcilari || []).flatMap(a => { const p = String(a).trim().split(/\s+/); return p.slice(0, Math.max(1, p.length - 1)); }))].filter(a => a.length > 1 && !a.includes("*") && a !== kendi);
+  const gizle = t => adlar.reduce((x, a) => x.replace(new RegExp("(^|[^\\p{L}])" + a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\p{L}])", "gu"), (m, on) => on + a[0] + "."), t).replace(/(\p{L}\.)\s+[\p{L}]{1,3}\*{2,}/gu, "$1");
+  Object.keys(S).forEach(k => { S[k] = S[k].map(gizle); });
+  return S;
+}
+function geSirala(l) { return [...(l || [])].map((r, i) => ({ r, i })).sort((a, b) => (pdrTarihMs(a.r.date) || 0) - (pdrTarihMs(b.r.date) || 0) || String(a.r.saat || "").localeCompare(String(b.r.saat || "")) || b.i - a.i).map(x => x.r); }
+function geYil(t) { const p = pdrTarihParcala(t); if (!p) return ""; const y = p.ay >= 7 ? p.yil : p.yil - 1; return `${y}-${y + 1}`; }
+function geAyar() { const o = k => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }; return { kurum: o("pdr-rapor-kurum"), danisman: o("pdr-rapor-danisman") }; }
+const GE_CSS = `.ge{font:11pt/1.5 Arial,Helvetica,sans-serif;color:#1b2420;padding:0 5mm 0 11mm}.ge .s{break-after:page;page-break-after:always}.ge .s:last-child{break-after:auto;page-break-after:auto}
+.ge .b{display:flex;align-items:flex-end;gap:10px;border-bottom:2.5px solid #127C56;padding-bottom:7px;margin-bottom:10px}.ge .b h1{font-size:15pt;margin:0;color:#127C56}.ge .b .o{font-size:9.5pt;color:#55635c}.ge .b .g{margin-left:auto;font-size:9pt;font-weight:700;color:#9B2C2C;border:1.3px solid #9B2C2C;border-radius:5px;padding:2px 8px}
+.ge table{width:100%;border-collapse:collapse;margin-bottom:10px}.ge td,.ge th{border:1px solid #B9C9C1;padding:5px 8px;font-size:10.5pt;vertical-align:top;text-align:left}.ge td.e{background:#EEF6F2;font-weight:700;width:18%;color:#0E5C40}.ge th{background:#127C56;color:#fff;font-size:10pt}.ge .bos{color:#77857d;font-size:9pt}
+.ge .k{border:1px solid #B9C9C1;border-radius:6px;margin-bottom:9px}.ge .k h3{margin:0;background:#EEF6F2;color:#0E5C40;font-size:10.5pt;padding:4px 9px;border-bottom:1px solid #B9C9C1;border-radius:6px 6px 0 0;break-after:avoid}.ge .k div{padding:6px 9px}.ge p{margin:0 0 3px;orphans:2;widows:2}.ge .yaz{height:52px}
+.ge .i{display:flex;justify-content:flex-end;margin-top:16px;break-inside:avoid}.ge .i div{width:250px;text-align:center;font-size:10pt}.ge .i u{display:block;height:38px;border-bottom:1px solid #333;text-decoration:none;margin-bottom:4px}.ge .d{font-size:8.5pt;color:#66736c;margin-top:10px;border-top:1px solid #D5DFDA;padding-top:5px}
+.ge h2{font-size:12pt;color:#127C56;margin:12px 0 6px;break-after:avoid}.ge .n{border-left:3.5px solid #127C56;padding:2px 0 2px 11px;margin-bottom:13px}.ge .n.kisa{break-inside:avoid}.ge .n .m{font-size:9.5pt;color:#55635c;margin-bottom:3px;break-after:avoid}.ge .n .m b{color:#0E5C40}`;
+function geParca(A, baslik, yil) {
+  const e = cdtEsc;
+  return {
+    bas: `<div class="b"><div><h1>${e(baslik)}</h1><div class="o">${[A.kurum, "Rehberlik ve Psikolojik Danışma Servisi", yil].filter(Boolean).map(e).join(" · ")}</div></div><span class="g">GİZLİ</span></div>`,
+    imza: `<div class="i"><div><u></u>${A.danisman ? e(A.danisman) + "<br>" : ""}Psikolojik Danışman / Rehber Öğretmen</div></div>`,
+    ad: ad => `${e(ad)}${/\*/.test(ad || "") ? ` <span class="bos">(tam adı elle: ........................................)</span>` : ""}`,
+  };
+}
+const geP = l => l.map(x => `<p>${cdtEsc(x)}</p>`).join("");
+function geTur(r) { return r.meetingType || "Öğrenci"; }
+function geGrup(r) { const n = (r.grupKatilimcilari || []).length; return n ? ` (${n} öğrenciyle birlikte)` : ""; }
+// O = { ad, sinif, no }, kayitlar = öğrencinin bütün görüşmeleri (sıra numarası için)
+function geFormHtml(rec, O, kayitlar, A) {
+  const e = cdtEsc, tur = geTur(rec), I = geIcerik(rec), P = geParca(A, `${tur} Görüşme Formu`, geYil(rec.date));
+  const ayni = geSirala((kayitlar || []).filter(r => geTur(r) === tur)), sira = ayni.findIndex(r => r.id === rec.id) + 1;
+  const kutu = (h, l, bos) => l.length || bos ? `<div class="k"><h3>${h}</h3><div${l.length ? "" : ' class="yaz"'}>${geP(l)}</div></div>` : "";
+  return `<div class="s">${P.bas}<table><tr><td class="e">Öğrenci</td><td colspan="3">${P.ad(O.ad)}</td></tr><tr><td class="e">Sınıf / No</td><td>${e([O.sinif, O.no].filter(Boolean).join(" / ") || "—")}</td><td class="e">Tarih / Saat</td><td>${e([rec.date, rec.saat].filter(Boolean).join(" · "))}</td></tr><tr><td class="e">Görüşme</td><td>${sira ? sira + ". " : ""}${e(tur.toLocaleLowerCase("tr"))} görüşmesi${geGrup(rec)}</td><td class="e">Geliş şekli</td><td>${I.gelis.length ? e(I.gelis.join(" ")) : '<span class="bos">..............................</span>'}</td></tr>${tur === "Öğrenci" ? "" : `<tr><td class="e">Görüşülen ${tur === "Veli" ? "veli" : "öğretmen"}</td><td colspan="3"><span class="bos">${tur === "Veli" ? "Adı soyadı / yakınlığı" : "Adı soyadı / branşı"}: ............................................................</span></td></tr>`}<tr><td class="e">Konu</td><td colspan="3">${e(konuGoster(rec) || "—")}</td></tr></table>${kutu("Görüşme özeti", I.ozet, true)}${kutu(tur === "Öğrenci" ? "Yapılan çalışma" : "Verilen bilgi ve öneriler", I.calisma, true)}${kutu("Sonuç, öneri ve plan", I.sonuc, true)}<div style="break-inside:avoid;page-break-inside:avoid">${P.imza}<div class="d">Bu form gizlidir, öğrencinin görüşme dosyasında saklanır. Yazdırma tarihi: ${e(today())}</div></div></div>`;
+}
+function geDosyaHtml({ secili, O, A, ek }) {
+  const e = cdtEsc, l = geSirala(secili), ilk = l[0], son = l[l.length - 1], yillar = [...new Set(l.map(r => geYil(r.date)).filter(Boolean))], P = geParca(A, "Öğrenci Görüşme Dosyası", yillar.join(", "));
+  const say = t => l.filter(r => geTur(r) === t).length, konu = {}; l.forEach(r => { if (r.topic) konu[r.topic] = (konu[r.topic] || 0) + 1; });
+  const satir = [["Aile", ek && ek.aile], ["Hedef", ek && ek.hedef], ["Yıl sonu notu", ek && ek.yilSonu], ["Deneme", ek && ek.deneme], ["Kaynaştırma / Tanı", ek && ek.tani]].filter(x => x[1]).map(x => `<tr><td class="e">${x[0]}</td><td colspan="3">${e(x[1])}</td></tr>`).join("");
+  const not = l.map((r, i) => { const I = geIcerik(r), b = (h, x) => x.length ? `<p><b>${h}:</b> ${e(x[0])}</p>${geP(x.slice(1))}` : "", top = Object.values(I).flat().join("").length;
+    return `<div class="n${top < 1500 ? " kisa" : ""}"><div class="m"><b>${i + 1}. ${e([r.date, r.saat].filter(Boolean).join(", "))}</b> · ${e(geTur(r))}${geGrup(r)}${r.topic ? " · " + e(konuGoster(r)) : ""}${I.gelis.length ? " · " + e(I.gelis.join(" ")) : ""}</div>${b("Özet", I.ozet)}${b(geTur(r) === "Öğrenci" ? "Yapılan çalışma" : "Verilen bilgi ve öneriler", I.calisma)}${b("Sonuç ve plan", I.sonuc)}</div>`; }).join("");
+  const risk = ek && ek.riskler && ek.riskler.length ? `<h2>Takip edilen durumlar</h2><table><tr><th>Konu</th><th>Öncelik</th><th>Açılış</th><th>Durum</th></tr>${ek.riskler.map(x => `<tr><td>${e(x.riskTuru || "")}${x.aciklama ? `: ${e(ozKisalt(x.aciklama, 160))}` : ""}</td><td>${e(x.oncelik || "")}</td><td>${e(x.tarih || "")}</td><td>${x.kapandi ? "Kapandı" : "Takipte"}</td></tr>`).join("")}</table>` : "";
+  return `<div class="s">${P.bas}<table><tr><td class="e">Öğrenci</td><td colspan="3">${P.ad(O.ad)}</td></tr><tr><td class="e">Sınıf / No</td><td>${e([O.sinif, O.no].filter(Boolean).join(" / ") || "—")}</td><td class="e">Dönem</td><td>${e(ilk.date === son.date ? ilk.date : `${ilk.date} – ${son.date}`)}</td></tr><tr><td class="e">Görüşme</td><td>${l.length} (${[["öğrenci", say("Öğrenci")], ["veli", say("Veli")], ["öğretmen", say("Öğretmen")]].filter(x => x[1]).map(x => x[1] + " " + x[0]).join(", ")})</td><td class="e">Konular</td><td>${e(Object.entries(konu).sort((a, b) => b[1] - a[1]).map(([k, n]) => n > 1 ? `${k} (${n})` : k).join(", ") || "—")}</td></tr>${satir}</table><h2>Görüşmeler</h2>${not}${risk}<div style="break-inside:avoid;page-break-inside:avoid">${P.imza}<div class="d">Bu dosya gizlidir. Yazdırma tarihi: ${e(today())}</div></div></div>`;
+}
+function pdrKisiBul(l, ad, sinif, no) { return (l || []).find(x => x && pdrAyniOgrenci(x.studentName, x.className, ad, sinif, x.numara, no)) || null; }
+// Görüşme dosyasının üst tablosu için kısa öğrenci bilgileri (yalnız kayıtlı olanlar)
+function geEkBilgi({ ad, sinif, no, ogr, profil2, bireyiTanima, riskListesi, deneme, sinavTuru }) {
+  if (!ad) return null;
+  const p2 = profil2 || {}, D = aktifDersler(sinavTuru), ayni = x => x && pdrAyniOgrenci(x.studentName, x.className, ad, sinif, x.numara, no);
+  const aile = String(p2.aile_notu || "").trim() || (bireyiTanima || []).filter(b => ayni(b) && /^aile/.test(String(b.kategori || ""))).map(b => String(b.metin || "").trim()).filter(Boolean).slice(0, 4).join("; ");
+  const okullar = ((ogr && ogr.hedefOkullar) || []).map(h => typeof h === "string" ? h : h && (h.okul || h.ad)).filter(Boolean);
+  const net = Object.entries(deneme || {}).filter(([k, v]) => /^\d+$/.test(k) && v && typeof v === "object").sort((a, b) => a[0] - b[0]).map(([, v]) => pdrToplamNetHesapla(v, D)).filter(x => x != null && !isNaN(x)).map(x => String(Math.round(x * 10) / 10).replace(".", ","));
+  const ys = Object.entries(p2.gecmisYillar || {}).filter(([, v]) => String(v || "").trim()).sort((a, b) => parseInt(a[0]) - parseInt(b[0])).map(([k, v]) => `${parseInt(k)}. sınıf ${String(v).trim()}`);
+  return { aile: ozKisalt(aile, 300), hedef: [String(p2.kariyer_hedef || "").trim(), okullar.slice(0, 3).join(", ")].filter(Boolean).join(" · "), yilSonu: ys.join(" · "), deneme: net.length > 1 ? `${net[0]} → ${net[net.length - 1]} net (${net.length} deneme)` : net.length ? `${net[0]} net (1 deneme)` : "", tani: ((ogr && ogr.kaynastirma) || []).join(", "), riskler: (riskListesi || []).filter(ayni) };
+}
+function geYazdir(govde, ad) { oyYazdir(`<style>${GE_CSS}</style><div class="ge">${govde}</div>`, ad); }
+// tek: yalnız bu kayıt yazdırılır · yoksa görüşme dosyası penceresi
+function GorusmeEvrakDugme({ tek, kayitlar, ogrenci, ek, style, etiket }) {
+  const [acik, setAcik] = useState(false), [kurum, setKurum] = useState(""), [danisman, setDanisman] = useState("");
+  const [cikar, setCikar] = useState([]), [bicim, setBicim] = useState("dosya"), [bilgi, setBilgi] = useState(true), [risk, setRisk] = useState(true);
+  const sirali = useMemo(() => geSirala(kayitlar), [kayitlar]), secili = sirali.filter(r => !cikar.includes(r.id));
+  const dosyaAdi = on => `${on}_${String(ogrenci.no || "").trim() ? "No" + String(ogrenci.no).trim() : "Ogrenci"}`;
+  const ac = () => { const a = geAyar(); if (tek && a.kurum && a.danisman) { yazdir(a); return; } setKurum(a.kurum); setDanisman(a.danisman); setCikar([]); setAcik(true); };
+  const yazdir = A => {
+    try { localStorage.setItem("pdr-rapor-kurum", A.kurum); localStorage.setItem("pdr-rapor-danisman", A.danisman); } catch (e) {}
+    if (tek) geYazdir(geFormHtml(tek, ogrenci, kayitlar, A), dosyaAdi("Gorusme_Formu") + "_" + (tek.date || ""));
+    else if (bicim === "form") geYazdir(secili.map(r => geFormHtml(r, ogrenci, kayitlar, A)).join(""), dosyaAdi("Gorusme_Formlari"));
+    else geYazdir(geDosyaHtml({ secili, O: ogrenci, A, ek: { ...(bilgi ? ek : {}), riskler: risk ? (ek && ek.riskler) || [] : [] } }), dosyaAdi("Gorusme_Dosyasi"));
+    setAcik(false);
+  };
+  const inp = { width: "100%", boxSizing: "border-box", padding: "9px 10px", border: `1px solid ${BORDER}`, borderRadius: 8, fontSize: 14, margin: "3px 0 9px", background: "#fff", color: TEXT };
+  const cip = (a, t, f, id) => <button key={id} data-testid={id} onClick={f} style={{ background: a ? ACCENT_LIGHT : "#fff", border: `1.5px solid ${a ? ACCENT : BORDER}`, color: a ? ACCENT : MUTED, borderRadius: 10, padding: "8px 11px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>{a ? "✓ " : ""}{t}</button>;
+  return (<>
+    <button data-testid={tek ? "ge-form" : "ge-dosya"} onClick={ac} style={style}>{etiket}</button>
+    {acik && ReactDOM.createPortal(<div data-testid="ge-pencere" role="dialog" aria-modal="true" onClick={e => { if (e.target === e.currentTarget) setAcik(false); }} style={{ position: "fixed", inset: 0, zIndex: 100000, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", padding: 12 }}>
+      <div style={{ background: "#fff", color: TEXT, borderRadius: 14, padding: 16, width: "100%", maxWidth: 460, maxHeight: "90vh", overflowY: "auto", boxSizing: "border-box", textAlign: "left", fontSize: 12.5 }}>
+        <div style={{ fontSize: 16, fontWeight: 800, color: ACCENT, marginBottom: 10 }}>🖨️ {tek ? "Görüşme Formu" : "Görüşme Dosyası"}</div>
+        <label style={{ fontWeight: 600 }}>Okul adı<input data-testid="ge-kurum" value={kurum} onChange={e => setKurum(e.target.value)} placeholder="örn. BeyKoop Ali Çebi Ortaokulu" style={inp} /></label>
+        <label style={{ fontWeight: 600 }}>Adın soyadın (imza altında)<input data-testid="ge-danisman" value={danisman} onChange={e => setDanisman(e.target.value)} placeholder="Ad Soyad" style={inp} /></label>
+        <div style={{ fontSize: 11, color: MUTED, marginBottom: 10 }}>Bu iki bilgi yalnız bu cihazda hatırlanır.</div>
+        {!tek && <>
+          <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginBottom: 8 }}>{cip(bicim === "dosya", "Tek dosya", () => setBicim("dosya"), "ge-b-dosya")}{cip(bicim === "form", "Her görüşme ayrı form", () => setBicim("form"), "ge-b-form")}</div>
+          {bicim === "dosya" && <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginBottom: 10 }}>{cip(bilgi, "Öğrenci bilgileri", () => setBilgi(!bilgi), "ge-bilgi")}{cip(risk, "Takip edilen durumlar", () => setRisk(!risk), "ge-risk")}</div>}
+          <div style={{ fontWeight: 700, marginBottom: 4 }}>Görüşmeler ({secili.length}/{sirali.length})</div>
+          <div style={{ border: `1px solid ${BORDER}`, borderRadius: 8, maxHeight: 190, overflowY: "auto", marginBottom: 10 }}>{sirali.map(r => <label key={r.id} style={{ display: "flex", gap: 8, alignItems: "center", padding: "7px 9px", borderBottom: "1px solid #EEF2F0", cursor: "pointer" }}><input type="checkbox" checked={!cikar.includes(r.id)} onChange={() => setCikar(c => c.includes(r.id) ? c.filter(x => x !== r.id) : [...c, r.id])} /><span><b>{r.date}</b> · {geTur(r)}{r.topic ? " · " + konuGoster(r) : ""}</span></label>)}</div>
+        </>}
+        <div style={{ display: "flex", gap: 8 }}>
+          <button data-testid="ge-yazdir" disabled={!tek && !secili.length} onClick={() => yazdir({ kurum: kurum.trim(), danisman: danisman.trim() })} style={{ flex: 1, background: ACCENT, color: "#fff", border: "none", borderRadius: 10, padding: "11px", fontSize: 14, fontWeight: 800, cursor: "pointer", opacity: !tek && !secili.length ? 0.5 : 1 }}>🖨️ Yazdır / PDF</button>
+          <button onClick={() => setAcik(false)} style={{ background: "#fff", color: MUTED, border: `1px solid ${BORDER}`, borderRadius: 10, padding: "11px 14px", fontSize: 14, cursor: "pointer" }}>Vazgeç</button>
+        </div>
+      </div>
+    </div>, document.body)}
+  </>);
+}
 function RecordCard({ rec, records, onDelete, onUpdate, bdtAnaliz, setBdtAnaliz, bireyiTanima, setBireyiTanima, uyumIzleme, setUyumIzleme, aktifYil, kayitliListesi, riskListesi, denemeler, konuHaritasiVerisi }) {
   const [open, setOpen] = useState(false);
   const [duzenle, setDuzenle] = useState(false);
@@ -68769,6 +68893,7 @@ function RecordCard({ rec, records, onDelete, onUpdate, bdtAnaliz, setBdtAnaliz,
           })()}
           {kaydedildi && <div style={{ fontSize: 12.5, color: ACCENT, fontWeight: 600, marginBottom: 8 }}>✓ Güncellendi</div>}
           <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+            <GorusmeEvrakDugme tek={rec} kayitlar={(records || []).filter(r => pdrAyniOgrenci(r.studentName, r.className, rec.studentName, guncelSinif, r.numara, guncelNumara))} ogrenci={{ ad: rec.studentName, sinif: guncelSinif, no: guncelNumara }} etiket="🖨️ Form" style={{ background: "#EFEAF9", border: "none", color: "#5B3F9E", borderRadius: 8, padding: "4px 14px", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }} />
             <button onClick={() => { setDuzenle(true); setOpen(true); }} style={{ background: ACCENT_LIGHT, border: "none", color: ACCENT, borderRadius: 8, padding: "4px 14px", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>✏ Düzenle</button>
             <button data-sil="gorusme" onClick={() => { if (pdrSilOnay(`${rec.date || ""} tarihli ${rec.studentName || ""} görüşme kaydı`.replace(/\s+/g, " ").trim())) onDelete(rec.id); }} style={{ background: "none", border: "1px solid #F28B82", color: "#C5221F", borderRadius: 8, padding: "4px 14px", fontSize: 12.5, cursor: "pointer" }}>Sil</button>
           </div>
